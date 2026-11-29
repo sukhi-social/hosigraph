@@ -79,7 +79,9 @@ defmodule Hosi do
   def abi(conn), do: request(conn, :abi)
 
   @doc """
-  One batch, all of it or none. Ops are `[:create, ref, attr, val]` / `[:delete, ...]`, ref `id` or `[:tmp, n]`.
+  One batch, all of it or none. Ops are `[:create, ref, attr, val]` / `[:delete, ...]`, ref `id`,
+  `[:tmp, n]`, or `[:lookup, attr, value]` for an entity with that unique attribute. Open may declare
+  a host primary key as `%{:"primary-key" => %{attr: :"user/id", type: :string}}` (`:uuid` for a UUID).
 
   With `when:`, the batch goes in only if every condition still holds in now. The conditions are
   checked and the batch written under one lock, so no other writer can come between: read, then

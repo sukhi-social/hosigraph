@@ -47,7 +47,7 @@
 --   Windows, a network file system.
 module Hosigraph
   ( -- * Opening
-    Hosi, HosiConfig(..), defaultConfig, openHosi, openHosiWith, openHosiShared, closeHosi, withHosi
+    Hosi, HosiConfig(..), PrimaryKey(..), defaultConfig, openHosi, openHosiWith, openHosiShared, closeHosi, withHosi
   , KhanaRuntime, newKhanaRuntime, closeKhanaRuntime
     -- * Where "now" lives
   , KhanaBackend(..), khanaDirName
@@ -61,6 +61,8 @@ module Hosigraph
   , CleanOptions(..), defaultCleanOptions, CleanReport(..), clean
     -- * Reading "now" (the khana)
   , getEntity, query, queryCells
+    -- * Public ids and lookup refs
+  , lookupIds, lookupPrimaryIds, getEntitiesBy, getEntitiesByPrimaryId
     -- * Reading many at once (one snapshot; one round trip with Datalevin)
   , getEntities, queryMany, queryCellsMany
     -- * Reading the past (events: chunks + tail, point lookup by id)
@@ -91,11 +93,11 @@ module Hosigraph
 
 import           Control.Exception
 import           Control.Monad
-import           Data.List (isPrefixOf)
+import           Data.List (isPrefixOf, nub)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import           Data.IORef
-import           Data.Maybe (listToMaybe, mapMaybe)
+import           Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import qualified Data.Text as T
 import           Data.Time.Clock (UTCTime)
 import           Data.Word
@@ -117,6 +119,14 @@ import           Takka.Types
 -- ---------------------------------------------------------------------------
 -- Configuration and state
 
+-- | The host-owned primary key of an entity: a unique string or UUID attribute whose value the host
+-- chooses (a ULID, a prefixed id, a UUIDv7, ...).  hosigraph keeps resolving it to the time-sortable
+-- internal id that the events and the khana use, so that internal id does not have to be the id of the host.
+data PrimaryKey = PrimaryKey
+  { pkAttr :: Keyword     -- ^ the attribute that holds the public id
+  , pkType :: ValueType   -- ^ 'TString' or 'TUuid'
+  } deriving (Eq, Show)
+
 data HosiConfig = HosiConfig
   { hcSealEvents  :: Int              -- ^ seal when the tail holds this many events (design: still open)
   , hcSealAgeMs   :: Maybe Integer    -- ^ ...or when its oldest event is this old (checked on each write)
@@ -133,13 +143,17 @@ data HosiConfig = HosiConfig
     --   guide; @example/hosi-mikke@ makes one for Japanese from a morphological analyzer).  Used when this Hosi makes its own runtime,
     --   and then closing the Hosi closes it ('tkClose'); with 'openHosiShared' the runtime's own tokenizer ('newKhanaRuntimeWith') is
     --   the one.  A khana made with other words (another 'tkMark') is made again.
+  , hcPrimaryKey :: Maybe PrimaryKey
+    -- ^ 'Nothing' (the default): entities are named by hosigraph's internal time-sortable ids, as before.
+    --   'Just': the attribute is made unique, every entity made through a @Tmp@ has to carry its host-chosen id in the same batch,
+    --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
   }
 
 defaultConfig :: HosiConfig
 defaultConfig = HosiConfig
   { hcSealEvents = 10000, hcSealAgeMs = Nothing, hcBlockEvents = 256, hcColdBlockEvents = 4096, hcColdAfterMs = Nothing
   , hcSync = True, hcKhanaBackend = KhanaDatalevinJvm "java" "datalevin-standalone.jar", hcClock = systemClock
-  , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing }
+  , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing, hcPrimaryKey = Nothing }
 
 eventsConfig :: HosiConfig -> EventsConfig
 eventsConfig c = EventsConfig
@@ -185,6 +199,28 @@ runnable exe
                         if e then executable <$> getPermissions exe else pure False
   | otherwise      = (/= Nothing) <$> findExecutable exe
 
+-- | The caller's schema with the primary-key attribute enforced.  The attribute may already be
+-- declared (then its type and cardinality have to agree); its uniqueness is strengthened when needed.
+schemaWithPrimaryKey :: HosiConfig -> Schema -> Either String Schema
+schemaWithPrimaryKey cfg schema0 = case hcPrimaryKey cfg of
+  Nothing -> Right schema0
+  Just pk
+    | pkType pk `notElem` [TString, TUuid] ->
+        Left ("primary key " ++ show (pkAttr pk) ++ " has to be a TString or a TUuid, not " ++ show (pkType pk))
+    | otherwise -> case M.lookup (pkAttr pk) schema0 of
+        Just s
+          | asType s /= pkType pk ->
+              Left ("primary key " ++ show (pkAttr pk) ++ " is declared as " ++ show (asType s) ++ ", not " ++ show (pkType pk))
+          | asCard s /= One ->
+              Left ("primary key " ++ show (pkAttr pk) ++ " has to have cardinality one")
+          | not (null (asTuple s)) ->
+              Left ("primary key " ++ show (pkAttr pk) ++ " cannot be a tuple")
+          | asFulltext s ->
+              Left ("primary key " ++ show (pkAttr pk) ++ " cannot be fulltext")
+          | otherwise -> Right (M.insert (pkAttr pk) (unique s) schema0)
+        Nothing -> Right (M.insert (pkAttr pk) (uniqueValue (attr (pkType pk))) schema0)
+  where unique s = if asUnique s == NotUnique then s { asUnique = UniqueValue } else s
+
 -- ---------------------------------------------------------------------------
 -- Opening and recovery
 
@@ -208,7 +244,8 @@ openHosiShared :: KhanaRuntime -> HosiConfig -> FilePath -> Schema -> IO Hosi
 openHosiShared rt = openHosiWithRuntime (Just rt)
 
 openHosiWithRuntime :: Maybe KhanaRuntime -> HosiConfig -> FilePath -> Schema -> IO Hosi
-openHosiWithRuntime lent cfg dir schema = do
+openHosiWithRuntime lent cfg dir schema0 = do
+  schema <- either (throwIO . BadArgument) pure (schemaWithPrimaryKey cfg schema0)
   checkBackend (hcKhanaBackend cfg)
   createDirectoryIfMissing True dir
   -- the world first: an opener that comes second is refused here ('WorldBusy'), before it starts a JVM or touches a khana
@@ -398,9 +435,105 @@ failedConds h conds = do
         Unset i a   -> null (valuesOf i a)
   pure (filter (not . holds) conds)
 
+-- | Resolve every lookup ref of a batch against the khana.  A lookup names a unique attribute and
+-- its value, so the public id of an entity (or any other unique name) can be used without seeing
+-- the internal id.  The events themselves still store the internal id.
+resolveLookupRefs :: Hosi -> [Op] -> IO (Either HosiError [Op])
+resolveLookupRefs h ops
+  | null lookups = pure (Right ops)
+  | Just why <- listToMaybe (mapMaybe lookupProblem lookups) = pure (Left (BadArgument ("write: " ++ why)))
+  | otherwise = do
+      conn <- readIORef (hKhana h)
+      foundParts <- forM (M.toAscList grouped) $ \(a, vs) -> do
+        found <- khanaLookupValues conn a vs
+        pure [ ((a, v), e) | (v, e) <- M.toList found ]
+      let found = M.fromList (concat foundParts)
+          missing = [ (a, v) | (a, v) <- lookups, (a, v) `M.notMember` found ]
+      case missing of
+        ((a, v) : _) -> pure (Left (WriteRejected ("write: no entity has " ++ show a ++ " " ++ T.unpack (renderValue v))))
+        []           -> pure (Right (map (rewrite found) ops))
+  where
+    lookups = nub [ (a, v) | op <- ops, Lookup a v <- refsOfOp op ]
+    grouped = M.fromListWith (++) [ (a, [v]) | (a, v) <- lookups ]
+    lookupProblem (a, v) = case M.lookup a (hSchema h) of
+      Nothing -> Just (show a ++ " is not a unique attribute of the schema, so it cannot name an entity")
+      Just s
+        | asUnique s == NotUnique -> Just (show a ++ " is not unique, so it cannot name one entity")
+        | asType s /= TAny && not (valueFits (asType s) v) ->
+            Just (show a ++ " holds " ++ show (asType s) ++ ", and " ++ T.unpack (renderValue v) ++ " is not one")
+        | otherwise -> Nothing
+    rewrite found op = case op of
+      Create r a v -> Create (rewriteRef found r) a (rewriteVal found v)
+      Delete r a v -> Delete (rewriteRef found r) a (rewriteVal found v)
+    rewriteVal _ (Lit v)     = Lit v
+    rewriteVal found (RefTo r) = RefTo (rewriteRef found r)
+    rewriteRef found r = case r of
+      Lookup a v -> Id (found M.! (a, v))
+      _          -> r
+    refsOfOp (Create r _ v) = r : refsOfVal v
+    refsOfOp (Delete r _ v) = r : refsOfVal v
+    refsOfVal (RefTo r) = [r]
+    refsOfVal _         = []
+
+-- | Check the primary-key rules of a batch whose lookup refs have already been resolved.
+validatePrimaryKey :: Hosi -> [Op] -> IO (Either HosiError ())
+validatePrimaryKey h ops = case hcPrimaryKey (hCfg h) of
+  Nothing -> pure (Right ())
+  Just pk -> do
+    let a = pkAttr pk
+        creates = [ (r, v) | Create r a' v <- ops, a' == a ]
+        litCreates = [ (r, v) | (r, Lit v) <- creates ]
+        badShapes = [ () | (_, RefTo _) <- creates ]
+        badTypes = [ v | (_, v) <- litCreates, not (valueFits (pkType pk) v) ]
+        deletes = [ () | Delete _ a' _ <- ops, a' == a ]
+        tmpSubjects = nub [ n | op <- ops, Tmp n <- [subjectOfOp op] ]
+        tmpProblem n = case [ v | (Tmp n', v) <- litCreates, n' == n ] of
+          [_] -> Nothing
+          []  -> Just ("a new entity (Tmp " ++ show n ++ ") has no primary id " ++ show a ++ " in its batch")
+          _   -> Just ("a new entity (Tmp " ++ show n ++ ") is given primary id " ++ show a ++ " more than once")
+        tmpProblems = mapMaybe tmpProblem tmpSubjects
+        conflicts = [ (r, v) | (r, v) <- litCreates, (r', v') <- litCreates, r == r', v /= v' ]
+        staticProblem =
+          if not (null deletes) then Just (show a ++ " is a primary id and cannot be deleted")
+          else if not (null badShapes) then Just (show a ++ " is a primary id and has to be a literal, not a reference")
+          else case badTypes of
+            v : _ -> Just (show a ++ " holds " ++ show (pkType pk) ++ ", and " ++ T.unpack (renderValue v) ++ " is not one")
+            [] -> case (tmpProblems, conflicts) of
+              (p : _, _) -> Just p
+              (_, (r, v) : _) -> Just ("primary id " ++ show a ++ " of " ++ show r ++ " is given as " ++ T.unpack (renderValue v) ++ " and as another value in one batch")
+              _ -> Nothing
+    case staticProblem of
+      Just why -> pure (Left (WriteRejected ("write: " ++ why)))
+      Nothing  -> do
+        let assignments = [ (i, v) | (Id i, v) <- litCreates ]
+        if null assignments then pure (Right ()) else do
+          conn <- readIORef (hKhana h)
+          entities <- khanaEntities conn (map fst assignments)
+          let changed = [ (i, old, new)
+                        | ((i, new), entity) <- zip assignments entities
+                        , old <- M.findWithDefault [] a entity, old /= new ]
+          pure $ case changed of
+            [] -> Right ()
+            ((i, old, new) : _) -> Left (WriteRejected ("write: entity " ++ show i ++ " already has primary id " ++ show a ++ " "
+                                        ++ T.unpack (renderValue old) ++ "; it cannot become " ++ T.unpack (renderValue new)))
+  where
+    subjectOfOp (Create r _ _) = r
+    subjectOfOp (Delete r _ _) = r
+
+-- | Resolve lookups and check the primary-key rules of one batch.
+prepareBatch :: Hosi -> [Op] -> IO (Either HosiError [Op])
+prepareBatch h ops = do
+  resolved <- resolveLookupRefs h ops
+  case resolved of
+    Left e -> pure (Left e)
+    Right ops' -> do
+      ok <- validatePrimaryKey h ops'
+      pure (ops' <$ ok)
+
 -- | 'write' without taking the lock (the caller holds it).
 writeLocked :: Hosi -> [Op] -> IO WriteReport
-writeLocked h ops = do
+writeLocked h ops0 = do
+  ops <- either throwIO pure =<< prepareBatch h ops0
   forM_ (batchProblem (hSchema h) ops) $ throwIO . WriteRejected
   rec <- E.record ev ops
   conn <- readIORef (hKhana h)
@@ -433,8 +566,13 @@ reportOf rec sealed = WriteReport (rcTemps rec) (evSeq (head (rcEvents rec))) (e
 --   acknowledged, so the recovery at open is as for 'write'.
 writeMany :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
 writeMany h opss = E.withEventsLock ev $ do
-  -- a batch the types refuse is not logged at all; the others go on without it
-  let checked = [ maybe (Right ops) (Left . WriteRejected) (batchProblem (hSchema h) ops) | ops <- opss ]
+  -- a batch the types or the primary-key rules refuse is not logged at all; the others go on without it
+  prepared <- mapM (prepareBatch h) opss
+  let preparedOps = zipWith (\ops p -> either (const ops) id p) opss prepared
+      checked = [ case p of
+                    Left e    -> Left e
+                    Right ops -> maybe (Right ops) (Left . WriteRejected) (batchProblem (hSchema h) ops)
+                | p <- prepared ]
   recorded <- E.recordMany ev [ ops | Right ops <- checked ]
   let recs = inPlace checked recorded
   case [ r | Right r <- recs ] of
@@ -453,7 +591,7 @@ writeMany h opss = E.withEventsLock ev $ do
           E.rollback ev (head good)                       -- cuts out every recorded batch
           case good of
             [_] -> pure [ either Left (const (Left (WriteRejected (displayException ex)))) x | x <- recs ]
-            _   -> forM (zip opss recs) $ \(ops, x) -> case x of
+            _   -> forM (zip preparedOps recs) $ \(ops, x) -> case x of
                      Left e  -> pure (Left e)
                      Right _ -> try (writeLocked h ops)
   where
@@ -781,6 +919,43 @@ highestIn h a keys cur n = do
       Just ps
         | asType ps == TAny -> refuse (show p ++ ", a part of " ++ show a ++ ", has no type (TAny): Datalevin keeps it in an order that is of no use")
         | otherwise         -> pure ps
+
+-- | Resolve values of a unique attribute to internal ids, in the order asked ('Nothing' where no entity
+-- has the value).  This is the small translation point between a host-owned name and the id the events use.
+lookupIds :: Hosi -> Keyword -> [Value] -> IO [Maybe HosiId]
+lookupIds h a vs = do
+  case M.lookup a (hSchema h) of
+    Nothing -> throwIO (BadArgument ("lookupIds: " ++ show a ++ " is not a unique attribute of the schema"))
+    Just s
+      | asUnique s == NotUnique -> throwIO (BadArgument ("lookupIds: " ++ show a ++ " is not unique"))
+      | otherwise -> case [ v | v <- vs, asType s /= TAny, not (valueFits (asType s) v) ] of
+          v : _ -> throwIO (BadArgument ("lookupIds: " ++ show a ++ " holds " ++ show (asType s) ++ ", and " ++ T.unpack (renderValue v) ++ " is not one"))
+          []    -> pure ()
+  conn <- readIORef (hKhana h)
+  found <- khanaLookupValues conn a (nub vs)
+  pure [ M.lookup v found | v <- vs ]
+
+-- | Resolve public primary ids to internal ids.  'BadArgument' when this Hosi has no 'hcPrimaryKey'.
+lookupPrimaryIds :: Hosi -> [Value] -> IO [Maybe HosiId]
+lookupPrimaryIds h vs = case hcPrimaryKey (hCfg h) of
+  Nothing -> throwIO (BadArgument "lookupPrimaryIds: this Hosi has no primary key (hcPrimaryKey)")
+  Just pk -> lookupIds h (pkAttr pk) vs
+
+-- | Read entities named by values of a unique attribute.  The answer is in the order asked, with 'Nothing'
+-- where the value names no entity; unlike 'getEntities', an empty entity and a missing name are not the same.
+getEntitiesBy :: Hosi -> Keyword -> [Value] -> IO [Maybe (M.Map Keyword [Value])]
+getEntitiesBy h a vs = do
+  resolved <- lookupIds h a vs
+  let present = catMaybes resolved
+  entities <- getEntities h present
+  let byId = M.fromList (zip present entities)
+  pure [ i >>= (`M.lookup` byId) | i <- resolved ]
+
+-- | Read entities by their public primary ids.  'BadArgument' when this Hosi has no 'hcPrimaryKey'.
+getEntitiesByPrimaryId :: Hosi -> [Value] -> IO [Maybe (M.Map Keyword [Value])]
+getEntitiesByPrimaryId h vs = case hcPrimaryKey (hCfg h) of
+  Nothing -> throwIO (BadArgument "getEntitiesByPrimaryId: this Hosi has no primary key (hcPrimaryKey)")
+  Just pk -> getEntitiesBy h (pkAttr pk) vs
 
 -- | Many entities, all from the same instant.  The answers are in the order asked.  With a Datalevin
 -- khana this is one round trip instead of one per entity.

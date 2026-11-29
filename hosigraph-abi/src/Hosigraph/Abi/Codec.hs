@@ -84,12 +84,14 @@ instance FromEdn Value where
       part (EVec _) = Left "a tuple does not hold a tuple"
       part x        = Just <$> fromEdn x
 
--- | An integer is an existing entity; @[:tmp n]@ is a placeholder.
+-- | An integer is an existing entity; @[:tmp n]@ is a placeholder; @[:lookup attr value]@
+-- names the entity whose unique attribute has the value.
 instance FromEdn Ref where
   fromEdn e = case e of
-    EInt _              -> Id <$> fromEdn e
-    EVec [EKw "tmp", n] -> Tmp <$> fromEdn n
-    _                   -> Left "not a ref"
+    EInt _                    -> Id <$> fromEdn e
+    EVec [EKw "tmp", n]       -> Tmp <$> fromEdn n
+    EVec [EKw "lookup", a, v] -> Lookup <$> fromEdn a <*> fromEdn v
+    _                         -> Left "not a ref"
 
 -- | A value is a literal; @[:ref r]@ is a reference.
 instance FromEdn Val where
@@ -134,10 +136,10 @@ conflictMessage = renderEdn . toEdn
 decBatches :: Edn -> Either Text [[Op]]
 decBatches = fromEdn . field "batches"
 
-decIds :: Edn -> Either Text [HosiId]
+decIds :: Edn -> Either Text [Ref]
 decIds = fromEdn . field "ids"
 
-decId :: Edn -> Either Text HosiId
+decId :: Edn -> Either Text Ref
 decId = fromEdn . field "id"
 
 decDir :: Edn -> Either Text FilePath

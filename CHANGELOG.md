@@ -7,6 +7,7 @@
 ### New
 
 * **UUIDs:** a value (`VUuid`), an attribute type (`TUuid`, `:uuid` through the C door), `#uuid "..."` in EDN and in queries, `{"type":"uuid","value":"..."}` in JSON, `{:uuid, "..."}` in Elixir. [The guide](docs/guide.md#uuids-tuuid).
+* **Host primary ids:** `hcPrimaryKey` makes a string or UUID attribute the public primary key of new entities; `[:lookup attr value]` names an entity in a write or through the C door without exposing the internal numeric id. [The guide](docs/guide.md#host-ids-the-primary-key).
 * **`hosi` (Elixir): `write`, `write_many`, `erase` and `clean` take `timeout:`.** When it runs out the call exits, and the write goes on without the caller.
 
 ### Changed (visible to a host)

@@ -35,6 +35,7 @@ data Backend = Backend
   , bSeal           :: IO (Maybe SealReport)
   , bBackup         :: FilePath -> IO BackupDone
   , bGetEntities    :: [HosiId] -> IO [M.Map Keyword [Value]]
+  , bLookupIds      :: Keyword -> [Value] -> IO [Maybe HosiId]
   , bHighest        :: Keyword -> Maybe (Value, HosiId) -> Int -> IO [Datom]
   , bHighestIn      :: Keyword -> [Value] -> Maybe (Value, HosiId) -> Int -> IO [Datom]
   , bQueryMany      :: [(Text, [Input])] -> IO [[[Value]]]
@@ -52,7 +53,7 @@ data Backend = Backend
 realBackend :: Hosi -> Backend
 realBackend h = Backend
   { bWrite = writeIf h, bWriteMany = writeMany h, bSeal = seal h, bBackup = backup h
-  , bGetEntities = getEntities h, bHighest = highest h, bHighestIn = highestIn h, bQueryMany = queryMany h, bQueryCellsMany = queryCellsMany h
+  , bGetEntities = getEntities h, bLookupIds = lookupIds h, bHighest = highest h, bHighestIn = highestIn h, bQueryMany = queryMany h, bQueryCellsMany = queryCellsMany h
   , bHistory = history h, bHistoryTrace = historyTrace h
   , bVerify = verify h, bStats = stats h, bRebuildKhana = rebuildKhana h
   , bErase = erase h, bClean = clean h, bFreeze = freeze h }
@@ -61,7 +62,7 @@ realBackend h = Backend
 -- (the reserved @ping@ and @abi@ are the dispatcher's, and still answer).
 unattached :: Backend
 unattached = Backend
-  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bQueryMany = no1
+  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bLookupIds = \_ _ -> no0, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bQueryMany = no1
   , bQueryCellsMany = no1, bHistory = no1, bHistoryTrace = no1
   , bVerify = no0, bStats = no0, bRebuildKhana = no0
   , bErase = no1, bClean = no1, bFreeze = no1 }
@@ -78,13 +79,13 @@ handlers b =
   , ("write-many",       run decBatches  (bWriteMany b)      (EVec . map encWriteResult))
   , ("seal",             run none        (const (bSeal b))   toEdn)
   , ("backup",           run decDir      (bBackup b)         toEdn)
-  , ("get-entities",     run decIds      (bGetEntities b)    toEdn)
+  , ("get-entities",     run decIds      (\rs -> resolveRefs b rs >>= bGetEntities b)    toEdn)
   , ("highest",          run decHighest  (\(a, c, n) -> bHighest b a c n) encPlaces)
   , ("highest-in",       run decHighestIn (\(a, ks, c, n) -> bHighestIn b a ks c n) encKeyedPlaces)
   , ("query-many",       run decQueries  (\qs -> readable qs >> bQueryMany b qs)      toEdn)
   , ("query-cells-many", run decQueries  (\qs -> readable qs >> bQueryCellsMany b qs) toEdn)
-  , ("history",          run decId       (bHistory b)        toEdn)
-  , ("history-trace",    run decId       (bHistoryTrace b)   encTrace)
+  , ("history",          run decId       (\r -> resolveRef b r >>= bHistory b)        toEdn)
+  , ("history-trace",    run decId       (\r -> resolveRef b r >>= bHistoryTrace b)   encTrace)
   , ("verify",           run none        (const (bVerify b)) toEdn)
   , ("stats",            run none        (const (bStats b))  toEdn)
   , ("rebuild-khana",    run none        (const (bRebuildKhana b)) (const ENil))
@@ -93,6 +94,21 @@ handlers b =
   , ("freeze",           run decFreezeOptions (bFreeze b)    encFreezeReport)
   ]
   where none _ = Right ()
+
+-- | Resolve one reference a read operation was given.  A lookup that names no entity is a bad argument
+-- (unlike a numeric id, which may simply have no facts).
+resolveRef :: Backend -> Ref -> IO HosiId
+resolveRef b r = case r of
+  Id i -> pure i
+  Tmp n -> E.throwIO (BadArgument ("a tmp ref (" ++ show n ++ ") names a new entity of a write, not one to read"))
+  Lookup a v -> do
+    found <- bLookupIds b a [v]
+    case found of
+      [Just i] -> pure i
+      _        -> E.throwIO (BadArgument ("no entity has " ++ show a ++ " " ++ show v))
+
+resolveRefs :: Backend -> [Ref] -> IO [HosiId]
+resolveRefs b = mapM (resolveRef b)
 
 -- | @write@, with the conditions it may carry: when one does not hold, the answer is the error kind
 -- @conflict@ (the call is refused on purpose, as any other, so it is @HOSI_ERR_APP@), and the message

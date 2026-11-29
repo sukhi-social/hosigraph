@@ -247,6 +247,35 @@ Values sort as their bytes do, so UUIDv7 values sort by time. hosigraph does not
 * **Through the C door:** `#uuid "..."` in EDN; `{"type":"uuid","value":"..."}` in JSON, where a plain string is also read as one for an attribute that `open` declared as `uuid`. In Elixir, `{:uuid, "..."}`.
 * **The files:** a world that holds a UUID cannot be opened by 0.2 or older (see "The files" below). A world without one is byte for byte what it was.
 
+### Host ids: the primary key
+
+```haskell
+schema = M.fromList
+  [ ("app/id",    identity (attr TString))
+  , ("user/name", attr TString)
+  , ("post/by",   ref) ]
+
+cfg = defaultConfig { hcPrimaryKey = Just (PrimaryKey "app/id" TString) }
+
+write h
+  [ Create (Tmp 1) "app/id"    (Lit (VStr "u_frege"))
+  , Create (Tmp 1) "user/name" (Lit (VStr "Frege"))
+  , Create (Tmp 2) "app/id"    (Lit (VStr "p_001"))
+  , Create (Tmp 2) "post/by"   (Ref (Tmp 1)) ]
+
+write h [ Create (Lookup "app/id" (VStr "u_frege")) "user/name" (Lit (VStr "Gottlob Frege")) ]
+getEntitiesByPrimaryId h [VStr "u_frege"]
+```
+
+A host that already has its own ids (uuid text, ULIDs, slugs, account names…) can make them the public primary ids. The entity id inside hosigraph and the khana stays a 64-bit integer and is an internal detail; `Lookup` names the entity by a unique attribute instead.
+
+* **Configure one shared id attribute:** `hcPrimaryKey = Just (PrimaryKey attr type)`, where the type is `TString` or `TUuid`. `openHosi` adds that attribute as `identity` (unique), so a world opened with the primary key and one opened without it are different schemas.
+* **A new entity carries its id in the same batch.** Every `Tmp` that has facts outside the primary-key attribute has exactly one literal primary-key fact. A batch without it, with two, or with one of the wrong type is a `WriteRejected` before anything is logged.
+* **The host chooses every value; hosigraph never makes one.** A second use of a value is refused by the unique attribute. The primary key cannot be changed or deleted (`Create` of a different value for an entity that already has one, and every `Delete` of it, are refused). An old entity that has none may be given one once, to move an old world.
+* **`[:lookup attr value]` names an existing entity in a write.** It can be the subject or the value of a reference. Hosigraph resolves it against the khana before the batch reaches the events; the events keep only internal ids, so they stay small and the primary-key index can be rebuilt. A lookup that names no entity is a `WriteRejected` and nothing is logged.
+* **Reads:** `lookupPrimaryIds` / `getEntitiesByPrimaryId` use the configured attribute. `lookupIds` / `getEntitiesBy` do the same for any unique attribute. Through the C door, a read id and a write ref can be `[:lookup attr value]`; `open` takes `:primary-key {:attr :app/id :type :string}` (`:uuid` for a UUID).
+* **Where the internal number still appears:** raw query rows, pull results, history entries, datom pages and highest cursors are low-level shapes and still carry it. The primary-key door is for the ordinary entity operations above; it is not yet a translation layer over every low-level answer.
+
 ### Tuples: `tuple`
 
 ```haskell

@@ -150,6 +150,7 @@ fake logRef = Backend
   , bSeal = note "seal" >> pure (Just sealed)
   , bBackup = \d -> note ("backup " ++ show d) >> pure (BackupDone 3 41 2 1234)
   , bGetEntities = \is -> note ("get-entities " ++ show is) >> pure [entity1, M.empty]
+  , bLookupIds = \a vs -> note ("lookup-ids " ++ show a ++ " " ++ show vs) >> pure (map (const (Just 1001)) vs)
   , bHighest = \a c n -> note ("highest " ++ show a ++ " " ++ show c ++ " " ++ show n) >> pure [Datom 1002 a (VInt 75), Datom 1001 a (VInt 75)]
   , bHighestIn = \a ks c n -> note ("highest-in " ++ show a ++ " " ++ show ks ++ " " ++ show c ++ " " ++ show n)
       >> pure [Datom 1002 a (VTuple [Just (VStr "b"), Just (VInt 75)]), Datom 1001 a (VTuple [Just (VStr "a"), Just (VInt 75)])]
@@ -373,6 +374,11 @@ opTests =
   , ("op get-entities", withLog $ \ref d -> do
       askOk d "{:op :get-entities :args {:ids [1001 5]}}" "[{:person/age [70] :person/name [\"Frege\"] :person/tag [\"a\" :b/c]} {}]"
       checkEq "what the backend was asked" ["get-entities [1001,5]"] =<< readIORef ref)
+
+  , ("op get-entities: a lookup ref is resolved before the backend is asked", withLog $ \ref d -> do
+      askOk d "{:op :get-entities :args {:ids [[:lookup :person/email \"frege@example.test\"] 5]}}" "[{:person/age [70] :person/name [\"Frege\"] :person/tag [\"a\" :b/c]} {}]"
+      checkEq "what the backend was asked"
+        [ "lookup-ids :person/email [VStr \"frege@example.test\"]", "get-entities [1001,5]" ] =<< readIORef ref)
 
   , ("op highest: the attribute, where to start and how many; the answer is the places, in the order the backend gave them", withLog $ \ref d -> do
       askOk d "{:op :highest :args {:attr :person/age :limit 2}}" "[{:val 75 :id 1002} {:val 75 :id 1001}]"
@@ -604,7 +610,7 @@ openTests =
       Left e  -> throwIO (userError (T.unpack e)))
 
   , ("open: the whole argument is read", case parseOpen
-        "{:dir \"/var/lib/hosi\" :schema {:person/name {:type :string :unique :identity} :person/friend {:type :ref :card :many} :x {} :f/pair {:unique :identity :tuple [:f/a :f/b]}} :config {:khana [:jvm \"java\" \"/opt/d.jar\"] :sync false :seal-events 50 :seal-age-ms 1000 :block-events 8 :reader-cache-bytes 1024 :cold-after-ms 86400000 :cold-block-events 64}}" of
+        "{:dir \"/var/lib/hosi\" :schema {:person/name {:type :string :unique :identity} :person/friend {:type :ref :card :many} :x {} :f/pair {:unique :identity :tuple [:f/a :f/b]}} :config {:khana [:jvm \"java\" \"/opt/d.jar\"] :sync false :seal-events 50 :seal-age-ms 1000 :block-events 8 :reader-cache-bytes 1024 :primary-key {:attr :person/public-id :type :string} :cold-after-ms 86400000 :cold-block-events 64}}" of
       Left e  -> throwIO (userError (T.unpack e))
       Right a -> do
         checkEq "dir" (Just "/var/lib/hosi") (oaDir a)
@@ -616,6 +622,7 @@ openTests =
         checkEq "seal-age-ms" (Just 1000) (hcSealAgeMs c)
         checkEq "block-events" 8 (hcBlockEvents c)
         checkEq "reader-cache-bytes" 1024 (hcReaderCacheBytes c)
+        checkEq "primary-key" (Just (PrimaryKey "person/public-id" TString)) (hcPrimaryKey c)
         checkEq "cold-after-ms" (Just 86400000) (hcColdAfterMs c)
         checkEq "cold-block-events" 64 (hcColdBlockEvents c))
 
@@ -743,6 +750,7 @@ jsonTests =
       readsAs plain "{\"op\":\"stats\"}" "{:op :stats}"
       readsAs plain "{\"op\":\":stats\"}" "{:op :stats}"
       readsAs plain "{\"op\":\"get-entities\",\"args\":{\"ids\":[1,\"58047583928451072\"]}}" "{:op :get-entities :args {:ids [1 58047583928451072]}}"
+      readsAs plain "{\"op\":\"get-entities\",\"args\":{\"ids\":[[\"lookup\",\"a/public-id\",\"u_frege\"]]}}" "{:op :get-entities :args {:ids [[:lookup :a/public-id \"u_frege\"]]}}"
       readsAs plain "{\"op\":\"erase\",\"args\":{\"erasures\":[[\"owned-by\",[\"a/owner\"],[5]],[\"between\",1,2]]}}"
         "{:op :erase :args {:erasures [[:owned-by [:a/owner] [5]] [:between 1 2]]}}")
 
