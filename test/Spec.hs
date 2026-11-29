@@ -1225,6 +1225,8 @@ pureTests =
       stop <- newIORef False
       finished <- newEmptyMVar
       written <- newIORef []                    -- (seq, id) of each acknowledged write, newest first
+      allowed <- newIORef (0 :: Int64)          -- the writer's allowance: unbounded, the world outgrows the checks
+      overlapped <- newIORef (0 :: Int)         -- the backups during which a write was acknowledged
       let one n = do
             rc <- Ev.withEventsLock ev $ do
               rc <- Ev.record ev [Create (Tmp 1) "x" (Lit (VInt n))]
@@ -1238,12 +1240,16 @@ pureTests =
             when (n `mod` 7 == 0) (() <$ Ev.withEventsLock ev (Ev.eraseNow ev (Erase.fromIds [i])))
             when (n `mod` 23 == 0) (() <$ Ev.rewriteErased ev 100)
             when (n `mod` 41 == 0) (mapM_ (Ev.freezeUnit ev . (,) KCreate . idMonth) [i])
-          loop n = readIORef stop >>= \s -> unless s (one n >> loop (n + 1))
+          loop n = readIORef stop >>= \s -> unless s $ readIORef allowed >>= \a ->
+                     if n <= a then one n >> loop (n + 1) else threadDelay 200 >> loop n
       _ <- forkIO (try (loop (1 :: Int64)) >>= putMVar finished)
       forM_ [1 .. 40 :: Int] $ \k -> do
-        threadDelay 3000
         let copy = tmp </> ("copy" ++ show k)
+        before <- length <$> readIORef written
+        writeIORef allowed (fromIntegral k * 10)
         done <- Ev.backupEvents ev copy
+        after <- length <$> readIORef written
+        when (after > before) (modifyIORef' overlapped (+ 1))
         ev2 <- Ev.openEvents Ev.defaultEventsConfig copy
         checkEq ("verify clean, copy " ++ show k) (True, []) =<< Ev.withEventsLock ev2 (Ev.verifyEvents ev2)
         checkEq "its last seq" (Ev.bkLastSeq done) =<< Ev.lastSeq ev2
@@ -1259,6 +1265,8 @@ pureTests =
       either (\(e :: SomeException) -> throwIO e) pure r
       n <- length <$> readIORef written
       check ("the writer wrote meanwhile (" ++ show n ++ ")") (n > 50)
+      during <- readIORef overlapped
+      check ("writes went on during backups (" ++ show during ++ " of 40)") (during > 0)
       Ev.closeEvents ev)
 
   , ("erase, write side: the tail is sealed first; a world that only dropped chunks has no erase/", withTmp $ \dir -> do
