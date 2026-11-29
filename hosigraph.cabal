@@ -43,6 +43,7 @@ library
   exposed-modules:
     Hosigraph
     Hosigraph.Internal.Raw
+    Hosigraph.Migration
     Hosigraph.Backfill
     Hosigraph.Bin
     Hosigraph.BinaryFuse

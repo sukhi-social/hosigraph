@@ -36,6 +36,7 @@ import           Test.QuickCheck
 import           Test.QuickCheck.Monadic (assert, monadicIO, run)
 
 import           Hosigraph
+import qualified Hosigraph.Migration as Migration
 import           Hosigraph.Backfill
 import           Hosigraph.Bin
 import           Hosigraph.BinaryFuse
@@ -2495,6 +2496,30 @@ hosiTests be =
         checkEq "an erased public id does not stay resolved" [Nothing]
           =<< lookupPrimaryIds h [VStr "u_frege"]
         checkEq "verify clean" [] =<< verify h)
+
+  , ("primary id migration counts and names legacy entities without exposing numeric ids", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      h0 <- openHosiWith (cfgWith clock) dir schema
+      _ <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Frege"))]
+      r2 <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Russell"))]
+      let oldNumeric = wrTemps r2 M.! 1
+      closeHosi h0
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      withHosiCfg cfg dir $ \h -> do
+        st0 <- Migration.migrationStatus h
+        checkEq "legacy entities lack public ids" (Migration.MigrationStatus 2 2) st0
+        st1 <- Migration.migrateMissingPrimaryIdsProvided h [VStr "u_custom"]
+        checkEq "provided migration migrates one prefix" (Migration.MigrationStatus 2 1) st1
+        st2 <- Migration.migrateMissingPrimaryIdsAsNumericStrings h
+        checkEq "numeric migration completes" (Migration.MigrationStatus 2 0) st2
+        custom <- getEntitiesByPrimaryId h [VStr "u_custom"]
+        case custom of
+          [Just entity] -> checkEq "provided id names the first entity" (Just [VStr "Frege"]) (M.lookup "person/name" entity)
+          _             -> check "provided migration readback shape" False
+        numeric <- getEntitiesByPrimaryId h [VStr (T.pack (show oldNumeric))]
+        case numeric of
+          [Just entity] -> checkEq "old numeric id remains the public id" (Just [VStr "Russell"]) (M.lookup "person/name" entity)
+          _             -> check "numeric migration readback shape" False)
 
   , ("unsealed writes survive a restart (they are in the tail)", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
