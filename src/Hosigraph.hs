@@ -168,6 +168,7 @@ data Hosi = Hosi
   , hKhana  :: IORef Khana            -- ^ the instant (swapped when it is rebuilt)
   , hRuntime :: KhanaRuntime          -- ^ what every khana of this Hosi shares (the resident JVM or repl, if any)
   , hOwnsRuntime :: Bool              -- ^ False when the runtime was lent ('openHosiShared'): closing this Hosi leaves it running
+  , hPrimaryIds :: IORef (M.Map Value HosiId)  -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
   }
 
 khanaDir :: Hosi -> FilePath
@@ -255,7 +256,8 @@ openHosiWithRuntime lent cfg dir schema0 = do
       letGo = if owns then closeKhanaRuntime rt else pure ()
   (do removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".new"))
       ref0 <- newIORef (error "khana not opened yet")
-      let h = Hosi dir cfg schema ev ref0 rt owns
+      idCache <- newIORef M.empty
+      let h = Hosi dir cfg schema ev ref0 rt owns idCache
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
       writeIORef ref0 conn
@@ -435,6 +437,54 @@ failedConds h conds = do
         Unset i a   -> null (valuesOf i a)
   pure (filter (not . holds) conds)
 
+-- | Values of a unique attribute to entity ids.  Only the configured primary key uses the
+-- in-process positive cache: hosigraph makes it immutable, so a hit cannot go stale except through
+-- 'erase' (which clears the cache).  Other unique attributes may change and are always asked of the khana.
+lookupValuesCached :: Hosi -> Khana -> Keyword -> [Value] -> IO (M.Map Value HosiId)
+lookupValuesCached h conn a vs0 = case hcPrimaryKey (hCfg h) of
+  Just pk | pkAttr pk == a -> do
+    cached <- readIORef (hPrimaryIds h)
+    let missing = [ v | v <- vs, v `M.notMember` cached ]
+    found <- if null missing then pure M.empty else khanaLookupValues conn a missing
+    unless (M.null found) $ atomicModifyIORef' (hPrimaryIds h) (\old -> (M.union found old, ()))
+    pure (M.union found cached)
+  _ -> khanaLookupValues conn a vs
+  where vs = nub vs0
+
+-- | Cache the primary ids that a committed batch assigned.  The batch was validated before it was
+-- logged, so a @Tmp@ here has exactly one primary id and 'rcTemps' has its internal id.
+rememberPrimaryIds :: Hosi -> [Op] -> Recorded -> IO ()
+rememberPrimaryIds h ops rec = case hcPrimaryKey (hCfg h) of
+  Nothing -> pure ()
+  Just pk -> do
+    let a = pkAttr pk
+        assigned = concatMap one ops
+        one op = case op of
+          Create r a' (Lit v) | a' == a -> case r of
+            Tmp n -> [ (v, rcTemps rec M.! n) | M.member n (rcTemps rec) ]
+            Id i  -> [(v, i)]
+            Lookup _ _ -> []
+          _ -> []
+    unless (null assigned) $
+      atomicModifyIORef' (hPrimaryIds h) (\old -> (foldr (\(v, i) -> M.insert v i) old assigned, ()))
+
+clearPrimaryIds :: Hosi -> IO ()
+clearPrimaryIds h = case hcPrimaryKey (hCfg h) of
+  Nothing -> pure ()
+  Just _  -> atomicWriteIORef (hPrimaryIds h) M.empty
+
+-- | A public lookup of the primary-key cache.  Hits stay lock-free.  A miss takes the events lock,
+-- re-checks, and only then asks the khana: writes and erases already mutate the khana under that lock,
+-- so no stale pre-erase positive mapping can be inserted after 'erase' clears the cache.
+lookupPrimaryValuesPublic :: Hosi -> Keyword -> [Value] -> IO (M.Map Value HosiId)
+lookupPrimaryValuesPublic h a vs = do
+  cached <- readIORef (hPrimaryIds h)
+  if all (\v -> M.member v cached) vs
+    then pure cached
+    else E.withEventsLock (hEvents h) $ do
+      conn <- readIORef (hKhana h)
+      lookupValuesCached h conn a vs
+
 -- | Resolve every lookup ref of a batch against the khana.  A lookup names a unique attribute and
 -- its value, so the public id of an entity (or any other unique name) can be used without seeing
 -- the internal id.  The events themselves still store the internal id.
@@ -445,7 +495,7 @@ resolveLookupRefs h ops
   | otherwise = do
       conn <- readIORef (hKhana h)
       foundParts <- forM (M.toAscList grouped) $ \(a, vs) -> do
-        found <- khanaLookupValues conn a vs
+        found <- lookupValuesCached h conn a vs
         pure [ ((a, v), e) | (v, e) <- M.toList found ]
       let found = M.fromList (concat foundParts)
           missing = [ (a, v) | (a, v) <- lookups, (a, v) `M.notMember` found ]
@@ -542,7 +592,9 @@ writeLocked h ops0 = do
     Left (ex :: SomeException) -> do
       E.rollback ev rec
       throwIO (WriteRejected (displayException ex))
-    Right () -> E.commit ev rec
+    Right () -> do
+      E.commit ev rec
+      rememberPrimaryIds h ops rec
   due <- E.sealDue ev
   when due (void (E.sealNow ev))
   pure (reportOf rec due)
@@ -583,6 +635,9 @@ writeMany h opss = E.withEventsLock ev $ do
       case applied of
         Right () -> do
           mapM_ (E.commit ev) good
+          forM_ (zip checked recs) $ \x -> case x of
+            (Right ops, Right r) -> rememberPrimaryIds h ops r
+            _                    -> pure ()
           due <- E.sealDue ev
           when due (void (E.sealNow ev))
           let lastGood = last good
@@ -701,6 +756,7 @@ erase h erasures = do
         then pure (EraseReport gen [] [] 0 owned)               -- nothing in the world was left to erase
         else do
           conn <- readIORef (hKhana h)
+          clearPrimaryIds h
           n <- eraseRanges conn gen (Erase.toRanges set)
           pure (EraseReport gen (E.edDropped done) (E.edRecorded done) n owned)
   where ev = hEvents h
@@ -931,8 +987,11 @@ lookupIds h a vs = do
       | otherwise -> case [ v | v <- vs, asType s /= TAny, not (valueFits (asType s) v) ] of
           v : _ -> throwIO (BadArgument ("lookupIds: " ++ show a ++ " holds " ++ show (asType s) ++ ", and " ++ T.unpack (renderValue v) ++ " is not one"))
           []    -> pure ()
-  conn <- readIORef (hKhana h)
-  found <- khanaLookupValues conn a (nub vs)
+  found <- case hcPrimaryKey (hCfg h) of
+    Just pk | pkAttr pk == a -> lookupPrimaryValuesPublic h a vs
+    _ -> do
+      conn <- readIORef (hKhana h)
+      lookupValuesCached h conn a vs
   pure [ M.lookup v found | v <- vs ]
 
 -- | Resolve public primary ids to internal ids.  'BadArgument' when this Hosi has no 'hcPrimaryKey'.

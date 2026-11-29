@@ -24,7 +24,7 @@ module Hosigraph.Khana.Dtlv
   ( Dtlv(..), Runner(..), DtlvError(..), DtlvOp(..), Words(..), wordsAttr
   , openDtlv, openDtlvWith, attachDtlv, closeDtlv, dtlvTransact, dtlvEntity, dtlvDatoms, dtlvDatomPage, dtlvDatomCount, dtlvHighest, dtlvHighestIn, dtlvQueryCells
     -- * Many in one round trip
-  , dtlvMulti, dtlvEntities, dtlvEntityAndCount, dtlvQueryMany
+  , dtlvMulti, dtlvEntities, dtlvEntityAndCount, dtlvQueryMany, dtlvLookupValues
     -- * Taking out whole entities
   , dtlvRetractRanges
     -- * A new file
@@ -174,6 +174,24 @@ opEdn op = case op of
   DAdd e a v     -> form ":db/add" e a v
   DRetract e a v -> form ":db/retract" e a v
   where form h e a v = (\vt -> "[" <> h <> " " <> T.pack (show e) <> " " <> ednKw a <> " " <> vt <> "]") <$> ednVal v
+
+-- | Resolve values of one unique attribute to entity ids through Datalevin's AVE index directly.
+-- The attribute and values travel as data; the lookup itself never leaves the JVM.  Values with no
+-- entity are simply missing from the map.
+dtlvLookupValues :: Dtlv -> Keyword -> [Value] -> IO (M.Map Value EntityId)
+dtlvLookupValues _ _ [] = pure M.empty
+dtlvLookupValues d a vs = do
+  vals <- either (throwIO . DtlvError) pure (mapM ednVal vs)
+  let dat = "[" <> ednKw a <> " [" <> T.unwords vals <> "]]"
+  e <- readReplyC d (Just dat)
+    "(let [db @c [a vs] data] (mapv (fn [v] (if-let [x (first (datoms db :ave a v))] [v (:e x)] [v nil])) vs))"
+  rows <- asRows e
+  fmap (M.fromList . catMaybes) $ forM rows $ \row -> case row of
+    [vEdn, EInt entity] -> do
+      v <- value vEdn
+      pure (Just (v, fromIntegral entity))
+    [_, ENil] -> pure Nothing
+    _         -> bad ("lookup rows: " ++ T.unpack (T.take 200 (renderEdn (EVec row))))
 
 -- | Every attribute and value of one entity, values in index order.
 dtlvEntity :: Dtlv -> EntityId -> IO (M.Map Keyword [Value])

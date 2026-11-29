@@ -2459,6 +2459,36 @@ hosiTests be =
       checkEq "verify is clean" [] problems
       closeHosi h2)
 
+  , ("host primary ids resolve lookups through the khana index and stay immutable", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      withHosiCfg cfg dir $ \h -> do
+        r <- write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
+                     , Create (Tmp 1) "person/name" (Lit (VStr "Frege"))
+                     , Create (Tmp 1) "person/age" (Lit (VInt 70))
+                     , Create (Tmp 2) "person/public-id" (Lit (VStr "u_peirce"))
+                     , Create (Tmp 2) "person/name" (Lit (VStr "Peirce")) ]
+        let frege = wrTemps r M.! 1; peirce = wrTemps r M.! 2
+        checkEq "public ids resolve in order, misses included" [Just frege, Nothing, Just peirce]
+          =<< lookupPrimaryIds h [VStr "u_frege", VStr "u_missing", VStr "u_peirce"]
+        _ <- write h [Create (Lookup "person/public-id" (VStr "u_frege")) "person/age" (Lit (VInt 71))]
+        checkEq "lookup-ref write landed" (Just [VInt 71]) =<< ageOf h frege
+        got <- getEntitiesByPrimaryId h [VStr "u_peirce", VStr "u_missing"]
+        case got of
+          [Just peirceNow, Nothing] -> checkEq "read by public id" (Just [VStr "Peirce"]) (M.lookup "person/name" peirceNow)
+          _                         -> check "read by public id shape" False
+        changed <- try (write h [Create (Id frege) "person/public-id" (Lit (VStr "u_other"))])
+        check "primary id cannot change" (case changed of Left (WriteRejected _) -> True; _ -> False)
+        missing <- try (write h [Create (Lookup "person/public-id" (VStr "u_missing")) "person/age" (Lit (VInt 1))])
+        check "missing lookup rejected" (case missing of Left (WriteRejected _) -> True; _ -> False)
+        duplicate <- try (write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
+                                  , Create (Tmp 1) "person/name" (Lit (VStr "Copy")) ])
+        check "duplicate public id rejected" (case duplicate of Left (WriteRejected _) -> True; _ -> False)
+        _ <- erase h [EraseIds [frege]]
+        checkEq "an erased public id does not stay resolved" [Nothing]
+          =<< lookupPrimaryIds h [VStr "u_frege"]
+        checkEq "verify clean" [] =<< verify h)
+
   , ("unsealed writes survive a restart (they are in the tail)", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       h <- openHosiWith (cfgWith clock) dir schema

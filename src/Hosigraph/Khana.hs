@@ -395,13 +395,8 @@ khanaEntities k is = case k of
 -- The caller chooses an attribute whose schema is unique; without that the map would hide all but one holder.
 khanaLookupValues :: Khana -> Keyword -> [Value] -> IO (M.Map Value EntityId)
 khanaLookupValues _ _ [] = pure M.empty
-khanaLookupValues k a vs = do
-  rows <- khanaQuery k q [Q.InColl vs]
-  fmap M.fromList $ forM rows $ \row -> case row of
-    [v, VInt e] -> pure (v, e)
-    _           -> throwIO (Corrupt ("khana lookup of " ++ show a ++ " returned a row it cannot read: " ++ show row))
-  where
-    q = T.concat ["[:find ?v ?e :in $ [?v ...] :where [?e ", ednKw a, " ?v]]"]
+khanaLookupValues k a vs = case k of
+  DtlvKhana d -> dtlvLookupValues d a vs
 
 -- | The facts of one attribute from the high end of its order, as 'dtlvHighest' gives them.
 khanaHighest :: Khana -> Keyword -> Maybe (Value, EntityId) -> Int -> IO [Datom]
