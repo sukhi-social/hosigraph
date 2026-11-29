@@ -42,6 +42,7 @@ library
   hs-source-dirs:   src
   exposed-modules:
     Hosigraph
+    Hosigraph.Internal.Raw
     Hosigraph.Backfill
     Hosigraph.Bin
     Hosigraph.BinaryFuse

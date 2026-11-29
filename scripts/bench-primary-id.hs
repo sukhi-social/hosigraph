@@ -21,7 +21,7 @@ import           System.FilePath ((</>))
 import           System.IO
 import           Text.Printf (printf)
 
-import           Hosigraph
+import           Hosigraph.Internal.Raw
 import           Hosigraph.Khana.Dtlv (ednKw, ednStr, schemaEdn)
 import           Hosigraph.Khana.Sidecar (Sidecar, newSidecar, sidecarRequest, stopSidecar)
 
