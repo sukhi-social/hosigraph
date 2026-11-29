@@ -47,7 +47,7 @@ module Hosigraph.Abi.Api
   ( api
   , openTy
   , tyValue, tyRef, tyVal, tyOp, tyCond, tyInput, tyCell, tyEntity, tyEvent, tyPlace
-  , tyWriteReport, tyChunk, tySealReport, tyTrace, tyStats
+  , tyWriteReport, tyChunk, tySealReport, tyBackupReport, tyTrace, tyStats
   , tyErasure, tyEraseReport, tyCleanReport, tyFreezeReport
   ) where
 
@@ -72,6 +72,10 @@ api = Api
           "Freeze the tail into chunks. Nil if the tail was empty."
           TNil
           tySealReport
+      , Op "backup"
+          "Copy the events of this open world into dir/events, so that open on dir gives the world as it was at one moment (it makes the khana again from them). Reads and writes go on; writes wait for the last step only. dir/events must not be there yet; it appears when the copy is whole and synced. Erased bytes that clean has not yet taken out are in the copy too."
+          (TMap [Field "dir" TStr])
+          tyBackupReport
       , Op "get-entities"
           "What the khana (now) holds about each entity, all from the same instant, in the order asked."
           (TMap [Field "ids" (TVec TInt)])
@@ -209,6 +213,9 @@ tyChunk = TMap
 
 tySealReport :: Ty
 tySealReport = TOpt (TMap [Field "events" TInt, Field "generation" TInt, Field "chunks" (TVec tyChunk)])
+
+tyBackupReport :: Ty
+tyBackupReport = TMap [Field "generation" TInt, Field "last-seq" TInt, Field "chunks" TInt, Field "bytes" TInt]
 
 tyTrace :: Ty
 tyTrace = TMap

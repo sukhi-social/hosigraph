@@ -109,6 +109,14 @@ defmodule Hosi do
   def write_many(conn, batches, opts \\ []),
     do: request(conn, :"write-many", %{batches: batches}, wait(opts))
   def seal(conn), do: request(conn, :seal)
+
+  @doc """
+  Copy the events of the open world into `dir/events`, so that `open` on `dir` gives it as it was at one
+  moment (the khana is made again from them). Reads and writes go on; writes wait for the last step only.
+  `dir/events` must not be there yet; it appears when the copy is whole. Answers `:generation`, `:"last-seq"`,
+  `:chunks` and `:bytes`. `timeout` (ms, default 30 minutes) bounds the wait.
+  """
+  def backup(conn, dir, timeout \\ 1_800_000), do: request(conn, :backup, %{dir: dir}, timeout)
   def get_entities(conn, ids), do: request(conn, :"get-entities", %{ids: ids})
 
   @doc """

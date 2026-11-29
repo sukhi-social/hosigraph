@@ -37,6 +37,8 @@
 
 ### New
 
+* **`backup`** (experimental): copy the events of an open world into another directory while reads and writes go on; writes wait only for the last step.
+  Also an operation of the C door (`backup`) and `Hosi.backup` in Elixir. [The guide](docs/guide.md#a-backup-of-an-open-world).
 * **`:order-by`, `:limit` and `:offset`** in a query (a relation `:find`; the forms Datalevin would answer without sorting or cutting are refused), **composite tuples** (`tuple`: a pair that is kept by the khana and held once) and **fulltext** (`fulltext`: words, with a CJK-aware analyzer; JVM khana, or any khana with a tokenizer, below; `clean` makes the khana again for it).
   What they are, what they cost and what they do not do: [the guide](docs/guide.md#order-and-cut-tuples-and-words).
 * **`highest`**: the *n* facts of one attribute with the largest values, from the end of its index, a page after a page (`:after` is the place of the last one). It reads about *n* facts and not all of them, where `:order-by … :limit` sorts every row first.

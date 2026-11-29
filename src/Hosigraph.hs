@@ -79,6 +79,8 @@ module Hosigraph
   , historyTrace, LookupTrace(..), Probe(..), probeSays
     -- ** The newest n, from the end of an index
   , highest, highestIn
+    -- ** A copy of an open world
+  , BackupDone(..), backup
     -- ** The numbers
   , Stats(..), stats
     -- ** Reading the past into a khana, newest first
@@ -103,7 +105,7 @@ import           System.FilePath ((</>))
 import           Hosigraph.Backfill
 import qualified Hosigraph.Erase as Erase
 import           Hosigraph.Event
-import           Hosigraph.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..))
+import           Hosigraph.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
 import qualified Hosigraph.Events as E
 import           Hosigraph.Id
 import           Hosigraph.Khana
@@ -494,6 +496,12 @@ uuidProblem sch a v = case (asType <$> M.lookup a sch, v) of
 -- Returns 'Nothing' if the tail is empty.
 seal :: Hosi -> IO (Maybe SealReport)
 seal = E.seal . hEvents
+
+-- | Copy this open world into @dir@, so that 'openHosi' on @dir@ gives it as it was at one moment.  Only the events
+-- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
+-- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Events.backupEvents'.
+backup :: Hosi -> FilePath -> IO BackupDone
+backup h dir = E.backupEvents (hEvents h) (dir </> "events")
 
 -- ---------------------------------------------------------------------------
 -- Erasing
