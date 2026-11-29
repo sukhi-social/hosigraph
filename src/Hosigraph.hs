@@ -485,6 +485,32 @@ lookupPrimaryValuesPublic h a vs = do
       conn <- readIORef (hKhana h)
       lookupValuesCached h conn a vs
 
+refsOfOp :: Op -> [Ref]
+refsOfOp (Create r _ v) = r : refsOfVal v
+refsOfOp (Delete r _ v) = r : refsOfVal v
+
+refsOfVal :: Val -> [Ref]
+refsOfVal (RefTo r) = [r]
+refsOfVal _         = []
+
+batchHasLookup :: [Op] -> Bool
+batchHasLookup ops = not (null [ () | Lookup _ _ <- concatMap refsOfOp ops ])
+
+-- | A lookup, or a write of the primary key of an existing internal id, can depend on what an
+-- earlier batch of the same 'writeMany' did.  Those cases take the sequential path below.
+writeManyNeedsSequence :: Hosi -> [[Op]] -> Bool
+writeManyNeedsSequence h opss
+  | length opss < 2 = False
+  | any batchHasLookup opss = True
+  | otherwise = case hcPrimaryKey (hCfg h) of
+      Nothing -> False
+      Just pk -> any (any (primaryOfExisting (pkAttr pk))) opss
+  where
+    primaryOfExisting a op = case op of
+      Create (Id _) a' _ -> a' == a
+      Delete (Id _) a' _ -> a' == a
+      _                  -> False
+
 -- | Resolve every lookup ref of a batch against the khana.  A lookup names a unique attribute and
 -- its value, so the public id of an entity (or any other unique name) can be used without seeing
 -- the internal id.  The events themselves still store the internal id.
@@ -520,10 +546,6 @@ resolveLookupRefs h ops
     rewriteRef found r = case r of
       Lookup a v -> Id (found M.! (a, v))
       _          -> r
-    refsOfOp (Create r _ v) = r : refsOfVal v
-    refsOfOp (Delete r _ v) = r : refsOfVal v
-    refsOfVal (RefTo r) = [r]
-    refsOfVal _         = []
 
 -- | Check the primary-key rules of a batch whose lookup refs have already been resolved.
 validatePrimaryKey :: Hosi -> [Op] -> IO (Either HosiError ())
@@ -604,20 +626,31 @@ reportOf :: Recorded -> Bool -> WriteReport
 reportOf rec sealed = WriteReport (rcTemps rec) (evSeq (head (rcEvents rec))) (evSeq (last (rcEvents rec))) sealed
 
 -- | Write several batches at once.  Each batch is its own batch, as if you had called 'write' for
--- it (its own @Tmp@ names, all of it or none of it); what is shared is the cost: one append and one
--- fsync of the log, one transaction in the khana (with Datalevin, one process or one round trip).
--- The answers come in the order given.
+-- it (its own @Tmp@ names, all of it or none of it).  The answers come in the order given.
+--
+-- Most batches can still share the cost: one append and one fsync of the log, one transaction in
+-- the khana.  A lookup, or a write of the primary key of an existing internal id, can depend on an
+-- earlier batch; when one appears, the batches are written one after another under the same lock so
+-- that dependency means what it means in separate 'write' calls.
 --
 -- * A batch that is not valid (empty, or a reserved id) is a @Left 'BadArgument'@ in its place and
 --   the others still go in.
--- * If the khana refuses the whole lot, everything is cut back out of the log and the batches are
---   written one by one, as 'write' would: the ones the khana accepts are in, and each one it refuses
---   is a @Left 'WriteRejected'@.  (A single valid batch is not tried twice.)
--- * A seal that falls due happens once, after the last batch (that report has 'wrSealed').
+-- * If the khana refuses the whole lot on the shared path, everything is cut back out of the log
+--   and the batches are written one by one, as 'write' would: the ones the khana accepts are in,
+--   and each one it refuses is a @Left 'WriteRejected'@.  (A single valid batch is not tried twice.)
+-- * On the shared path, a seal that falls due happens once, after the last batch (that report has
+--   'wrSealed').  On the sequential path each batch reports what it sealed, as 'write' does.
 -- * A crash in the middle leaves a prefix of the batches or none, never half of one; nothing was
 --   acknowledged, so the recovery at open is as for 'write'.
 writeMany :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
-writeMany h opss = E.withEventsLock ev $ do
+writeMany h opss = E.withEventsLock (hEvents h) $
+  if writeManyNeedsSequence h opss
+    then mapM (\ops -> try (writeLocked h ops)) opss
+    else writeManyBatched h opss
+
+-- | The shared-log/shared-transaction path of 'writeMany'.  The caller holds the events lock.
+writeManyBatched :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
+writeManyBatched h opss = do
   -- a batch the types or the primary-key rules refuse is not logged at all; the others go on without it
   prepared <- mapM (prepareBatch h) opss
   let preparedOps = zipWith (\ops p -> either (const ops) id p) opss prepared

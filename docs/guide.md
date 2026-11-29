@@ -450,10 +450,11 @@ rs <- writeMany h [ batch1, batch2, batch3 ]                   -- [Either HosiEr
 **Writing in groups**
 
 * `writeMany` gives the same result as one `write` for each batch. The batches stay separate: each one has its own `Tmp` names and its own IDs.
+  Most batches share one log append and one khana transaction. A batch that uses a lookup reference, or writes the primary key of an existing internal id, can depend on an earlier batch; when one appears, the batches run one after another under the same lock.
 * A bad batch (empty, or the reserved ID 1) becomes `Left (BadArgument …)` in its place. The others go in.
-* If the khana refuses the whole lot, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
+* If the khana refuses the whole lot on the shared path, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
   The good ones go in. Only the refused ones become `Left (WriteRejected …)`. The seq numbers of a refused batch are freed for the next one.
-* A seal that falls due happens once, after the last batch. Only that report has `wrSealed`.
+* On the shared path, a seal that falls due happens once, after the last batch. Only that report has `wrSealed`. On the sequential path each batch reports what it sealed, as `write` does.
 * If the system stops in the middle, the log keeps the first batches or none, **never half of a batch.**
 * There is no automatic grouping of `write` calls from many threads. That needs a use case with many writers.
 

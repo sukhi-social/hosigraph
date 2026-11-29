@@ -16,7 +16,7 @@ import           Data.IORef
 import           Data.Int (Int64)
 import           Data.List (sort, sortOn, nub, isInfixOf, isPrefixOf, intercalate)
 import qualified Data.Map.Strict as M
-import           Data.Maybe (isJust)
+import           Data.Maybe (catMaybes, isJust)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -2484,6 +2484,13 @@ hosiTests be =
         duplicate <- try (write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
                                   , Create (Tmp 1) "person/name" (Lit (VStr "Copy")) ])
         check "duplicate public id rejected" (case duplicate of Left (WriteRejected _) -> True; _ -> False)
+        dependent <- writeMany h
+          [ [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_late"))
+            , Create (Tmp 1) "person/name" (Lit (VStr "Late")) ]
+          , [ Create (Lookup "person/public-id" (VStr "u_late")) "person/age" (Lit (VInt 33)) ] ]
+        check "writeMany lookup can use an earlier batch" (case dependent of [Right _, Right _] -> True; _ -> False)
+        late <- head . catMaybes <$> lookupPrimaryIds h [VStr "u_late"]
+        checkEq "dependent writeMany write landed" (Just [VInt 33]) =<< ageOf h late
         _ <- erase h [EraseIds [frege]]
         checkEq "an erased public id does not stay resolved" [Nothing]
           =<< lookupPrimaryIds h [VStr "u_frege"]
