@@ -19,7 +19,7 @@
 -- by the dispatcher against the result's 'Setu.Spec.Ty'.
 module Hosigraph.Abi.Codec
   ( -- * The arguments of each operation
-    decWrite, decBatches, decIds, decId, decQueries, decHighest, decHighestIn
+    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn
   , decErasures, decCleanOptions, decFreezeOptions
     -- * The answers that are not one instance
   , encWriteResult, encTrace, errorKind, conflictMessage
@@ -46,6 +46,7 @@ deriving instance Generic Event
 deriving instance Generic Stats
 deriving instance Generic WriteReport
 deriving instance Generic SealReport
+deriving instance Generic BackupDone
 deriving instance Generic LookupTrace
 deriving instance Generic ChunkEntry
 deriving instance Generic FileEntry
@@ -138,6 +139,9 @@ decIds = fromEdn . field "ids"
 
 decId :: Edn -> Either Text HosiId
 decId = fromEdn . field "id"
+
+decDir :: Edn -> Either Text FilePath
+decDir = fmap T.unpack . fromEdn . field "dir"
 
 -- | By hand: the tags are not the names of the constructors, and a time is milliseconds here, a
 -- 'UTCTime' there.
@@ -249,6 +253,7 @@ instance ToEdn WriteReport where toEdn = genericToEdn defaultStyle
 instance ToEdn Stats where toEdn = genericToEdn defaultStyle
 instance ToEdn Event where toEdn = genericToEdn defaultStyle
 instance ToEdn SealReport where toEdn = genericToEdn defaultStyle
+instance ToEdn BackupDone where toEdn = genericToEdn defaultStyle
 instance ToEdn LookupTrace where toEdn = genericToEdn defaultStyle
 
 -- | What the chunk is, not the files it is made of (they are not offered), and not its erase record

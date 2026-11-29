@@ -1489,6 +1489,86 @@ pureTests =
       checkEq "verify clean" (True, []) =<< Ev.withEventsLock ev2 (Ev.verifyEvents ev2)
       Ev.closeEvents ev2)
 
+  , ("backup: the copy opens as the world was, with its chunks, erase record and tail; later writes are not in it; a target that is there, or inside the events, is refused; a damaged chunk is Corrupt and leaves nothing", withTmp $ \tmp -> do
+      let dir  = tmp </> "world"
+          copy = tmp </> "copy" </> "events"
+      (ev, ns, ds) <- twoMonths dir
+      let [n1, n2, n3] = ns
+          [d1, _]      = ds
+          put e n = Ev.withEventsLock e (Ev.record e [Create (Tmp 1) "x" (Lit (VInt n))] >>= \rc -> Ev.commit e rc >> pure (head (M.elems (Ev.rcTemps rc))))
+          histories e = mapM (Ev.history e) [n1, n2, n3, d1]
+      _ <- Ev.withEventsLock ev (Ev.eraseNow ev (Erase.fromIds [n2]))   -- seals, and leaves a record
+      t <- put ev 7                                                      -- stays in the tail
+      before <- histories ev
+      top <- Ev.lastSeq ev
+      done <- Ev.backupEvents ev copy
+      mf <- readManifest dir
+      checkEq "the report" (mfGeneration mf, top, length (mfChunks mf)) (Ev.bkGeneration done, Ev.bkLastSeq done, Ev.bkChunks done)
+      checkEq "the bytes are those of the files" (Ev.bkBytes done) . sum . map snd . filter ((>= 0) . snd) =<< listAll copy
+      checkEq "no .partial is left" False =<< doesPathExist (copy ++ ".partial")
+      later <- put ev 8
+      r1 <- try (Ev.backupEvents ev copy)
+      check "a target that is there is refused" (case r1 of Left (BadArgument _) -> True; _ -> False)
+      r2 <- try (Ev.backupEvents ev (dir </> "chunks" </> "in-here"))
+      check "a target inside the events is refused" (case r2 of Left (BadArgument _) -> True; _ -> False)
+      ev2 <- Ev.openEvents Ev.defaultEventsConfig copy
+      checkEq "the same histories" before =<< histories ev2
+      checkEq "the tail's event is there" 1 . length =<< Ev.history ev2 t
+      checkEq "the later write is not" 0 . length =<< Ev.history ev2 later
+      checkEq "verify clean" (True, []) =<< Ev.withEventsLock ev2 (Ev.verifyEvents ev2)
+      new <- put ev2 9
+      check "a new id is above every copied one" (new > maximum (t : ns ++ ds))
+      Ev.closeEvents ev2
+      let c : _ = mfChunks mf
+          bad = tmp </> "bad"
+      B.appendFile (dir </> "chunks" </> ceName c </> "chunk.hosi") "x"
+      r3 <- try (Ev.backupEvents ev bad)
+      check "a damaged chunk is Corrupt" (case r3 of Left (Corrupt _) -> True; _ -> False)
+      checkEq "and nothing is left" (False, False) =<< ((,) <$> doesPathExist bad <*> doesPathExist (bad ++ ".partial"))
+      Ev.closeEvents ev)
+
+  , ("backup: taken again and again while writes seal, erase and freeze, every copy is whole and holds every write up to its last-seq", withTmp $ \tmp -> do
+      let dir = tmp </> "world"
+      ev <- Ev.openEvents Ev.defaultEventsConfig { Ev.ecSealEvents = 5, Ev.ecBlockEvents = 2 } dir
+      stop <- newIORef False
+      finished <- newEmptyMVar
+      written <- newIORef []                    -- (seq, id) of each acknowledged write, newest first
+      let one n = do
+            rc <- Ev.withEventsLock ev $ do
+              rc <- Ev.record ev [Create (Tmp 1) "x" (Lit (VInt n))]
+              Ev.commit ev rc
+              due <- Ev.sealDue ev
+              when due (() <$ Ev.sealNow ev)
+              pure rc
+            let i = head (M.elems (Ev.rcTemps rc))
+            modifyIORef' written ((E.evSeq (head (Ev.rcEvents rc)), i) :)
+            -- every seventh is erased, and now and then the records are rewritten and the unit frozen
+            when (n `mod` 7 == 0) (() <$ Ev.withEventsLock ev (Ev.eraseNow ev (Erase.fromIds [i])))
+            when (n `mod` 23 == 0) (() <$ Ev.rewriteErased ev 100)
+            when (n `mod` 41 == 0) (mapM_ (Ev.freezeUnit ev . (,) KCreate . idMonth) [i])
+          loop n = readIORef stop >>= \s -> unless s (one n >> loop (n + 1))
+      _ <- forkIO (try (loop (1 :: Int64)) >>= putMVar finished)
+      forM_ [1 .. 40 :: Int] $ \k -> do
+        threadDelay 3000
+        let copy = tmp </> ("copy" ++ show k)
+        done <- Ev.backupEvents ev copy
+        ev2 <- Ev.openEvents Ev.defaultEventsConfig copy
+        checkEq ("verify clean, copy " ++ show k) (True, []) =<< Ev.withEventsLock ev2 (Ev.verifyEvents ev2)
+        checkEq "its last seq" (Ev.bkLastSeq done) =<< Ev.lastSeq ev2
+        sofar <- readIORef written
+        forM_ [ (s, i) | (s, i) <- sofar, s <= Ev.bkLastSeq done ] $ \(_, i) -> do
+          here <- length <$> Ev.history ev2 i
+          now  <- length <$> Ev.history ev i
+          -- an id erased later may be in the copy and gone from the world; never the other way round
+          check ("copy " ++ show k ++ " holds every write up to its last seq") (here >= now)
+        Ev.closeEvents ev2
+      writeIORef stop True
+      r <- takeMVar finished
+      either (\(e :: SomeException) -> throwIO e) pure r
+      n <- length <$> readIORef written
+      check ("the writer wrote meanwhile (" ++ show n ++ ")") (n > 50)
+      Ev.closeEvents ev)
+
   , ("erase, write side: the tail is sealed first; a world that only dropped chunks has no erase/", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       ev <- Ev.openEvents Ev.defaultEventsConfig { Ev.ecClock = clock } dir

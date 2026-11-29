@@ -130,6 +130,7 @@ main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
 | `seal` | Turn the tail log into chunks. `HosiConfig` can also seal by itself, by size or by age. |
 | `verify` | Check the manifest signature, the chunk hashes, the footers, and the MPHF lookup of every ID. It also checks that **the khana equals a khana built again from the events** (a second khana is made in a temporary directory beside the first, and the two are compared 10,000 facts at a time). An empty list means all good. It takes about as long as a rebuild, and then some; see Measurements. |
 | `rebuildKhana` | Throw the khana away and fold the events again. |
+| `backup` | Copy the events of the open world into another directory. See "A backup of an open world". |
 | `erase` | Make entities gone, from the events and from "now": some ids, a range of ids, a span of creation time, or what an account owns. See "Erase, clean and freeze". |
 | `clean` | Let what `erase` took out go from the disk: write the chunks again without it, and make the khana a new file. |
 | `freeze` | Put a month that nobody has read or written for a while into one cold chunk. Does nothing unless `hcColdAfterMs` is set. |
@@ -509,7 +510,20 @@ A small program over `openHosiWith` (not in the repository): a world of 1,000 pe
   It keeps two writers from overwriting each other's records in the tail log.
   Not promised: a directory on a network file system (`flock` may say yes to two machines), and Windows (there is no `System.Posix` there).
   This is for writers and readers alike: **in 0.2 a world has one opener, and a second process cannot even read a world that the first one has open.**
-  A lock that readers share (for a backup, or an inspector) is not in 0.2; it is in `TODO.md`. To read a world that is open elsewhere, copy `events/` while its owner is closed, or ask its owner.
+  A lock that readers share (for a backup, or an inspector) is not in 0.2; it is in `TODO.md`. To read a world that is open elsewhere, ask its owner for a `backup`, or copy `events/` while its owner is closed.
+
+## A backup of an open world
+
+`backup h dir` writes `dir/events`, and `openHosi` on `dir` then gives the world as it was at one moment: every write acknowledged before that
+moment, and none after it. The khana is not copied; that first open makes it from the events, so it takes as long as a rebuild.
+
+* Reads and writes go on. Chunks never change, so they are copied first without the lock. Writes wait only while the chunks made meanwhile,
+  the erase records, the manifest and the tail are copied.
+* Every chunk file and erase record is checked against the manifest (size and SHA-256). A mismatch is `Corrupt`.
+* The copy is made in `dir/events.partial`, synced and renamed. `dir/events` that exists is whole; a failed call removes its partial,
+  and a process that died in the middle leaves it, to be removed by hand. A `dir` that already has either one is refused (`BadArgument`).
+* What `erase` took out and `clean` has not yet removed from the chunks is in the copy too.
+* To restore, copy `events/` into the directory of a world that is closed and has no `events/` or khana of its own.
 
 ## Errors
 
@@ -564,7 +578,7 @@ New names, new fields in `HosiConfig`, in the reports and in `AttrSchema`, and n
 | | Names |
 |---|---|
 | **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `Val`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
-| **Experimental** (may change, or go, in a 0.2.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
+| **Experimental** (may change, or go, in a 0.2.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
 | **Not promised** | Every module other than `Hosigraph`. They are exposed so that the tests and tools can reach them. |
 
 One exception: `Hosigraph.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
@@ -868,7 +882,7 @@ Neither touches `hosigraph` or `takka`, and `hosigraph`, `takka` and `setu` stil
   so the files it writes are committed and `--check` tells you when they are out of date. It also holds what every door shares:
   the table of waiting requests (`Setu.Ticket`) and the table of operations (`Setu.Dispatch`).
 * **`hosigraph-abi/`** is the first customer. `Hosigraph.Abi.Api` describes hosigraph (`write`, `write-many`, `get-entities`, `highest`, `highest-in`, `query-many`,
-  `query-cells-many`, `history`, `history-trace`, `seal`, `verify`, `stats`, `rebuild-khana`, `erase`, `clean`, `freeze`); `gen/` holds what setu writes from it:
+  `query-cells-many`, `history`, `history-trace`, `seal`, `backup`, `verify`, `stats`, `rebuild-khana`, `erase`, `clean`, `freeze`); `gen/` holds what setu writes from it:
   `include/hosi.h`, the Haskell `foreign export`s, and a small C file that starts the Haskell runtime and guards the calls.
   The shared library is `libhosi`.
 
