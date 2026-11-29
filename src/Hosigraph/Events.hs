@@ -37,6 +37,8 @@ module Hosigraph.Events
   , RewriteDone(..), rewriteErased
     -- * Letting a quiet unit go cold
   , FreezeDone(..), freezeUnit, coldUnits, freezeCold, flushAccess, Stamp(..), stampsOf
+    -- * Copying the world
+  , BackupDone(..), backupEvents
     -- * Finding them again
   , history, historyTrace, historyTraceAfter, LookupTrace(..), Probe(..)
     -- * For whoever folds the events into "now"
@@ -53,14 +55,14 @@ import qualified Data.Aeson.Types as AT
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import           Data.IORef
-import           Data.List (nub, partition, sortOn)
+import           Data.List (isPrefixOf, nub, partition, sortOn)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (catMaybes, isJust)
 import           Data.Ord (Down(..))
 import qualified Data.Set as S
 import           Data.Word
 import           System.Directory
-import           System.FilePath ((</>))
+import           System.FilePath (addTrailingPathSeparator, takeDirectory, (</>))
 
 import           Hosigraph.BinaryFuse (BinaryFuse)
 import           Hosigraph.Chunk
@@ -740,6 +742,89 @@ freezeCold k limit = do
   done  <- mapM (freezeUnit k) units
   flushAccess k
   pure done
+
+-- ---------------------------------------------------------------------------
+-- Copying the world
+
+-- | What a 'backupEvents' copied.
+data BackupDone = BackupDone
+  { bkGeneration :: Int       -- ^ the manifest generation of the copy
+  , bkLastSeq    :: Word64    -- ^ the last event in it: every write acknowledged before this one is there, none after
+  , bkChunks     :: Int
+  , bkBytes      :: Integer   -- ^ bytes of the files in the copy
+  } deriving (Eq, Show)
+
+-- | Copy the events into @target@ (a directory that is not there yet), while the world stays open and written to.
+-- A world opened on the copy is this world as it was at one moment.  Call it /without/ the lock.
+--
+-- 1. (no lock) copy the chunks the manifest lists: a chunk never changes and its name is never used again;
+-- 2. (lock) copy the chunks listed since, drop the copies of those no longer listed, copy the erase records and
+--    the manifest, and write the tail.  Writes wait only for this step.
+--
+-- Every chunk file and erase record is checked against the manifest's size and SHA-256 ('Corrupt' otherwise).
+-- The copy is made in @target.partial@, synced, and renamed: a @target@ that exists is a whole copy.
+-- @access.json@ (a hint) and the lock file are not copied.
+backupEvents :: Events -> FilePath -> IO BackupDone
+backupEvents k target = do
+  let partial = target ++ ".partial"
+      parent  = takeDirectory target
+  createDirectoryIfMissing True parent
+  inside <- (\w p -> addTrailingPathSeparator w `isPrefixOf` addTrailingPathSeparator p) <$> canonicalizePath (xDir k) <*> canonicalizePath target
+  when inside $ throwIO (BadArgument ("backup: " ++ target ++ " is inside the events being copied"))
+  there <- (||) <$> doesPathExist target <*> doesPathExist partial
+  when there $ throwIO (BadArgument ("backup: " ++ target ++ " (or its .partial) is there already"))
+  createDirectory partial                                     -- fails if another call got here first: what follows removes only our own
+  done <- copyWorld k partial `onException` removePathForcibly partial
+  renameDirectory partial target
+  syncDir parent
+  pure done
+
+copyWorld :: Events -> FilePath -> IO BackupDone
+copyWorld k partial = do
+  let chunksTo = partial </> "chunks"
+      copyChunk c = do
+        let to = chunksTo </> ceName c
+        createDirectoryIfMissing True to
+        forM_ (ceFiles c) $ \fe -> copyChecked (chunksDir k </> ceName c </> feName fe) (to </> feName fe) fe
+        syncDir to
+  createDirectory chunksTo
+  before <- withEventsLock k (readIORef (xManifest k))
+  early <- fmap catMaybes . forM (mfChunks before) $ \c ->
+    (Just (ceName c) <$ copyChunk c) `catches`
+      -- a rewrite, a freeze or an erase may retire it while we read it; the second step copies whatever is still listed
+      [ Handler (\(_ :: IOException) -> Nothing <$ removePathForcibly (chunksTo </> ceName c)) ]
+  withEventsLock k $ do
+    mf <- readIORef (xManifest k)
+    let listed = S.fromList (map ceName (mfChunks mf))
+    forM_ [ n | n <- early, not (n `S.member` listed) ] $ \n -> removePathForcibly (chunksTo </> n)
+    forM_ [ c | c <- mfChunks mf, ceName c `notElem` early ] copyChunk
+    syncDir chunksTo
+    let records = [ fe | c <- mfChunks mf, Just fe <- [ceErase c] ]
+    unless (null records) $ do
+      createDirectory (partial </> "erase")
+      forM_ records $ \fe -> copyChecked (eraseDir k </> feName fe) (partial </> "erase" </> feName fe) fe
+      syncDir (partial </> "erase")
+    sealedOnce <- doesFileExist (xDir k </> manifestFile)     -- a world that never sealed has none
+    when sealedOnce $ do
+      copyFile (xDir k </> manifestFile) (partial </> manifestFile)
+      syncFile (partial </> manifestFile)
+    -- the tail is open for writing, and GHC will not open it a second time to read it: it is written from memory
+    batches <- reverse . tsBatchesRev <$> readIORef (xTailSt k)
+    bracket (openTail partial True) closeTail (\tl -> resetTail tl batches)
+    plain <- forM ([ manifestFile | sealedOnce ] ++ [tailFile]) $ \f -> getFileSize (partial </> f)
+    syncDir partial
+    lastS <- lastSeq k
+    let signed = records ++ concatMap ceFiles (mfChunks mf)
+    pure (BackupDone (mfGeneration mf) lastS (length (mfChunks mf)) (sum plain + sum (map (fromIntegral . feBytes) signed)))
+
+-- | Copy a file the manifest signed, and refuse it if it is not that file.
+copyChecked :: FilePath -> FilePath -> FileEntry -> IO ()
+copyChecked from to fe = do
+  bs <- B.readFile from
+  when (B.length bs /= feBytes fe || sha256Hex bs /= feSha256 fe) $
+    throwIO (Corrupt (from ++ " does not match the manifest (size or SHA-256)"))
+  B.writeFile to bs
+  syncFile to
 
 -- ---------------------------------------------------------------------------
 -- When a unit was last used

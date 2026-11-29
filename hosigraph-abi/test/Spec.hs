@@ -149,6 +149,7 @@ fake logRef = Backend
   , bWriteMany = \bs -> note ("write-many " ++ show bs)
       >> pure [Right report2, Left (WriteRejected "the unique value is taken"), Left (BadArgument "empty batch")]
   , bSeal = note "seal" >> pure (Just sealed)
+  , bBackup = \d -> note ("backup " ++ show d) >> pure (BackupDone 3 41 2 1234)
   , bGetEntities = \is -> note ("get-entities " ++ show is) >> pure [entity1, M.empty]
   , bHighest = \a c n -> note ("highest " ++ show a ++ " " ++ show c ++ " " ++ show n) >> pure [Datom 1002 a (VInt 75), Datom 1001 a (VInt 75)]
   , bHighestIn = \a ks c n -> note ("highest-in " ++ show a ++ " " ++ show ks ++ " " ++ show c ++ " " ++ show n)
@@ -452,6 +453,9 @@ opTests =
               ("{:events [{:seq 1 :kind :create :id 1001 :attr :person/name :val \"Frege\"}] :trace {:month \"2026-11\" :chunks 5 :skipped-by-month 2 :skipped-by-range 1 :skipped-by-erase 0 :skipped-by-filter 1 "
                <> ":probed [{:chunk \"c-2026-11-create\" :says :star :found 2} {:chunk \"c-2026-11-delete\" :says :look-alike :found nil} {:chunk \"old\" :says :not-star :found nil} {:chunk \"empty\" :says :empty-sky :found nil}] :tail-events 1}}"))
 
+  , ("op backup", withLog $ \ref d -> do
+      askOk d "{:op :backup :args {:dir \"/tmp/copy\"}}" "{:generation 3 :last-seq 41 :chunks 2 :bytes 1234}"
+      checkEq "what the backend was asked" ["backup \"/tmp/copy\""] =<< readIORef ref)
   , ("op verify, stats, rebuild-khana", withLog $ \ref d -> do
       askOk d "{:op :verify}" "[\"manifest: a signature does not match\"]"
       askOk d "{:op :stats}" "{:generation 3 :chunks 5 :sealed-seq 40 :next-seq 45 :tail-events 4 :tail-bytes 512 :folded-seq 44 :khana-datoms 99}"
