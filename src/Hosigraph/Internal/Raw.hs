@@ -147,13 +147,18 @@ data HosiConfig = HosiConfig
     -- ^ 'Nothing' (the default): entities are named by hosigraph's internal time-sortable ids, as before.
     --   'Just': the attribute is made unique, every entity made through a @Tmp@ has to carry its host-chosen id in the same batch,
     --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
+  , hcPrimaryIdCacheEntries :: Maybe Int
+    -- ^ Positive primary-id resolutions kept in memory.  The default is a bounded cache of 100,000 entries;
+    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  Eviction is not LRU: the least keys in the
+    --   map's ordering are kept.  Correctness never depends on a hit; a miss is asked of the khana again.
   }
 
 defaultConfig :: HosiConfig
 defaultConfig = HosiConfig
   { hcSealEvents = 10000, hcSealAgeMs = Nothing, hcBlockEvents = 256, hcColdBlockEvents = 4096, hcColdAfterMs = Nothing
   , hcSync = True, hcKhanaBackend = KhanaDatalevinJvm "java" "datalevin-standalone.jar", hcClock = systemClock
-  , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing, hcPrimaryKey = Nothing }
+  , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing, hcPrimaryKey = Nothing
+  , hcPrimaryIdCacheEntries = Just 100000 }
 
 eventsConfig :: HosiConfig -> EventsConfig
 eventsConfig c = EventsConfig
@@ -446,10 +451,23 @@ lookupValuesCached h conn a vs0 = case hcPrimaryKey (hCfg h) of
     cached <- readIORef (hPrimaryIds h)
     let missing = [ v | v <- vs, v `M.notMember` cached ]
     found <- if null missing then pure M.empty else khanaLookupValues conn a missing
-    unless (M.null found) $ atomicModifyIORef' (hPrimaryIds h) (\old -> (M.union found old, ()))
+    insertPrimaryIdCache h found
     pure (M.union found cached)
   _ -> khanaLookupValues conn a vs
   where vs = nub vs0
+
+-- | Insert positive primary-id resolutions under the configured cache bound.  Eviction keeps the
+-- least keys in 'Data.Map' ordering rather than tracking recency; the cache is an optimization only.
+insertPrimaryIdCache :: Hosi -> M.Map Value HosiId -> IO ()
+insertPrimaryIdCache h found
+  | M.null found = pure ()
+  | otherwise = atomicModifyIORef' (hPrimaryIds h) $ \old ->
+      let merged = M.union found old
+          bounded = case hcPrimaryIdCacheEntries (hCfg h) of
+            Nothing -> merged
+            Just n | n < 0 -> merged
+                   | otherwise -> M.take n merged
+      in (bounded, ())
 
 -- | Cache the primary ids that a committed batch assigned.  The batch was validated before it was
 -- logged, so a @Tmp@ here has exactly one primary id and 'rcTemps' has its internal id.
@@ -465,8 +483,7 @@ rememberPrimaryIds h ops rec = case hcPrimaryKey (hCfg h) of
             Id i  -> [(v, i)]
             Lookup _ _ -> []
           _ -> []
-    unless (null assigned) $
-      atomicModifyIORef' (hPrimaryIds h) (\old -> (foldr (\(v, i) -> M.insert v i) old assigned, ()))
+    insertPrimaryIdCache h (M.fromList assigned)
 
 clearPrimaryIds :: Hosi -> IO ()
 clearPrimaryIds h = case hcPrimaryKey (hCfg h) of
