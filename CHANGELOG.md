@@ -21,10 +21,22 @@
 
 ### Changed (visible to a host)
 
-* **Schema value types are enforced before logging or folding.** In particular, a bare string for a keyword attribute is now refused because Datalevin accepts it but indexes it incorrectly.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:986ba269df065591be182a6e1cbe0cccc7b6d42e496ceb55ba37d0f245b279df -->
+
+* **Upgrade from before rc.2:** new writes enforce schema types. Older logs can contain integers in double attributes, floats in long attributes, or strings in keyword attributes. Opening an intact khana can succeed even though verification or rebuilding refuses those events. Back up the closed world first. To recover, open a copy with the original schema and `hcLegacyReplay = True` in the Haskell configuration, then run `verify`. This replays the original values with Datalevin’s old coercions, including its unreliable keyword indexing. The log is unchanged, so keep the option for future rebuilds or export normalized facts to a new world. New writes remain strict.
+
+<!-- /coderabbit-ai-generated:v1 -->
 * **Write failures are more specific:** a backend unique constraint is `WriteUniqueViolation` (`unique-violation` through the ABI) instead of an unclassified `WriteRejected`, and khana process failure or silence is `KhanaFailed` (`khana-failed`) on writes.
 * **Resident khanas cannot wait forever:** a silent `dtlv repl` or JVM sidecar call fails after five minutes and is restarted on the next call. Native `dtlv repl` processes also get a best-effort POSIX watchdog if the host process dies without `closeHosi`.
-* **Multi-word fulltext is complete without an explicit `:top`:** the candidate search is narrowed to the first tokenized word with a very large implicit cut, then all words are checked. An explicit small `:top` still cuts first.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:12b86df9e9ac097677caccdde05884821a29bb5d62c1b7f0c2b46ad0d9f6b8f5 -->
+
+* **Multi-word fulltext:** searches use the complete tokenized text, including when the first word is a stop word. Without a cutoff the candidate queue is bounded by the indexed word facts. Explicit cutoffs and other search options are preserved.
+
+<!-- /coderabbit-ai-generated:v1 -->
 * **`Value` has a constructor more, `VUuid`, `ValueType` one more, `TUuid`, and `Takka.Edn.Edn` one more, `EUuid`.** Keep a catch-all case.
 * **A typed attribute refuses a UUID**, and a `TUuid` attribute refuses everything else (`WriteRejected`, before anything is logged; a wrong condition of `writeIf` is a `BadArgument`).
 * `takka` is `0.2.0.0`.

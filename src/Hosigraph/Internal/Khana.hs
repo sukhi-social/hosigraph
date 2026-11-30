@@ -38,14 +38,14 @@ module Hosigraph.Internal.Khana
   , KhanaRuntime, newKhanaRuntime, newKhanaRuntimeWith, closeKhanaRuntime
   , Tokenizer(..)
   , metaEntity, foldedSeqAttr, eraseGenAttr, schemaMarkAttr, schemaMark, schemaMarkIn, khanaSchema
-  , openKhana, closeKhana, foldedSeq, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
+  , forReplay, openKhana, closeKhana, foldedSeq, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
   , khanaFoldedAndCount
     -- * Erasing
   , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
   , khanaEntity, khanaEntities, khanaLookupValues, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
   ) where
 
-import           Control.Exception (SomeException, try, throwIO, finally)
+import           Control.Exception (SomeException, fromException, try, throwIO, finally)
 import           Control.Monad
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -113,6 +113,10 @@ closeKhanaRuntime (KhanaRuntime s r t) = mapM_ stopSidecar s >> mapM_ stopDtlvRe
 
 -- | An open khana.
 newtype Khana = DtlvKhana Dtlv
+
+-- | A view of the same connection used only for replaying historical facts.
+forReplay :: Bool -> Khana -> Khana
+forReplay legacy (DtlvKhana d) = DtlvKhana d { dtlvReplay = Just legacy }
 
 -- | Entity 1 is reserved for the khana's own bookkeeping.  Real ids are time-based and
 -- start at 2^21, so they cannot collide with it.
@@ -323,6 +327,7 @@ applyBatched n k evs = do
   r <- try (forM_ (chunksOf n evs) (applyEvents k))
   case r of
     Right () -> pure ()
+    Left e | Just (SchemaRefused _) <- fromException e -> throwIO e
     Left (e :: SomeException) -> throwIO (Corrupt (foldRefused ++ show e))
   where chunksOf _ [] = []
         chunksOf m xs = let (a, b) = splitAt m xs in a : chunksOf m b

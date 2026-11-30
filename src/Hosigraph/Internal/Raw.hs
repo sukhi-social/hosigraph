@@ -150,6 +150,7 @@ data HosiConfig = HosiConfig
     -- ^ 'Nothing' (the default): entities are named by hosigraph's internal time-sortable ids, as before.
     --   'Just': the attribute is made unique, every entity made through a @Tmp@ has to carry its host-chosen id in the same batch,
     --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
+  , hcLegacyReplay :: Bool -- ^ Recovery only: replay pre-rc.2 numeric and keyword coercions under the original schema.
   , hcPrimaryIdCacheEntries :: Maybe Int
     -- ^ Positive primary-id resolutions kept in memory.  The default is a bounded cache of 100,000 entries;
     --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
@@ -160,7 +161,7 @@ defaultConfig = HosiConfig
   { hcSealEvents = 10000, hcSealAgeMs = Nothing, hcBlockEvents = 256, hcColdBlockEvents = 4096, hcColdAfterMs = Nothing
   , hcSync = True, hcKhanaBackend = KhanaDatalevinJvm "java" "datalevin-standalone.jar", hcClock = systemClock
   , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing, hcPrimaryKey = Nothing
-  , hcPrimaryIdCacheEntries = Just 100000 }
+  , hcLegacyReplay = False, hcPrimaryIdCacheEntries = Just 100000 }
 
 eventsConfig :: HosiConfig -> EventsConfig
 eventsConfig c = EventsConfig
@@ -301,7 +302,7 @@ recoverKhana h lastS = do
         else do
           conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
           unless same (setSchemaMark conn (hSchema h))   -- only an empty khana with no events behind it gets here unmarked
-          catchUp conn fs
+          catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
           pure conn
   where
     ev = hEvents h
@@ -356,13 +357,23 @@ foldTail conn fs batches = case [ b | b <- batches, evSeq (last b) > fs ] of
     ok <- try (applyEvents conn (concat bs))
     case ok of
       Right ()                  -> pure []
+      Left e | replayInterrupted e -> throwIO e
       Left (_ :: SomeException) -> concat <$> mapM one bs
   where
     one b = do
       ok <- try (applyEvents conn b)
-      pure $ case ok of
-        Right ()                  -> []
-        Left (_ :: SomeException) -> [b]
+      case ok of
+        Right () -> pure []
+        Left e | replayInterrupted e -> throwIO e
+        Left (_ :: SomeException) -> pure [b]
+
+    -- Neither a legacy type mismatch nor a lost backend proves a logged
+    -- transaction was refused. Never trim the tail on either failure.
+    replayInterrupted e
+      | Just (SchemaRefused _) <- fromException e = True
+      | KhanaFailed _ <- writeErrorFromException e = True
+      | Just (_ :: SomeAsyncException) <- fromException e = True
+      | otherwise = False
 
 -- | Build a fresh khana in @target@ from every event we know (chunks, then the tail's batches).
 -- Returns the open khana and the tail batches it refused.
@@ -370,13 +381,14 @@ buildKhana :: Hosi -> FilePath -> IO (Khana, [[Event]])
 buildKhana h target = do
   let ev = hEvents h
   conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) target (hSchema h)
+  let replay = forReplay (hcLegacyReplay (hCfg h)) conn
   (do top <- newIORef 0
-      E.eventsAfterEach ev 0 (foldGroup top conn)
+      E.eventsAfterEach ev 0 (foldGroup top replay)
       mgen <- E.eraseGeneration ev                     -- the events left the erased ids out, so this khana is up to date with them
       when (mgen > 0) (setEraseGen conn mgen)
       batches <- E.tailBatches ev
       top' <- readIORef top
-      refused <- foldTail conn top' batches
+      refused <- foldTail replay top' batches
       setSchemaMark conn (hSchema h)                   -- whole: say which schema it was folded under
       pure (conn, refused)) `onException` closeKhana conn
 
@@ -646,10 +658,9 @@ uniqueViolationOf msg0 = do
   let beforeAttr = T.dropWhile (== ' ') (T.dropWhile (/= ' ') rest0)
       attrTok = T.takeWhile (/= ' ') beforeAttr
       attr = Keyword <$> T.stripPrefix ":" attrTok
-      (beforeMarker, afterMarker) = T.breakOn "because of unique constraint: " rest0
-      digits = T.takeWhile isDigit afterMarker
-      holder = readMaybe (T.unpack digits)
-  if T.null attrTok || T.null afterMarker || beforeMarker == rest0 then Nothing else Just (attr, holder)
+      (throughMarker, suffix) = T.breakOnEnd "] because of unique constraint: " rest0
+      holder = readMaybe (T.unpack (T.takeWhile isDigit suffix))
+  if T.null attrTok || T.null throughMarker then Nothing else Just (attr, holder)
 
 -- | 'write' without taking the lock (the caller holds it).
 writeLocked :: Hosi -> [Op] -> IO WriteReport
@@ -1247,7 +1258,7 @@ backfillSince h dir since each = do
               cov = Coverage since [ m | (m, 0) <- M.toAscList (E.bsLeft bs) ] [ m | (m, n) <- M.toAscList (E.bsLeft bs), n > 0 ]
               nEv' = nEv + length (E.bsEvents bs)
               nFacts' = nFacts + length facts
-          applyFacts 2000 conn facts
+          applyFacts 2000 (forReplay (hcLegacyReplay (hCfg h)) conn) facts
           writeIORef st (b', nEv', nFacts', cov)
           each (BackfillStage (E.bsIndex bs) (E.bsCount bs) nEv' nFacts' cov) conn
         (_, _, _, cov) <- readIORef st

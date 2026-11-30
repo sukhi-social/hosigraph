@@ -70,7 +70,13 @@ A reader who knows SQL has no map from "I would make this table, this index, thi
 * **`highest`:** the walk upwards (`lowest`: `seek-datoms` on `:ave`, a few lines when it is wanted); a long string as the walked attribute was not tried.
 * **Fulltext without the JVM.** The analyzer is an `inter-fn`, which the native `dtlv` cannot run (`Can only freeze an inter-fn`), so without a tokenizer the native khana refuses the schema. Also not tried: a phrase search, other analyzers, an attribute name that is not `ns/name`.
 * **The tokenizer (`hcTokenizer`), what is left:**
-  * **A faster AND that gives every answer.** The default-without-`:top` case now narrows the fulltext search to the first tokenized word, removes Datalevin's default cutoff of ten, and checks the other words in the query, so it is complete. Remaining: an explicit `:top` still cuts candidates before the other word checks; the first word is not necessarily the rarest; and a many-valued indexed word attribute beside `<attribute>.words` could make the search an index lookup on the rarest word without scoring.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:529c334b15f0ba1b62482288e2eb087e59428bf0e9ee8a313a2b85dc2667b4bf -->
+
+  * **A faster AND that gives every answer.** Consider a many-valued indexed word attribute beside `<attribute>.words` so an AND can look up the rarest word without scoring all candidates.
+
+<!-- /coderabbit-ai-generated:v1 -->
   * **The JVM khana with a tokenizer** now has its tests running on Linux x86_64 with JDK 21. Whether its default analyzer takes the `<attribute>.words` attributes exactly as the native one does in every case is still not known.
   * **The rough edges of the words attribute:** it shows in `entity`, `datoms` and the counts, `?a`/`?v` of a `fulltext` call are the words, and the default analyzer of Datalevin still drops English stop words from them.
   * **An option of the C door** (`:tokenizer`): a `Tokenizer` is Haskell, so what the door could take is a way to name one the library knows.

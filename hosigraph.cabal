@@ -40,6 +40,7 @@ common shared
 library
   import:           shared
   hs-source-dirs:   src
+  other-modules: Hosigraph.Internal.Khana.Process
   exposed-modules:
     Hosigraph
     Hosigraph.Internal.Raw

@@ -2725,7 +2725,7 @@ hosiTests be =
       r <- try (write h [ Create (Id i) "person/age" (Lit (VStr "seventy")) ])      -- wrong type
       check "write was rejected" (case r of Left (WriteRejected _) -> True; _ -> False)
       r2 <- try (write h [ Create (Tmp 1) "person/name" (Lit (VStr "Frege")) ])      -- unique name taken by another entity
-      check "unique violation rejected" (case r2 of Left (WriteUniqueViolation _ _ _) -> True; _ -> False)
+      check "unique violation identifies the holder" (case r2 of Left (WriteUniqueViolation (Just "person/name") (Just holder) _) -> holder == i; _ -> False)
       s1 <- stats h
       checkEq "tail bytes unchanged" (stTailBytes s0) (stTailBytes s1)
       checkEq "next seq unchanged" (stNextSeq s0) (stNextSeq s1)
@@ -4058,6 +4058,31 @@ dtlvTests be =
       checkEq "verify" [] =<< verify h
       closeHosi h)
 
+  , ("dtlv: legacy replay recovers old typed values without permitting new mismatched writes", withTmp $ \dir -> do
+      let cfg = backendCfg be
+          sch = M.fromList [("old/d", attr TDouble), ("old/l", attr TLong), ("old/k", attr TKeyword)]
+          ops = [Create (Tmp 1) a (Lit v) | (a,v) <- [("old/d", VInt 2), ("old/l", VDouble 3.5), ("old/k", VStr "ready")]]
+      ev <- Ev.openEvents Ev.defaultEventsConfig (dir </> "events")
+      rc <- Ev.withEventsLock ev (do r <- Ev.record ev ops; Ev.commit ev r; pure r)
+      Ev.closeEvents ev
+      strict <- try (openHosiWith cfg dir sch)
+      check "strict replay gives recovery instructions" (case strict of
+        Left (SchemaRefused msg) -> "hcLegacyReplay" `isInfixOf` msg
+        _ -> False)
+      h <- openHosiWith cfg { hcLegacyReplay = True } dir sch
+      let entity = Ev.rcTemps rc M.! 1
+      checkEq "history retains all original values" 3 . length =<< history h entity
+      before <- getEntity h entity
+      checkEq "all three legacy facts reached the khana" 3 (M.size before)
+      _ <- seal h
+      rebuildKhana h
+      checkEq "rebuild preserves the legacy projection" before =<< getEntity h entity
+      checkEq "verification agrees" [] =<< verify h
+      forM_ ops $ \op -> do
+        new <- try (write h [op])
+        check "legacy mode still refuses new bad writes" (case new of Left (WriteRejected _) -> True; _ -> False)
+      closeHosi h)
+
   , ("dtlv: schema evolution: a string fact is refused under a keyword schema; an old text fact under a tuple schema is refused; the world still opens under the old schema", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = (backendCfg be) { hcClock = clock }
@@ -4734,6 +4759,11 @@ wordsTests be =
       checkEq "three words" (ids [d3]) =<< search h "cat chase night"
       checkEq "a word that is nowhere" [] =<< search h "cat unicorn"
       checkEq "a word that the analyzer of the search drops (at) is still asked for" (ids [d2, d3]) =<< search h "dog at night"
+      checkEq "a leading stop word still matches" (ids [d2, d3]) =<< search h "at night dog"
+      checkEq "display options without top preserve the whole answer" dogNight
+        =<< ask h "[:find ?e :in $ ?q :where [(fulltext $ :note/body ?q {:display :refs}) [[?e]]]]" "dog night"
+      checkEq "literal leading stop word" (ids [d2, d3])
+        =<< (sort <$> query h "[:find ?e :where [(fulltext $ :note/body \"at dog\") [[?e]]]]" [])
       -- the same, with the text written in the query, with no attribute, with a short binding, beside other clauses
       checkEq "the text written in the query" dogNight
         =<< (sort <$> query h "[:find ?e :where [(fulltext $ :note/body \"dogs night\") [[?e ?a ?v]]]]" [])
@@ -4768,6 +4798,10 @@ wordsTests be =
       _extras <- mapM (\i -> note h (T.pack ("alpha filler " ++ show i))) [1 .. 12 :: Int]
       target <- note h "alpha omega"
       checkEq "no explicit :top is not the best ten" [[VInt (fromIntegral target)]] =<< search h "alpha omega"
+      hits <- mapM (\i -> note h (T.pack ("the dog zebra " ++ show i))) [1 .. 14 :: Int]
+      checkEq "every match after the tenth survives a leading stop word" (ids hits) =<< search h "the dog"
+      grouped <- queryMany h [("[:find ?e :where [(fulltext $ :note/body \"the dog\") [[?e]]]]", [])]
+      checkEq "batched query uses the same unbounded search" [ids hits] (map sort grouped)
       checkEq "the fillers did not enter the earlier answer" dogNight =<< search h "dog night"
       checkEq "verify" [] =<< verify h
       closeHosi h)

@@ -42,6 +42,7 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import           System.IO
 import           System.Process
+import           Hosigraph.Internal.Khana.Process (killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 import           Takka.Edn (Edn(..), readEdn)
@@ -83,11 +84,6 @@ jvmFlags =
 startupSeconds :: Int
 startupSeconds = 90
 
--- | A silent backend is failed rather than waited on forever.  Five minutes is deliberately generous:
--- large transactions and rebuilds are legitimate; a process that takes longer is treated as stuck.
-requestMicros :: Int
-requestMicros = 5 * 60 * 1000000
-
 -- | Send one request line and read one reply line; start the JVM first if none is running.
 -- (A failure is reported /after/ the lock is given back with the dead JVM forgotten:
 -- 'modifyMVar' would put the old state back when an exception leaves it.)
@@ -126,22 +122,20 @@ stopSidecar sc = modifyMVar_ (scState sc) $ \st -> do
   forM_ st $ \live -> do
     _ <- try (exchange live "{:op :quit}") :: IO (Either SomeException Text)
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (terminateProcess (lProc live) >> void (waitForProcess (lProc live)))
+    when (gone == Nothing) (killBackend (lProc live))
     mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   pure Nothing
 
 exchange :: Live -> Text -> IO Text
-exchange live line = do
+exchange live line = requestDeadline $ do
   TIO.hPutStrLn (lIn live) line                  -- Text all the way: a big transaction is never turned into a String
   hFlush (lIn live)
-  r <- timeout requestMicros (TIO.hGetLine (lOut live))
-  maybe (throwIO (userError "no answer within five minutes")) pure r
+  TIO.hGetLine (lOut live)
 
 -- | The JVM failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  terminateProcess (lProc live) `catch` \(_ :: IOException) -> pure ()
-  _ <- timeout 5000000 (waitForProcess (lProc live))
+  killBackend (lProc live)
   mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
@@ -151,7 +145,7 @@ failure live e = do
 start :: Sidecar -> IO Live
 start sc = do
   r <- try (createProcess (proc (scJava sc) (jvmFlags ++ ["-cp", scJar sc, "clojure.main", "-e", T.unpack sidecarSource]))
-              { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
+              { create_group = True, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
   (hin, hout, herr, ph) <- case r of
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (SidecarError "could not open the pipes")

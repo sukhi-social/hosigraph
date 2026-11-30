@@ -44,6 +44,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
 import           System.IO
 import           System.Process
+import           Hosigraph.Internal.Khana.Process (killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 -- | The repl could not be started, died, or stopped answering.
@@ -72,11 +73,6 @@ newDtlvRepl exe = DtlvRepl exe <$> newMVar Nothing
 
 startupSeconds :: Int
 startupSeconds = 60
-
--- | A silent repl is failed rather than waited on forever.  Five minutes is deliberately generous:
--- large transactions and rebuilds are legitimate; a process that takes longer is treated as stuck.
-requestMicros :: Int
-requestMicros = 5 * 60 * 1000000
 
 prompt :: B.ByteString
 prompt = "\nuser> "
@@ -128,7 +124,7 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
   forM_ st $ \live -> do
     mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live]
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (terminateProcess (lProc live) >> void (waitForProcess (lProc live)))
+    when (gone == Nothing) (killBackend (lProc live))
     hClose (lOut live) `catch` \(_ :: IOException) -> pure ()
   pure Nothing
 
@@ -137,10 +133,10 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
 exchange :: Live -> Text -> IO Text
 exchange live form = do
   writeIORef (lErr live) []
-  B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
-  hFlush (lIn live)
-  waited <- timeout requestMicros (readToPrompt (lOut live))
-  out <- maybe (throwIO (userError "no answer within five minutes")) pure waited
+  out <- requestDeadline $ do
+    B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
+    hFlush (lIn live)
+    readToPrompt (lOut live)
   let said = TE.decodeUtf8With TE.lenientDecode out
   if T.null (T.strip said)
     then do
@@ -174,8 +170,7 @@ readToPrompt h = go [lf] lf
 -- | The repl failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  terminateProcess (lProc live) `catch` \(_ :: IOException) -> pure ()
-  _ <- timeout 5000000 (waitForProcess (lProc live))
+  killBackend (lProc live)
   mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
@@ -198,7 +193,7 @@ startWatchdog ph = do
 
 start :: DtlvRepl -> IO Live
 start r = do
-  x <- try (createProcess (proc (drExe r) ["repl"]) { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
+  x <- try (createProcess (proc (drExe r) ["repl"]) { create_group = True, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
   (hin, hout, herr, ph) <- case x of
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (DtlvReplError "could not open the pipes")
