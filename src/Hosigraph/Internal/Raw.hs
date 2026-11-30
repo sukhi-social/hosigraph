@@ -875,7 +875,11 @@ seal h = E.withEventsLock (hEvents h) $ do
 -- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
 -- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Internal.Events.backupEvents'.
 backup :: Hosi -> FilePath -> IO BackupDone
-backup h dir = E.backupEvents (hEvents h) (dir </> "events")
+backup h dir = do
+  -- reconcile pending writes first: a batch kept after a lost reply must be folded or cut before it
+  -- is copied, or a restore that folds it onto a refusing khana cannot open the copy
+  E.withEventsLock (hEvents h) (ensureKhanaLocked h)
+  E.backupEvents (hEvents h) (dir </> "events")
 
 -- ---------------------------------------------------------------------------
 -- Erasing

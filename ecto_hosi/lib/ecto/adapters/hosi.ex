@@ -417,6 +417,9 @@ defmodule Ecto.Adapters.Hosi do
   # unique column, or the members of a rule); a fragment is the derived rule that backs it.
   defp conflict_target_names(meta, view, {_, _, targets}) when is_list(targets) do
     case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      # a multi-attribute target names a composite rule; when none exists over exactly those
+      # attributes a single member's violation is a different conflict, so nothing is suppressible
+      [] when length(targets) > 1 -> []
       [] -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
       rules -> Enum.map(rules, & &1.name)
     end
@@ -475,6 +478,8 @@ defmodule Ecto.Adapters.Hosi do
   # unique rule, no violation can be its own, so the answer is empty and nothing is suppressed.
   defp conflict_target_attrs(meta, {_, _, targets}) when is_list(targets) do
     case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      # same composite rule as the name check: without one a member's violation is not the target
+      [] when length(targets) > 1 -> []
       [] -> targets
       rules -> Enum.map(rules, & &1.attr)
     end
