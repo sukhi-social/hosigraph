@@ -52,6 +52,8 @@ main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
 
 A write goes in whole, or not at all. `verify` rebuilds a khana from the events and checks that it equals yours.
 
+See [Choose a read path](docs/reads.md) for entity lookups, Datalog, ordered pages, and history.
+
 ## A timeline
 
 "The newest 20 notes of the people I follow", a page after a page: what a feed asks for.
@@ -59,11 +61,13 @@ A write goes in whole, or not at all. `verify` rebuilds a khana from the events 
 ```haskell
 -- the schema: ("note/by", attr TString), ("note/at", attr TLong), and the pair of the two, which the khana keeps for you:
 --             ("note/by+at", tuple ["note/by", "note/at"])
-page1 <- highestIn h "note/by+at" (map VStr followed) Nothing 20
+let source = ByKeys "note/by+at" (map VStr followed)
+page1 <- indexPage h source Nothing 20
+-- Read pageEntries page1; pass pageNext page1 back only when it is Just.
 ```
 
-It takes a short walk for each person and merges them, so what it costs follows the number of people, and not how much they have written.
-On 200,000 made-up notes, 400 people with 400 notes each: **3.9 ms** (the same question as a query, `:order-by … :limit 20`, took 240 ms). For a few people who wrote little, the query does as well.
+It takes a short walk for each person and merges them, so what it costs follows the number of people.
+On 200,000 made-up notes, the underlying `highestIn` scan took **3.9 ms** for 400 people with 400 notes each (the same question as a query, `:order-by … :limit 20`, took 240 ms). For a few people who wrote little, the query does as well.
 [Where it stops, and the numbers](docs/guide.md#highestin-the-newest-n-of-some-keys).
 
 <details>

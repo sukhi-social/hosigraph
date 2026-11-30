@@ -129,7 +129,7 @@ defmodule Hosi do
       {:ok, page} = Hosi.highest(db, :"note/at", 20)
       {:ok, next} = Hosi.highest(db, :"note/at", 20, after: List.last(page))   # the next 20
 
-  It reads about `limit` facts and not all of the attribute's (a `:limit` in a query sorts every row first),
+  It reads about `limit` facts directly from the index,
   and it cannot be given a filter: ask for more and filter, or use a query over a window. The attribute has to
   be in the schema with a type (not `:any`) and not be a tuple, and `after:` has that type; otherwise the answer
   is `{:error, {:app, :"bad-argument", message}}`.
@@ -164,9 +164,39 @@ defmodule Hosi do
     request(conn, :"highest-in", args)
   end
 
+  @doc """
+  Read a page in descending order of value, then ID. Choose `{:attribute, attr}` for one
+  attribute or `{:keys, tuple_attr, keys}` to merge the selected keys of a `(key, long)` tuple.
+  The result has `:entries` and `:next`. Reuse `:next` as `after:` with the same source;
+  `nil` means the index had no more matching facts on this read.
+
+      source = {:keys, :"note/by+at", followed}
+      {:ok, %{entries: notes, next: cursor}} = Hosi.index_page(db, source, 20)
+  """
+  def index_page(conn, source, limit, opts \\ [])
+
+  def index_page(conn, {:attribute, attr}, limit, opts),
+    do:
+      request(conn, :"index-page", %{source: [:attribute, attr], limit: limit, after: opts[:after]})
+
+  def index_page(conn, {:keys, attr, keys}, limit, opts),
+    do:
+      request(conn, :"index-page", %{source: [:keys, attr, keys], limit: limit, after: opts[:after]})
+
+  @doc "Run one Datalog query against the current facts and return its rows."
+  def query(conn, q, inputs \\ []), do: one_query(query_many(conn, [%{q: q, inputs: inputs}]))
+
+  @doc "Run one Datalog query, allowing pull expressions in the result."
+  def query_cells(conn, q, inputs \\ []),
+    do: one_query(query_cells_many(conn, [%{q: q, inputs: inputs}]))
+
   @doc "Each query is `%{q: \"[:find ...]\", inputs: [[:scalar, v] | [:coll, vs] | [:rel, rows]]}`; `:inputs` may be left out."
   def query_many(conn, queries), do: request(conn, :"query-many", %{queries: queries})
   def query_cells_many(conn, queries), do: request(conn, :"query-cells-many", %{queries: queries})
+
+  defp one_query({:ok, [rows]}), do: {:ok, rows}
+  defp one_query({:error, _} = error), do: error
+
   def history(conn, id), do: request(conn, :history, %{id: id})
   def history_trace(conn, id), do: request(conn, :"history-trace", %{id: id})
   def verify(conn), do: request(conn, :verify)

@@ -942,8 +942,8 @@ queryCells h txt inputs = do
 -- @(v, e)@ (the fact @(e, v)@ itself is not in the answer), so the cursor for the next page is the value and the id of
 -- the last fact of this one.  Ask for the entities of the answer with 'getEntities'.
 --
--- Unlike @:limit@ of a query, which finds every row and sorts them before it cuts, this walks the attribute's index
--- from its end and reads about @n@ facts, so what it costs does not grow with the number of facts there are.  It is a
+-- This directly walks the attribute's index from its end and reads about @n@ facts without asking the
+-- query planner to choose a scan. It is a
 -- walk and not a search: it cannot be given a filter (not a month); for the facts of some keys (the followed) see
 -- 'highestIn'; for any other, ask for more than you need and filter, or use a query over a window.
 --

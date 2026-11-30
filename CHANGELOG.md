@@ -12,9 +12,11 @@
 * **`Hosigraph.Migration`:** counts the live entities that have no primary id, and gives them generated ids, ids you provide (in creation order), or their old numbers as decimal strings.
 * **`Hosigraph.Internal.Raw`:** the numeric-id API under the name it will keep. `Hosigraph` re-exports it, with `Hosi` abstract. A host that needs numeric ids can move its imports now.
 * **`hosi` (Elixir): `write`, `write_many`, `erase` and `clean` take `timeout:`.** When it runs out the call exits, and the write goes on without the caller.
+* **Ordered reads:** `indexPage` (Haskell), `index-page` (EDN), and `Hosi.index_page` (Elixir) page one attribute or merge the selected keys of a tuple. Both return a continuation cursor only when there is another entry. Elixir also has `query` and `query_cells` for single Datalog queries. [Read paths](docs/reads.md).
 
 ### Changed (visible to a host)
 
+* **Ordered Datalog queries:** simple descending pages over a long attribute can use a direct AVE seek, or a merge of key ranges when the query supplies keys and a matching tuple already exists. [Eligible patterns](docs/reads.md#automatic-index-paths-for-datalog).
 * **`Value` has a constructor more, `VUuid`, `ValueType` one more, `TUuid`, and `Takka.Edn.Edn` one more, `EUuid`.** Keep a catch-all case.
 * **`HosiConfig` has two fields more,** `hcPrimaryKey` and `hcPrimaryIdCacheEntries`. Build it from `defaultConfig`.
 * **`writeMany` lets a batch name what an earlier batch made.** When a batch holds a lookup, or writes the primary key of an existing entity, the batches are written one after another: each pays its own sync.

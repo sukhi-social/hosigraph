@@ -141,6 +141,8 @@ You can also use `Hosigraph.Events` alone, without a khana. The tests cover this
 
 What a timeline, a "does this pair exist" check and a search box need. All three are the khana's: they are about "now", and none of them is written into the events.
 
+For ordered pages with a continuation cursor, see [`indexPage` and the other read paths](reads.md).
+
 ### `:order-by`, `:limit`, `:offset`
 
 ```haskell
@@ -154,7 +156,7 @@ so hosigraph refuses those forms before they are asked (`parse-error` at the C d
 * `:limit` is 1 or more (Datalevin: 0 is an error, and a negative number means no limit at all, so both are refused); `:offset` is 0 or more. Either may be a scalar of `:in`: `:in $ ?k ... :limit ?k`.
 * Rows come back in the order asked. (Without `:order-by` the order is still not promised.)
 
-**`:limit` does not make a query cheaper.** Datalevin finds every row that matches, sorts them, and then cuts. Measured on 200,000 notes (JVM, one machine, medians of 20 runs with the input changed each time, since Datalevin keeps answers):
+**`:limit` alone does not guarantee a short index read.** A conventional ordered plan still examines all matching rows, even when it keeps only a small result window. Datalevin can use a shorter ordered AVE scan for some query shapes, such as descending order on a typed attribute with an upper bound; use [Datalevin's `explain`](https://cljdoc.org/d/datalevin/datalevin/1.2.10/api/datalevin.core#explain) to see what it chose. Measured on 200,000 notes (JVM, one machine, medians of 20 runs with the input changed each time, since Datalevin keeps answers):
 all rows 64 ms; `:order-by [?ts :desc] :limit 20` 94 ms (more: it sorts); the same inside a window of the newest 50,000, 21 ms; for one author's 400 notes, 1.5 ms.
 So narrow first (a window of ids or time, an author), and order and cut after. For "the newest *n*" of a whole attribute there is a call that does not sort: `highest`, next.
 

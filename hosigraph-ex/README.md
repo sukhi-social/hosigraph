@@ -19,6 +19,9 @@ operations, in query inputs and in answers.
 `write`, `write_many`, `erase` and `clean` take `timeout:` (ms or `:infinity`; 5000 if left out). When it runs out the
 call exits, and the write goes on without the caller.
 
+Use `Hosi.get_entities` for known IDs, `Hosi.query` for one Datalog query, and
+`Hosi.index_page` for an ordered page with a continuation cursor. See [Choose a read path](../docs/reads.md).
+
 ## Getting libhosi
 
 `mix compile` puts the NIF and `libhosi` into `priv/` one of two ways (`support/hosi_build.ex`):

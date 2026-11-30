@@ -19,11 +19,11 @@
 -- by the dispatcher against the result's 'Setu.Spec.Ty'.
 module Hosigraph.Abi.Codec
   ( -- * The arguments of each operation
-    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn
+    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn, decIndexPage
   , decErasures, decCleanOptions, decFreezeOptions
     -- * The answers that are not one instance
   , encWriteResult, encTrace, errorKind, conflictMessage
-  , encEraseReport, encCleanReport, encFreezeReport, encPlaces, encKeyedPlaces
+  , encEraseReport, encCleanReport, encFreezeReport, encPlaces, encKeyedPlaces, encIndexPage
   ) where
 
 import qualified Data.Map.Strict as M
@@ -175,10 +175,12 @@ decHighest :: Edn -> Either Text (Keyword, Maybe (Value, HosiId), Int)
 decHighest e = do
   a <- fromEdn (field "attr" e)
   n <- fromEdn (field "limit" e)
-  after <- case field "after" e of
-    ENil -> Right Nothing
-    p    -> (\v i -> Just (v, i)) <$> fromEdn (field "val" p) <*> fromEdn (field "id" p)
-  Right (a, after, n)
+  after <- decIndexCursor (field "after" e)
+  pure (a, (\c -> (cursorValue c, cursorId c)) <$> after, n)
+
+decIndexCursor :: Edn -> Either Text (Maybe IndexCursor)
+decIndexCursor ENil = Right Nothing
+decIndexCursor p = Just <$> (IndexCursor <$> fromEdn (field "val" p) <*> fromEdn (field "id" p))
 
 -- | The tuple attribute, the keys, where to start (as for @highest@) and how many.
 decHighestIn :: Edn -> Either Text (Keyword, [Value], Maybe (Value, HosiId), Int)
@@ -186,6 +188,16 @@ decHighestIn e = do
   (a, after, n) <- decHighest e
   ks <- fromEdn (field "keys" e)
   Right (a, ks, after, n)
+
+decIndexPage :: Edn -> Either Text (IndexSource, Maybe IndexCursor, Int)
+decIndexPage e = do
+  source <- case field "source" e of
+    EVec [EKw "attribute", a] -> ByAttribute <$> fromEdn a
+    EVec [EKw "keys", a, ks] -> ByKeys <$> fromEdn a <*> fromEdn ks
+    _ -> Left "not an index source"
+  after <- decIndexCursor (field "after" e)
+  limit <- fromEdn (field "limit" e)
+  pure (source, after, limit)
 
 decFreezeOptions :: Edn -> Either Text FreezeOptions
 decFreezeOptions e = do
@@ -226,6 +238,15 @@ encPlaces ds = EVec [ EMap [(EKw "val", toEdn (dV d)), (EKw "id", toEdn (dE d))]
 encKeyedPlaces :: [Datom] -> Edn
 encKeyedPlaces ds =
   EVec [ EMap [(EKw "key", toEdn k), (EKw "val", toEdn o), (EKw "id", toEdn (dE d))] | d <- ds, VTuple [Just k, Just o] <- [dV d] ]
+
+encIndexPage :: IndexPage -> Edn
+encIndexPage p = EMap
+  [ (EKw "entries", EVec (map encEntry (pageEntries p)))
+  , (EKw "next", maybe ENil (\c -> EMap (place (cursorValue c) (cursorId c))) (pageNext p))
+  ]
+  where
+    place v i = [(EKw "val", toEdn v), (EKw "id", toEdn i)]
+    encEntry e = EMap (maybe [] (\k -> [(EKw "key", toEdn k)]) (entryKey e) ++ place (entryValue e) (entryId e))
 
 instance ToEdn Kind where
   toEdn = EKw . T.pack . kindName

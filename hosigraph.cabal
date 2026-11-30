@@ -60,6 +60,7 @@ library
     Hosigraph.Manifest
     Hosigraph.Mphf
     Hosigraph.Probe
+    Hosigraph.Read
     Hosigraph.ReadCache
     Hosigraph.Regions
     Hosigraph.Sha256

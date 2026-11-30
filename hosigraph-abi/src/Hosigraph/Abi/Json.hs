@@ -76,9 +76,10 @@ jsonRequest api opts body = do
     Nothing           -> Left "request: \"op\" is missing"
   -- an operation nobody offers is the dispatcher's to refuse (unknown-op); its arguments are read as they come
   let ty = maybe TAny opArgs (lookup name [(opName x, x) | x <- allOps api])
+      prep = if name == "index-page" then wrapIndexPage else wrapByAttribute
   args <- case KM.lookup "args" o of
     Nothing -> Right ENil
-    Just a  -> dec [PK "args"] ty (wrapByAttribute (joSchema opts) a)
+    Just a  -> dec [PK "args"] ty (prep (joSchema opts) a)
   Right (name, encodeRequest (Request name args))
 
 data Seg = PK Text | PI Int
@@ -225,15 +226,43 @@ wrapByAttribute schema = go
       A.Array xs -> case V.toList xs of
         [A.String t, r, A.String a, x]
           | bare t `elem` ["create", "delete", "holds", "lacks"], Just sch <- M.lookup (K.Keyword (bare a)) schema ->
-              A.Array (V.fromList [A.String t, go r, A.String a, fixValue (K.asType sch) x])
+              A.Array (V.fromList [A.String t, go r, A.String a, wrapValue (K.asType sch) (go x)])
         ys -> A.Array (V.fromList (map go ys))
       A.Object o -> A.Object (fmap go o)
       _ -> v
-    fixValue ty x = case (ty, x) of
-      (K.TDouble, A.Number _)                -> wrap "double" x
-      (K.TLong, A.String s) | isDigits s     -> wrap "long" x
-      (K.TUuid, A.String _)                  -> wrap "uuid" x
-      _                                      -> go x
+
+-- Use the source's schema to keep a returned cursor usable after JSON
+-- serialization (e.g. an unsafe integer encoded as a string, or 3.0 as 3).
+wrapIndexPage :: K.Schema -> A.Value -> A.Value
+wrapIndexPage schema v@(A.Object args)
+  | Just (A.Array source) <- KM.lookup "source" args = case V.toList source of
+      [A.String tag, A.String attr]
+        | bare tag == "attribute" -> A.Object (after (K.Keyword (bare attr)) args)
+      [A.String tag, A.String attr, A.Array keys]
+        | bare tag == "keys"
+        , Just s <- M.lookup (K.Keyword (bare attr)) schema
+        , [key, order] <- K.asTuple s ->
+            let typedKeys = A.Array (V.map (byAttr key) keys)
+            in A.Object (after order (KM.insert "source" (A.Array (V.fromList [A.String tag, A.String attr, typedKeys])) args))
+      _ -> v
+  where
+    after attr o = case KM.lookup "after" o of
+      Just (A.Object c) | Just x <- KM.lookup "val" c ->
+        KM.insert "after" (A.Object (KM.insert "val" (byAttr attr x) c)) o
+      _ -> o
+    byAttr attr x = case K.asType <$> M.lookup attr schema of
+      Just K.TRef -> wrapValue K.TLong x
+      Just ty    -> wrapValue ty x
+      Nothing    -> x
+wrapIndexPage _ v = v
+
+wrapValue :: K.ValueType -> A.Value -> A.Value
+wrapValue ty x = case (ty, x) of
+  (K.TDouble, A.Number _)            -> wrap "double" x
+  (K.TLong, A.String s) | isDigits s -> wrap "long" x
+  (K.TUuid, A.String _)              -> wrap "uuid" x
+  _                                 -> x
+  where
     wrap t x = A.object ["type" A..= (t :: Text), "value" A..= x]
     isDigits s = let b = maybe s id (T.stripPrefix "-" s) in not (T.null b) && T.all isDigit b
 
