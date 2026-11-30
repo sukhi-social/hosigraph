@@ -340,6 +340,9 @@ defmodule Ecto.Hosi.Backend do
       [:"owned-by-between", attrs, owners, from, to] ->
         [:"owned-by-between", attrs, Enum.map(owners, &encode_entity_ref/1), from, to]
 
+      [:"owned-through", levels, owners] ->
+        [:"owned-through", levels, Enum.map(owners, &encode_entity_ref/1)]
+
       other ->
         other
     end)
@@ -468,8 +471,15 @@ defmodule Ecto.Hosi.Backend do
     sec = sections(form)
     where = Map.get(sec, :where, [])
 
+    # An entity variable is one in the first place of a pattern, whether the pattern is the full
+    # `[?e :attr ?v]` or the abbreviated `[?e :attr]`; a function clause's list starts with a list,
+    # so it never lands here.
     entity_vars =
-      for [{:symbol, "?" <> _ = var}, _attr, _value] <- where, uniq: true, do: var
+      for [{:symbol, "?" <> _ = var}, attr | rest] <- where,
+          is_atom(attr),
+          rest == [] or length(rest) == 1,
+          uniq: true,
+          do: var
 
     attr_vars =
       for [_, attr, {:symbol, "?" <> _ = var}] <- where, is_atom(attr), into: %{}, do: {var, attr}

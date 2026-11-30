@@ -9,6 +9,12 @@
 * Legacy replay can be enabled at open through Haskell, the ABI, or Ecto. This is for recovering a copy of an older world under its original schema; new writes still enforce types.
 * Multi-word searches continue past stop words, preserve explicit options, and size the candidate queue from indexed facts when no cutoff is supplied. Unique write errors carry the conflicting holder in Haskell when Datalevin reports it.
 * Resident backend deadlines cover writing and reading the request. A timed-out backend is reaped before the next request starts a replacement. Elixir caller wait timeouts remain separate.
+* A write that the backend may have applied before its answer was lost keeps its events in the log, so committed facts are never left without the events that replay them; the khana is rebuilt to agree on the next read. A refusal (a bad value, a taken unique) still cuts the batch.
+* A unique-violation message that echoes a refused value is no longer mistaken for a transport failure by the uncertain-write check.
+* The native-repl watchdog kills its backend with SIGKILL (a stopped process would keep SIGTERM pending) and is itself reaped when it exits, so restarts leave no zombies.
+* JSON tuple members decode recursively as values: a nested `["hosi/ref", id]` inside a tuple or an escape envelope is the reference, and an ordinary string-headed tuple like `["alice", 42]` is not read as a tag.
+* Ecto `on_conflict: :nothing` suppresses a write-time unique violation only when it is on the conflict target; a collision on another unique attribute is still reported.
+* Ecto: an `:owned-through` erasure converts integer owner ids like the other erasures; an entity variable in an abbreviated `[?e :attr]` pattern is a column of entities; an out-of-range `:id` on update/delete is stale rather than a crash.
 
 ## 0.3.0-rc.2 (not released)
 

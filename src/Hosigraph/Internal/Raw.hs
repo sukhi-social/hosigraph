@@ -412,6 +412,10 @@ data WriteReport = WriteReport
 --    the wrong type for an attribute, a unique value taken twice, ...);
 -- 3. if step 2 refused, 'E.rollback' cuts the batch back out of the tail and we throw
 --    'WriteRejected': the log never keeps a batch the khana cannot take.  Otherwise 'E.commit'.
+--    A refusal is one the khana reported (a bad value, a taken unique); a transport failure is
+--    /not/ a refusal.  It may still have committed, so its events stay in the log (step 1 already
+--    made them durable) and the khana is rebuilt from them at the next read ('markRecovery'):
+--    committed facts are never left without the events that replay them.
 --
 -- A crash between 1 and 2 is repaired at the next 'openHosi' (the batch is folded then,
 -- or dropped if the khana refuses it).  Nothing was acknowledged, so either is fair.
@@ -679,7 +683,16 @@ writeLocked h ops0 = do
   case applied of
     Left (ex :: SomeException) -> do
       markRecovery h ex
-      E.rollback ev rec
+      if uncertainWrite ex
+        then do
+          -- A transport failure is not a refusal: the khana may have committed the batch before its
+          -- answer was lost.  The events are already durable, and they are the truth a recovery
+          -- folds from, so they stay in the log; the next read rebuilds the khana to agree with
+          -- them.  (If they were cut instead, committed facts would have no retained events, and
+          -- the rebuilt khana would silently diverge.)
+          E.commit ev rec
+          rememberPrimaryIds h ops rec
+        else E.rollback ev rec
       throwIO (writeErrorFromException ex)
     Right () -> do
       E.commit ev rec
@@ -696,10 +709,16 @@ markRecovery :: Hosi -> SomeException -> IO ()
 markRecovery h ex = when (uncertainWrite ex) (writeIORef (hNeedsRecovery h) True)
 
 uncertainWrite :: SomeException -> Bool
-uncertainWrite ex = backendFailure (displayException ex) ||
+uncertainWrite ex =
+  -- A unique violation is a refusal, not a transport failure: the batch was not applied, so nothing is
+  -- uncertain.  Check it before the substring scan, because the message echoes the refused value, which
+  -- can itself carry a phrase 'backendFailure' looks for.
+  maybe (backendFailure msg) (\_ -> False) (uniqueViolationOf msg) ||
   case fromException ex :: Maybe SomeAsyncException of
     Just _ -> True
     Nothing -> False
+  where
+    msg = displayException ex
 
 ensureKhanaLocked :: Hosi -> IO ()
 ensureKhanaLocked h = do
@@ -770,7 +789,16 @@ writeManyBatched h opss = do
           pure [ fmap (\r -> reportOf r (due && sameRec r lastGood)) x | x <- recs ]
         Left (ex :: SomeException) -> do
           markRecovery h ex
-          E.rollback ev (head good)                       -- cuts out every recorded batch
+          if uncertainWrite ex
+            then do
+              -- As in 'writeLocked': the transaction may have committed before its answer was lost,
+              -- so the recorded batches stay in the log and the next read rebuilds the khana to
+              -- agree.  (The transaction applies all of them or none.)
+              mapM_ (E.commit ev) good
+              forM_ (zip checked recs) $ \x -> case x of
+                (Right ops, Right r) -> rememberPrimaryIds h ops r
+                _                    -> pure ()
+            else E.rollback ev (head good)                -- cuts out every recorded batch
           if uncertainWrite ex || length good == 1
             then pure [ either Left (const (Left (writeErrorFromException ex))) x | x <- recs ]
             else forM (zip preparedOps recs) $ \(ops, x) -> case x of

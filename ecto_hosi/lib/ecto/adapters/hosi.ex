@@ -383,14 +383,107 @@ defmodule Ecto.Adapters.Hosi do
             {:ok, returning_values(meta, view, id, returning)}
 
           {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-            if nothing?, do: {:ok, []}, else: {:invalid, rejected(meta, view, facts, msg)}
+            if nothing? and nothing_suppresses?(meta, view, facts, msg, on_conflict),
+              do: {:ok, []},
+              else: {:invalid, rejected(meta, view, facts, msg)}
 
           {:error, reason} ->
             raise Ecto.Hosi.Error, reason: reason
         end
 
       violations ->
-        if nothing?, do: {:ok, []}, else: {:invalid, violations}
+        if nothing? and violations_on_target?(meta, view, violations, on_conflict),
+          do: {:ok, []},
+          else: {:invalid, violations}
+    end
+  end
+
+  # Whether a set of pre-check unique violations is wholly on the conflict target, so
+  # `on_conflict: :nothing` may treat it as "nothing to do".  Without a target any unique
+  # violation may be skipped (the contract of `Conflict.targetless?/1`); with one, a violation on
+  # an attribute the target does not name means the row was refused for a reason the caller did
+  # not ask to ignore, and the error behavior is kept.
+  defp violations_on_target?(meta, view, violations, on_conflict) do
+    if Conflict.targetless?(on_conflict) do
+      true
+    else
+      named = for {:unique, name} <- violations, do: name
+      targets = conflict_target_names(meta, view, on_conflict)
+      named != [] and Enum.all?(named, &(&1 in targets))
+    end
+  end
+
+  # The constraint names a conflict target covers: a plain target is its own attributes (each a
+  # unique column, or the members of a rule); a fragment is the derived rule that backs it.
+  defp conflict_target_names(meta, view, {_, _, targets}) when is_list(targets) do
+    case Enum.find(meta.model.rules, &(Enum.sort(&1.attrs) == Enum.sort(targets))) do
+      nil -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
+      rule -> [rule.name]
+    end
+  end
+
+  defp conflict_target_names(meta, _view, {_, _, {:unsafe_fragment, _}}) do
+    for rule <- meta.model.rules, not rule.native, do: rule.name
+  end
+
+  defp conflict_target_names(_meta, _view, _), do: []
+
+  # Whether `on_conflict: :nothing` may treat a write-time unique violation as "nothing to do".
+  # The conflict target decides: without one, any unique violation is nothing to do (the contract
+  # of `Conflict.targetless?/1`); with one, only a violation of the rule the target names may be
+  # suppressed, since a collision on another unique attribute means the row was not written for a
+  # reason the caller did not ask to ignore. The message does not say which rule fired, so the
+  # check is at the rule level: the violated attribute is the one the message names, and it is the
+  # target's rule when the target covers exactly that attribute.
+  defp nothing_suppresses?(meta, view, facts, msg, on_conflict) do
+    if Conflict.targetless?(on_conflict) do
+      true
+    else
+      target_attrs = conflict_target_attrs(meta, on_conflict)
+      violated_attrs(msg, meta, view, facts) != [] and
+        Enum.all?(violated_attrs(msg, meta, view, facts), &(&1 in target_attrs))
+    end
+  end
+
+  # The attributes a conflict target names, in the form `violated_attrs/4` uses: a plain target is
+  # its own attributes; an expression or partial index is the rule whose members the fragment
+  # spells out, and that rule is kept under its own derived attribute. When the target matches no
+  # unique rule, no violation can be its own, so the answer is empty and nothing is suppressed.
+  defp conflict_target_attrs(meta, {_, _, targets}) when is_list(targets) do
+    case Enum.find(meta.model.rules, &(Enum.sort(&1.attrs) == Enum.sort(targets))) do
+      nil -> targets
+      rule -> [rule.attr]
+    end
+  end
+
+  defp conflict_target_attrs(meta, {_, _, {:unsafe_fragment, _}}) do
+    # A fragment target is always backed by a derived unique rule (the only way hosigraph keeps
+    # it); the rule is the one whose member and condition attributes the fragment spells out.
+    # Rather than re-parse the fragment, every derived (non-native) rule is a possible match here:
+    # suppressing a violation of any of them is what the target asked for, and a native tuple or a
+    # plain unique attribute is never what a fragment names.
+    for rule <- meta.model.rules, not rule.native, do: rule.attr
+  end
+
+  defp conflict_target_attrs(_meta, _), do: []
+
+  # The unique attributes the refusal message names, limited to those this write could break.
+  defp violated_attrs(msg, meta, _view, facts) do
+    uniques =
+      for(
+        {attr, _} <- Enum.sort(facts),
+        match?(%{unique: true}, meta.model.attrs[attr]),
+        do: attr
+      ) ++
+        for(rule <- native_rules(meta, facts), do: rule.attr)
+
+    uniques = Enum.uniq(uniques)
+    named = Enum.filter(uniques, &mentions?(msg, &1))
+
+    case {named, uniques} do
+      {[_ | _], _} -> named
+      {[], [one]} -> [one]
+      _ -> []
     end
   end
 
@@ -682,6 +775,9 @@ defmodule Ecto.Adapters.Hosi do
     {id_pair, locks} = Enum.split_with(filters, fn {f, _} -> f == :id end)
 
     case id_pair do
+      # An id `PublicId.valid?/1` refuses (0, 1, a negative) is not rejected: it names no record,
+      # so the update or delete is stale. Passing it on lets the empty read below end in
+      # `{:error, :stale}` rather than raising where `PublicId.wire/1` would.
       [{:id, id}] when is_integer(id) ->
         {id, locks}
 
