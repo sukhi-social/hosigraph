@@ -22,7 +22,32 @@ defmodule Ecto.Hosi.Config do
               "#{inspect(model.schema[attr])}. A name has one definition"
     end
 
-    Map.put(open, :schema, Map.merge(model.schema, own))
+    schema = Map.merge(model.schema, own)
+
+    if Map.has_key?(schema, Ecto.Hosi.PublicId.attr()) do
+      raise ArgumentError,
+            "#{Ecto.Hosi.PublicId.attr()} is reserved for ecto_hosi's public primary ids"
+    end
+
+    open =
+      Map.put(
+        open,
+        :schema,
+        Map.put(schema, Ecto.Hosi.PublicId.attr(), %{type: :string, unique: :value})
+      )
+
+    config = open |> Map.get(:config, %{}) |> Map.new()
+
+    if Map.has_key?(config, :"primary-key") do
+      raise ArgumentError,
+            "ecto_hosi chooses the hosigraph primary key itself; do not set config: %{primary-key: ..}"
+    end
+
+    Map.put(
+      open,
+      :config,
+      Map.put(config, :"primary-key", %{attr: Ecto.Hosi.PublicId.attr(), type: :string})
+    )
   end
 
   defp put_khana(open, khana) do

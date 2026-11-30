@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana.Repl
+-- Module      : Hosigraph.Internal.Khana.Repl
 -- Description : One long-lived native @dtlv repl@, spoken to one form at a time.
 --
 -- The native @dtlv exec@ starts a process for every operation (about 25 ms each).  @dtlv repl@ reads forms from standard
@@ -12,7 +12,7 @@
 -- > ← user>
 --
 -- * The prompt @user> @ ends every answer (at the start of a line, or at the very start of the answer when there is none).
---   The form we send prints a vector of a keyword and a /string/ ('Hosigraph.Khana.Dtlv.script'), so what comes back is a
+--   The form we send prints a vector of a keyword and a /string/ ('Hosigraph.Internal.Khana.Dtlv.script'), so what comes back is a
 --   single line with its newlines escaped, and the prompt cannot be part of it.
 -- * One request at a time (a lock).
 -- * The repl says its errors on standard error, and nothing but the prompt on standard output.  A form of ours catches
@@ -23,10 +23,10 @@
 --   next call starts a fresh one.  (The khana is rebuildable and the events are the truth, so a lost process loses nothing.)
 -- * The repl leaves by itself when our end of the pipe closes /only if no database is open in it/ (tried: with a connection
 --   open it was still there ten seconds later).  So 'stopDtlvRepl' is called after the connections were dropped
---   ('Hosigraph.Khana.Dtlv.closeDtlv'), and if it is not (our process dies), the repl stays until somebody kills it.
+--   ('Hosigraph.Internal.Khana.Dtlv.closeDtlv'), and a small POSIX watcher kills the repl if our process dies first.
 --
 -- Nothing here knows about khanas or facts.
-module Hosigraph.Khana.Repl
+module Hosigraph.Internal.Khana.Repl
   ( DtlvRepl, DtlvReplError(..)
   , newDtlvRepl, replRequest, replRequestIfRunning, stopDtlvRepl
   ) where
@@ -73,11 +73,16 @@ newDtlvRepl exe = DtlvRepl exe <$> newMVar Nothing
 startupSeconds :: Int
 startupSeconds = 60
 
+-- | A silent repl is failed rather than waited on forever.  Five minutes is deliberately generous:
+-- large transactions and rebuilds are legitimate; a process that takes longer is treated as stuck.
+requestMicros :: Int
+requestMicros = 5 * 60 * 1000000
+
 prompt :: B.ByteString
 prompt = "\nuser> "
 
 -- | What the repl needs once: the connections it keeps (one per directory), so a request does not open and close
--- the database every time.  (Under @exec@ the script opens and closes it; here it stays open until 'Hosigraph.Khana.Dtlv.closeDtlv'.)
+-- the database every time.  (Under @exec@ the script opens and closes it; here it stays open until 'Hosigraph.Internal.Khana.Dtlv.closeDtlv'.)
 setup :: Text
 setup = T.unwords
   [ "(do (def conns (atom {}))"
@@ -134,7 +139,8 @@ exchange live form = do
   writeIORef (lErr live) []
   B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
   hFlush (lIn live)
-  out <- readToPrompt (lOut live)
+  waited <- timeout requestMicros (readToPrompt (lOut live))
+  out <- maybe (throwIO (userError "no answer within five minutes")) pure waited
   let said = TE.decodeUtf8With TE.lenientDecode out
   if T.null (T.strip said)
     then do
@@ -176,6 +182,20 @@ failure live e = do
   pure ("the repl stopped answering (" ++ takeWhile (/= '\n') (displayException e) ++ ")"
         ++ (if null errs then "" else "; its last words: " ++ T.unpack (T.intercalate " | " (reverse (take 8 errs)))))
 
+
+-- | A native repl with a database open does not necessarily exit when its input pipe closes.  Watch it from a tiny
+-- POSIX shell process: if this Haskell process disappears, the watcher ends the repl; if the repl exits normally,
+-- the watcher exits too.  This is best-effort and uses only POSIX `sh`/`kill`; the database remains rebuildable either way.
+startWatchdog :: ProcessHandle -> IO ()
+startWatchdog ph = do
+  child <- getPid ph
+  parent <- getCurrentPid
+  case child of
+    Nothing -> pure ()
+    Just cpid -> void $ createProcess (proc "sh"
+      [ "-c", "while kill -0 \"$2\" 2>/dev/null; do if ! kill -0 \"$1\" 2>/dev/null; then kill \"$2\" 2>/dev/null; exit 0; fi; sleep 1; done"
+      , "hosi-dtlv-watchdog", show parent, show cpid ]) { std_in = NoStream, std_out = NoStream, std_err = NoStream }
+
 start :: DtlvRepl -> IO Live
 start r = do
   x <- try (createProcess (proc (drExe r) ["repl"]) { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
@@ -183,6 +203,7 @@ start r = do
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (DtlvReplError "could not open the pipes")
     Left (e :: IOException)            -> throwIO (DtlvReplError ("cannot start " ++ show (drExe r) ++ ": " ++ show e))
+  startWatchdog ph
   forM_ [hin, hout, herr] $ \h -> hSetBinaryMode h True
   hSetBuffering hin (BlockBuffering Nothing)
   hSetBuffering hout NoBuffering

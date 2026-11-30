@@ -33,7 +33,7 @@ defmodule Ecto.Hosi.Account do
   `timeout:` is how long each write is waited for. Not inside a transaction.
   """
 
-  alias Ecto.Hosi.{Backend, Delete, Model, RepoApi}
+  alias Ecto.Hosi.{Backend, Delete, Model, RepoApi, Store}
 
   @doc false
   def erase(repo, account, opts \\ []) do
@@ -83,7 +83,7 @@ defmodule Ecto.Hosi.Account do
   defp owned(meta, id) do
     request = %{
       q: "[:find ?e :in $ ?o :where [?e #{Model.kw(Model.owner())} ?o]]",
-      inputs: [[:scalar, id]]
+      inputs: [[:scalar, Store.out(meta.model, Model.owner(), id)]]
     }
 
     meta |> Backend.query(request) |> Backend.ok!() |> Enum.map(fn [e] -> e end) |> Enum.sort()

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Mphf
+-- Module      : Hosigraph.Internal.Mphf
 -- Description : A minimal perfect hash function, PTHash-style (hash, displace, remap).
 --
 -- Given @n@ distinct keys, 'buildMphf' returns a function that maps them one-to-one
@@ -17,9 +17,9 @@
 --
 -- /A minimal perfect hash function answers every question, including ones about keys
 -- that were never in the set./  So the caller must always check the key itself
--- (see "Hosigraph.Probe", the 「星かな？」 step): 'fingerprint' is a cheap first check,
+-- (see "Hosigraph.Internal.Probe", the 「星かな？」 step): 'fingerprint' is a cheap first check,
 -- the real key at the slot is the last one.
-module Hosigraph.Mphf
+module Hosigraph.Internal.Mphf
   ( Mphf, mphfSize, buildMphf, mphfSlot, fingerprint
   , putMphf, getMphf, mix64
   ) where
@@ -35,7 +35,7 @@ import           Data.Ord (comparing, Down(..))
 import qualified Data.Set as Set
 import           Data.Word
 
-import           Hosigraph.Bin
+import           Hosigraph.Internal.Bin
 
 data Mphf = Mphf
   { mSeed   :: !Word64

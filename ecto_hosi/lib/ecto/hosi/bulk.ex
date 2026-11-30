@@ -94,7 +94,7 @@ defmodule Ecto.Hosi.Bulk do
       {:error, {_, :conflict, _}} ->
         raise Ecto.Hosi.Error, message: "a record changed while it was being written; try again"
 
-      {:error, {_, :"write-rejected", msg}} ->
+      {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
         raise Ecto.Hosi.Error, message: "hosigraph refused the write: " <> msg
 
       {:error, reason} ->

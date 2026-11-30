@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Probe
+-- Module      : Hosigraph.Internal.Probe
 -- Description : 「星かな？」 What a point lookup finds out, one chunk at a time.
 --
--- A minimal perfect hash function ("Hosigraph.Mphf") is a very confident guide: ask it
+-- A minimal perfect hash function ("Hosigraph.Internal.Mphf") is a very confident guide: ask it
 -- about any key at all, even one that was never in the chunk, and it points at a seat
 -- and says "this one is yours!".  So after the MPHF has named a slot, we ask the slot
 -- 「星かな？」 ("a star, is it?") in two steps, cheapest first:
@@ -15,7 +15,7 @@
 -- In plain terms: 'NotStar' = fingerprint mismatch, 'LookAlike' = fingerprint matched by
 -- chance but the key was another one, 'Star' = it really is there, 'EmptySky' = the
 -- chunk has no keys at all.
-module Hosigraph.Probe (Probe(..), confirmSlot, probeSays) where
+module Hosigraph.Internal.Probe (Probe(..), confirmSlot, probeSays) where
 
 import Data.Word
 

@@ -8,7 +8,7 @@ You keep `Repo`, schemas, changesets and `preload`, and you get **facts instead 
 日本語: [README.ja.md](README.ja.md)
 
 > Not on Hex. Tested on Linux aarch64 only. This version is not released yet, and it does not read
-> data that 0.2.0 wrote (see the [changelog](../CHANGELOG.md)).
+> data that 0.2.0 wrote until you run `mix hosi.migrate_ids -r MyApp.Repo` once; it preserves existing integer ids.
 
 ## Install
 
@@ -88,6 +88,10 @@ facts and views, from Ecto to Datalog, create / update / delete / erase, transac
 * **Added to the Repo:** `explain` · `datalog` (rules, `load:`) · `highest` · `highest_in` · `facts` ·
   `history` · `write_batch` · `write_facts` · `erase` · `erase_account` · `clean`
 * **Tasks:** `mix hosi.doctor`, `mix hosi.attributes`
+
+## Ids in 0.3
+
+Ecto still sees positive integer `:id` values, but they are **host public ids chosen by ecto_hosi**, not hosigraph's internal numeric ids. The adapter writes them to the reserved unique `ecto-hosi/id` attribute and converts references at the ABI edge. hosigraph's internal id never appears in Ecto, Datalog answers, history, or erase reports.
 
 ## Different from SQL
 

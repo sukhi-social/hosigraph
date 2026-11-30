@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.BinaryFuse
+-- Module      : Hosigraph.Internal.BinaryFuse
 -- Description : A Binary Fuse filter (3 wise, 16-bit prints): "is this key maybe in the chunk?" in a few bytes per key.
 --
 -- A filter answers one question, cheaply: /might this key be in the set?/  \"No\" is always true.
@@ -8,7 +8,7 @@
 -- and never wrong for a key that is.  It costs about 18 bits per key.
 --
 -- This is the first gate of the deep path: a chunk that lives far away (S3) is asked here first,
--- and only a \"maybe\" is worth a request.  ("Hosigraph.Mphf" is the guide for a chunk we hold in
+-- and only a \"maybe\" is worth a request.  ("Hosigraph.Internal.Mphf" is the guide for a chunk we hold in
 -- hand; it can say \"this slot\" for any key, even a stranger, so it needs the key check after it.
 -- A filter needs no key check to say \"no\", but it can never say \"certainly yes\".)
 --
@@ -23,7 +23,7 @@
 -- Filters\" (2022).  The table size and segment length follow their formulas (the table is about
 -- 1.125 times the number of keys when there are many).  Not done here: their step that sorts the
 -- keys by segment before building (it makes the build kinder to the cache, not different).
-module Hosigraph.BinaryFuse
+module Hosigraph.Internal.BinaryFuse
   ( BinaryFuse, buildBinaryFuse, bfMember, bfKeys, bfBytes
   , putBinaryFuse, getBinaryFuse
   ) where
@@ -38,8 +38,8 @@ import qualified Data.ByteString.Unsafe as BU
 import qualified Data.Set as Set
 import           Data.Word
 
-import           Hosigraph.Bin
-import           Hosigraph.Mphf (mix64)
+import           Hosigraph.Internal.Bin
+import           Hosigraph.Internal.Mphf (mix64)
 
 data BinaryFuse = BinaryFuse
   { bfSeed     :: !Word64

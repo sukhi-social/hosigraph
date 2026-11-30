@@ -22,8 +22,8 @@ import           System.IO
 import           Text.Printf (printf)
 
 import           Hosigraph.Internal.Raw
-import           Hosigraph.Khana.Dtlv (ednKw, ednStr, schemaEdn)
-import           Hosigraph.Khana.Sidecar (Sidecar, newSidecar, sidecarRequest, stopSidecar)
+import           Hosigraph.Internal.Khana.Dtlv (ednKw, ednStr, schemaEdn)
+import           Hosigraph.Internal.Khana.Sidecar (Sidecar, newSidecar, sidecarRequest, stopSidecar)
 
 main :: IO ()
 main = do

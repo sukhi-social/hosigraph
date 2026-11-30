@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               hosigraph-abi
-version:            0.0.1.0
+version:            0.3.0.0
 synopsis:           hosigraph through a C ABI (written by setu from one description)
 description:
   The door that other languages use to call hosigraph: a shared library (libhosi) whose C header,

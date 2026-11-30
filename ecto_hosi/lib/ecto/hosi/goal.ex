@@ -115,7 +115,9 @@ defmodule Ecto.Hosi.Goal do
 
   @doc "All rules of the given modules as one EDN vector."
   def rules_text(mods, model) do
-    body = mods |> Enum.flat_map(& &1.__hosi_rules__()) |> Enum.map_join(" ", &render_rule(&1, model))
+    body =
+      mods |> Enum.flat_map(& &1.__hosi_rules__()) |> Enum.map_join(" ", &render_rule(&1, model))
+
     "[" <> body <> "]"
   end
 
@@ -191,7 +193,9 @@ defmodule Ecto.Hosi.Goal do
     end
 
     {inner, inside} = render_goals(goals, %{st | negated: true})
-    {["(not-join [#{Enum.join(join, " ")}] #{Enum.join(inner, " ")})"], %{inside | negated: st.negated}}
+
+    {["(not-join [#{Enum.join(join, " ")}] #{Enum.join(inner, " ")})"],
+     %{inside | negated: st.negated}}
   end
 
   defp term({:var, n}, st), do: {Map.get(st.vars, n, "?" <> n), st}
@@ -237,10 +241,15 @@ defmodule Ecto.Hosi.Goal do
 
     {type, list?} =
       case {spec, type} do
-        {%{card: :many}, {:array, inner}} -> {inner, is_list(value)}
+        {%{card: :many}, {:array, inner}} ->
+          {inner, is_list(value)}
+
         # a list kept as one text: a list is one value, a list of lists several
-        {%{enc: {:array, _}}, _} -> {type, is_list(value) and value != [] and Enum.all?(value, &is_list/1)}
-        _ -> {type, is_list(value)}
+        {%{enc: {:array, _}}, _} ->
+          {type, is_list(value) and value != [] and Enum.all?(value, &is_list/1)}
+
+        _ ->
+          {type, is_list(value)}
       end
 
     stored = fn v -> stored(model, mod, field, attr, spec, type, v) end
@@ -263,7 +272,7 @@ defmodule Ecto.Hosi.Goal do
     with {:ok, cast} <- Ecto.Type.cast(type, value),
          {:ok, dumped} <- Ecto.Type.adapter_dump(Ecto.Adapters.Hosi, type, cast) do
       cond do
-        attr == nil -> dumped
+        attr == nil -> Store.id_out(dumped)
         spec.card == :many -> Store.out(model, attr, dumped)
         true -> Store.out(model, attr, Store.normalize(model, attr, dumped))
       end

@@ -24,7 +24,7 @@ import           System.Exit (exitFailure)
 import           System.IO
 import           System.Process (readProcess)
 
-import           Hosigraph
+import           Hosigraph.Internal.Raw
 import           Hosigraph.Mikke.Sudachi
 
 chunksOf :: Int -> [a] -> [[a]]

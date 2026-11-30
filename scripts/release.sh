@@ -8,9 +8,12 @@
 #   scripts/release.sh --tag           ... and make the tag v<version> here, on HEAD
 #   scripts/release.sh --push          ... and push the tag (implies --tag; HEAD has to be on origin/main)
 #   scripts/release.sh [options] 0.2.0 the version is then checked against the cabal file's
+#   scripts/release.sh [options] 0.3.0-rc.2 a release candidate of that version
 #
-# The version is the one in hosigraph.cabal: 0.2.0.0 is tagged v0.2.0, and 0.2.0.1 is v0.2.0.1. The
-# tag has to say what the cabal file says, as the tag `hosi-ex-v*` has to say what hosigraph-ex/mix.exs
+# The package version is the one in hosigraph.cabal: 0.2.0.0 is tagged v0.2.0, and 0.2.0.1 is v0.2.0.1.
+# Cabal versions are numeric, so a release candidate is named only in its tag and changelog: pass it
+# explicitly, as above. The tag has to say what the cabal file says (plus any rc suffix), as the tag
+# `hosi-ex-v*` has to say what hosigraph-ex/mix.exs
 # says (.github/workflows/precompile-hosi-ex.yml). A tag `v*` starts no workflow; only `hosi-ex-v*` does,
 # and that one is for the Elixir package, with its own version.
 #
@@ -56,11 +59,24 @@ warning() { warnings+=("$1"); }
 # ---- the version: the cabal file is the one that says it
 version=$(sed -n 's/^version: *//p' hosigraph.cabal | head -n 1)
 [ -n "$version" ] || { echo "no version in hosigraph.cabal" >&2; exit 2; }
-if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.0$ ]]; then tagver=${version%.0}; else tagver=$version; fi
-tag="v$tagver"
-if [ -n "$given" ] && [ "$given" != "$tagver" ] && [ "$given" != "$version" ]; then
-  problem "you said $given, but hosigraph.cabal says $version (the tag would be $tag)"
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.0$ ]]; then basever=${version%.0}; else basever=$version; fi
+releasever=$basever
+if [ -n "$given" ] && [ "$given" != "$basever" ] && [ "$given" != "$version" ]; then
+  case "$given" in
+    "$basever"-rc.*)
+      rc=${given#"$basever"-rc.}
+      if [[ "$rc" =~ ^[0-9]+$ ]]; then
+        releasever=$given
+      else
+        problem "you said $given, but a release candidate of $basever is ${basever}-rc.<number>"
+      fi
+      ;;
+    *)
+      problem "you said $given, but hosigraph.cabal says $version (the release is $basever, or ${basever}-rc.<number>)"
+      ;;
+  esac
 fi
+tag="v$releasever"
 
 # ---- the tree
 if [ -n "$(git status --porcelain)" ]; then
@@ -69,10 +85,10 @@ fi
 head=$(git rev-parse HEAD)
 
 # ---- the changelog
-if ! grep -q -E "^## ${version//./\\.}( |\$)" CHANGELOG.md; then
-  problem "CHANGELOG.md has no section '## $version'"
-elif grep -q -E "^## ${version//./\\.} \(not released\)" CHANGELOG.md; then
-  problem "CHANGELOG.md still says '## $version (not released)': put the date there"
+if ! grep -q -E "^## ${releasever//./\\.}( |\$)" CHANGELOG.md; then
+  problem "CHANGELOG.md has no section '## $releasever'"
+elif grep -q -E "^## ${releasever//./\\.} \(not released\)" CHANGELOG.md; then
+  problem "CHANGELOG.md still says '## $releasever (not released)': put the date there"
 fi
 
 # ---- the tag
@@ -126,9 +142,9 @@ if [ "$do_tag" = 1 ]; then
   msgfile=$(mktemp)
   trap 'rm -f "$msgfile"' EXIT
   {
-    echo "hosigraph $version"
+    echo "hosigraph $releasever"
     echo
-    awk -v h="## $version" '
+    awk -v h="## $releasever" '
       index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { on = 1; next }
       on && /^## / { exit }
       on { print }

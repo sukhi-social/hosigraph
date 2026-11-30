@@ -2,7 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- |
 -- Module      : Hosigraph.Migration
--- Description : Narrow migration helpers for adding host primary ids to pre-primary-id worlds.
+-- Description : Narrow migration helpers for adding host primary ids to pre-0.3 worlds.
 --
 -- This module is intentionally small: it counts live entities missing the configured primary key,
 -- and can assign generated primary ids to them.  It uses 'Hosigraph.Internal.Raw' internally, but does
@@ -22,7 +22,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Text as Tx
 
 import qualified Hosigraph.Internal.Raw as Raw
-import           Hosigraph.Khana (khanaDatoms, metaEntity)
+import           Hosigraph.Internal.Khana (khanaDatoms)
 import qualified Takka.Types as T
 
 data MigrationStatus = MigrationStatus
@@ -34,7 +34,7 @@ entityAttrs :: Raw.Hosi -> IO (M.Map Raw.HosiId [T.Keyword])
 entityAttrs h = do
   conn <- readIORef (Raw.hKhana h)
   ds <- khanaDatoms conn
-  pure (M.fromListWith (++) [ (T.dE d, [T.dA d]) | d <- ds, T.dE d /= metaEntity ])
+  pure (M.fromListWith (++) [ (T.dE d, [T.dA d]) | d <- ds ])
 
 requirePrimaryKey :: Raw.Hosi -> IO Raw.PrimaryKey
 requirePrimaryKey h = case Raw.hcPrimaryKey (Raw.hCfg h) of
@@ -86,7 +86,8 @@ migrateMissingPrimaryIdsProvided h values = do
     Raw.write h [ Raw.Create (Raw.Id i) (Raw.pkAttr pk) (Raw.Lit v) | (i, v) <- batch ]
   migrationStatus h
 
--- | Compatibility migration for pre-primary-id users whose public application ids were the numeric
+
+-- | Compatibility migration for pre-0.3 users whose public application ids were the numeric
 -- hosigraph ids: keep those numbers as decimal string public ids.  No numeric id crosses the API;
 -- the conversion happens inside the migration.  The configured primary key has to be a string key.
 migrateMissingPrimaryIdsAsNumericStrings :: Raw.Hosi -> IO MigrationStatus

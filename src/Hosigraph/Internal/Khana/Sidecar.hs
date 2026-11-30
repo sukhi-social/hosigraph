@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana.Sidecar
+-- Module      : Hosigraph.Internal.Khana.Sidecar
 -- Description : One long-lived JVM running Datalevin, spoken to one line at a time.
 --
 -- The native @dtlv exec@ starts a process for every operation, and (in 1.2.10) resolves the
@@ -16,7 +16,7 @@
 --
 -- * One request at a time (a lock); the JVM side is a single loop.
 -- * The body sees the open connection as @c@, exactly as under @dtlv exec@, so the bodies of
---   "Hosigraph.Khana.Dtlv" are the same for both.  Big data (a transaction) travels in @:data@
+--   "Hosigraph.Internal.Khana.Dtlv" are the same for both.  Big data (a transaction) travels in @:data@
 --   and the body sees it as @data@: it is read, not compiled (the JVM refuses to compile a method
 --   with thousands of literals).  A list @(keyword "…")@ inside it becomes that keyword.  Whatever the body prints goes to standard
 --   error, never into the line protocol.
@@ -26,7 +26,7 @@
 -- * The JVM leaves by itself when our end of the pipe closes.
 --
 -- Nothing here knows about khanas or facts.
-module Hosigraph.Khana.Sidecar
+module Hosigraph.Internal.Khana.Sidecar
   ( Sidecar, SidecarError(..)
   , newSidecar, sidecarRequest, sidecarRequestIfRunning, stopSidecar
   , sidecarSource
@@ -83,6 +83,11 @@ jvmFlags =
 startupSeconds :: Int
 startupSeconds = 90
 
+-- | A silent backend is failed rather than waited on forever.  Five minutes is deliberately generous:
+-- large transactions and rebuilds are legitimate; a process that takes longer is treated as stuck.
+requestMicros :: Int
+requestMicros = 5 * 60 * 1000000
+
 -- | Send one request line and read one reply line; start the JVM first if none is running.
 -- (A failure is reported /after/ the lock is given back with the dead JVM forgotten:
 -- 'modifyMVar' would put the old state back when an exception leaves it.)
@@ -129,7 +134,8 @@ exchange :: Live -> Text -> IO Text
 exchange live line = do
   TIO.hPutStrLn (lIn live) line                  -- Text all the way: a big transaction is never turned into a String
   hFlush (lIn live)
-  TIO.hGetLine (lOut live)
+  r <- timeout requestMicros (TIO.hGetLine (lOut live))
+  maybe (throwIO (userError "no answer within five minutes")) pure r
 
 -- | The JVM failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
@@ -188,7 +194,7 @@ sidecarSource = T.unlines
   , "(do (def ^:dynamic c nil) (def ^:dynamic data nil) nil)"      -- `-e` prints every non-nil value it evaluates: keep stdout for the protocol
   -- the words of a fulltext attribute (see 'Takka.Types.fulltext'): runs of letters and digits, lower-cased; a run of Han, kana or
   -- hangul is cut into overlapping pairs of characters.  Datalevin keeps it in the database, so a version number goes into
-  -- 'Hosigraph.Khana.schemaMark' when this changes.
+  -- 'Hosigraph.Internal.Khana.schemaMark' when this changes.
   , "(do (def analyzer"
   , "  (inter-fn [s]"
   , "    (let [cjk \"[\\\\p{IsHan}\\\\p{IsHiragana}\\\\p{IsKatakana}\\\\p{IsHangul}\\\\u30fc]\""

@@ -60,7 +60,7 @@ defmodule Ecto.Hosi.AccountTest do
   end
 
   test "erases what the account made, follows what points at it, and keeps its tombstone",
-       %{me: me, other: other, owned: owned, note: note, reply: reply, theirs: theirs, like: like} do
+       %{me: me, other: other, owned: owned, note: _note, reply: reply, theirs: theirs, like: like} do
     assert {:ok, %{erased: erased, left: []}} = Repo.erase_account(me, delete_files: deleting())
     assert_received {:files, ["f/1"]}
     assert Enum.sort(erased) == Enum.sort(owned)
@@ -75,7 +75,7 @@ defmodule Ecto.Hosi.AccountTest do
     refute "Ada L." in values()
 
     # others: the reply stays and points at what is gone; the like and the follow of the account go
-    assert Repo.get!(Status, reply.id).reply_to_id == note.id
+    assert Repo.get!(Status, reply.id).reply_to_id == nil
     refute like.id in ids()
     refute theirs.id in ids()
     assert Repo.get!(Actor, other.id).username == "bo"
@@ -126,7 +126,7 @@ defmodule Ecto.Hosi.AccountTest do
              Repo.erase_account(me, delete_files: deleting())
 
     assert id == report.id
-    assert Repo.get!(Report, report.id).about_id == note.id
+    assert Repo.get!(Report, report.id).about_id == nil
   end
 
   test "an account needs a tombstone" do

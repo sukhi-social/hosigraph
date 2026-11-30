@@ -84,11 +84,14 @@ defmodule Ecto.Hosi.Tx do
     st = Process.get(key)
 
     ids =
-      for [_kind, id | _] <- ops, is_integer(id), not Map.has_key?(st.snapshots, id), uniq: true,
+      for [_kind, id | _] <- ops,
+          is_integer(id),
+          not Map.has_key?(st.snapshots, id),
+          uniq: true,
           do: id
 
     if ids != [] do
-      entities = meta.backend.get_entities(meta.conn, ids) |> Backend.ok!()
+      entities = Backend.get_entities(meta, ids) |> Backend.ok!()
       snaps = Map.merge(st.snapshots, Map.new(Enum.zip(ids, entities)))
       Process.put(key, %{st | snapshots: snaps})
     end
@@ -122,7 +125,7 @@ defmodule Ecto.Hosi.Tx do
     ids = created ++ restore
 
     if ids != [] do
-      current = meta.backend.get_entities(meta.conn, ids) |> Backend.ok!() |> then(&Enum.zip(ids, &1))
+      current = Backend.get_entities(meta, ids) |> Backend.ok!() |> then(&Enum.zip(ids, &1))
 
       {deletes, creates} =
         Enum.reduce(current, {[], []}, fn {id, now}, {del, add} ->

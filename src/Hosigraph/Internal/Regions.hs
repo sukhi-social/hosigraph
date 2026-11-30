@@ -19,7 +19,7 @@
 --
 -- A region's 'Hosi' must not be kept past the call that was given it ('withRegion'), or past 'pinRegion''s release:
 -- it may be closed to make room as soon as nobody uses it.
-module Hosigraph.Regions
+module Hosigraph.Internal.Regions
   ( Regions
   , RegionsConfig(..)
   , defaultRegionsConfig
@@ -51,7 +51,7 @@ import           System.Directory (doesDirectoryExist, listDirectory)
 import           System.FilePath ((</>))
 import           Text.Printf (printf)
 
-import           Hosigraph
+import           Hosigraph.Internal.Raw
 
 data RegionsConfig = RegionsConfig
   { rgRoot        :: FilePath      -- ^ a directory; each region is a directory of its name inside it

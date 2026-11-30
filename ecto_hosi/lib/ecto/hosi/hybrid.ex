@@ -119,6 +119,7 @@ defmodule Ecto.Hosi.Hybrid do
   # the Datalog request of the first bindings, and the conjuncts that went into it
   defp base_request(meta, bindings, conjuncts, params) do
     attrs_of = Map.new(bindings, &{&1.ix, &1.view})
+
     st = %{
       n: 0,
       inputs: [],
@@ -276,8 +277,10 @@ defmodule Ecto.Hosi.Hybrid do
   defp join_eq(i, f, j, g, st) do
     var = "?j#{st.n}"
 
-    {["[?e#{i} #{Model.kw(attr(i, f, st))} #{var}]", "[?e#{j} #{Model.kw(attr(j, g, st))} #{var}]"],
-     %{st | n: st.n + 1}}
+    {[
+       "[?e#{i} #{Model.kw(attr(i, f, st))} #{var}]",
+       "[?e#{j} #{Model.kw(attr(j, g, st))} #{var}]"
+     ], %{st | n: st.n + 1}}
   end
 
   defp compare({op, _, [l, r]}, st) do
@@ -312,7 +315,7 @@ defmodule Ecto.Hosi.Hybrid do
   end
 
   # a value as hosigraph keeps it for the field (a keyword, a UUID, a list kept as one text)
-  defp store(_st, _ix, :id, v), do: v
+  defp store(_st, _ix, :id, v), do: Store.id_out(v)
 
   defp store(st, ix, f, vs) when is_list(vs) do
     attr = attr(ix, f, st)
@@ -534,7 +537,8 @@ defmodule Ecto.Hosi.Hybrid do
 
   defp distinct(items, %{distinct: nil}, _ctx), do: items
 
-  defp distinct(items, %{distinct: %{expr: true}}, _ctx), do: Enum.uniq_by(items, fn {_, row, _} -> row end)
+  defp distinct(items, %{distinct: %{expr: true}}, _ctx),
+    do: Enum.uniq_by(items, fn {_, row, _} -> row end)
 
   defp distinct(items, %{distinct: %{expr: exprs}}, ctx) do
     exprs = for {_dir, e} <- List.wrap(exprs), do: e
@@ -568,7 +572,7 @@ defmodule Ecto.Hosi.Hybrid do
     cond do
       is_nil(x) -> if nulls_first?, do: :lt, else: :gt
       is_nil(y) -> if nulls_first?, do: :gt, else: :lt
-      (x < y) != desc? -> :lt
+      x < y != desc? -> :lt
       true -> :gt
     end
   end

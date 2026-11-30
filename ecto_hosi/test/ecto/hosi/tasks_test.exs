@@ -6,7 +6,11 @@ defmodule Ecto.Hosi.TasksTest do
   alias Ecto.Hosi.Test.Social
 
   test "the attribute list: types, rules, and the fields that are each attribute" do
-    text = Social.schemas() |> Model.build() |> Mix.Tasks.Hosi.Attributes.report() |> IO.iodata_to_binary()
+    text =
+      Social.schemas()
+      |> Model.build()
+      |> Mix.Tasks.Hosi.Attributes.report()
+      |> IO.iodata_to_binary()
 
     assert text =~ ~r/^:ap\/type\s+keyword\s+one of boost \| follow.*record type$/m
     assert text =~ ~r/^:ap\/alt-id\s+many string\s+unique$/m
@@ -16,14 +20,22 @@ defmodule Ecto.Hosi.TasksTest do
     assert text =~ ~r/^:s3\/path\s+string\s+file$/m
     assert text =~ ~r/^:mention_ids\s+many ref\s+on delete: nilify$/m
     assert text =~ ~r/^:hosi\/ap\.attributed-to\+ap\.published\s+tuple\s+index over/m
-    assert text =~ ~r/^:hosi\/uq-|^:hosi\/follow\.from\+follow\.to|unique over :follow\/from \+ :follow\/to/m
+
+    assert text =~
+             ~r/^:hosi\/uq-|^:hosi\/follow\.from\+follow\.to|unique over :follow\/from \+ :follow\/to/m
+
     assert text =~ "    Ecto.Hosi.Test.Status.uri\n"
     assert text =~ "    Ecto.Hosi.Test.Actor.uri\n"
   end
 
   defp check(checks, what), do: Enum.find(checks, &(elem(&1, 1) == what))
 
-  defp tmp(name), do: Path.join(System.tmp_dir!(), "ecto_hosi_doctor_#{name}_#{System.unique_integer([:positive])}")
+  defp tmp(name),
+    do:
+      Path.join(
+        System.tmp_dir!(),
+        "ecto_hosi_doctor_#{name}_#{System.unique_integer([:positive])}"
+      )
 
   test "the doctor says what is missing" do
     checks =
@@ -48,7 +60,8 @@ defmodule Ecto.Hosi.TasksTest do
     File.write!(file, "")
     on_exit(fn -> File.rm(file) end)
 
-    checks = Doctor.checks(schemas: [Ecto.Hosi.Test.Unlisted], dir: file, khana: [dtlv: "no-such-dtlv"])
+    checks =
+      Doctor.checks(schemas: [Ecto.Hosi.Test.Unlisted], dir: file, khana: [dtlv: "no-such-dtlv"])
 
     assert {:fail, "views", views} = check(checks, "views")
     assert views =~ "use Ecto.Hosi.View"
@@ -66,8 +79,18 @@ defmodule Ecto.Hosi.TasksTest do
     open = &Ecto.Hosi.Config.open(&1, model)
 
     assert open.(khana: [jvm: "/a.jar"]).config.khana == [:jvm, "java", "/a.jar"]
-    assert open.(khana: [dtlv: "/d"], open: %{config: %{sync: false}}).config == %{sync: false, khana: [:"dtlv-repl", "/d"]}
-    assert open.(open: %{config: %{khana: [:jvm, "j", "/b.jar"]}}).config.khana == [:jvm, "j", "/b.jar"]
+
+    assert open.(khana: [dtlv: "/d"], open: %{config: %{sync: false}}).config == %{
+             sync: false,
+             khana: [:"dtlv-repl", "/d"],
+             "primary-key": %{attr: :"ecto-hosi/id", type: :string}
+           }
+
+    assert open.(open: %{config: %{khana: [:jvm, "j", "/b.jar"]}}).config.khana == [
+             :jvm,
+             "j",
+             "/b.jar"
+           ]
 
     assert_raise ArgumentError, ~r/twice/, fn ->
       open.(khana: [jvm: "/a.jar"], open: %{config: %{khana: [:jvm, "java", "/b.jar"]}})
@@ -86,7 +109,12 @@ defmodule Ecto.Hosi.TasksTest do
     config = Application.fetch_env!(:ecto_hosi, Ecto.Hosi.Test.Repo)
     dir = tmp("real")
     on_exit(fn -> File.rm_rf(dir) end)
-    {:ok, pid} = Ecto.Hosi.Test.Repo.start_link(config |> Keyword.merge(name: :hosi_doctor_repo, conn_name: :hosi_doctor_conn, dir: dir))
+
+    {:ok, pid} =
+      Ecto.Hosi.Test.Repo.start_link(
+        config
+        |> Keyword.merge(name: :hosi_doctor_repo, conn_name: :hosi_doctor_conn, dir: dir)
+      )
 
     checks = Doctor.checks(Keyword.put(config, :dir, dir))
     assert Enum.reject(checks, &(elem(&1, 0) == :ok)) |> Enum.map(&elem(&1, 1)) == ["lock"]

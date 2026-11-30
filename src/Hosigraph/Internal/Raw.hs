@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Internal.Raw
--- Description : The numeric-id implementation of hosigraph.  This module is the explicit escape hatch for migration, diagnostics and recovery; ordinary hosts should prefer the stable API of "Hosigraph" while it remains the compatibility API.
+-- Module      : Hosigraph
+-- Description : hosigraph: an embedded database that keeps the past as events (tail, chunks, manifest) and "now" as a khana (Datalevin).
 --
 -- > import Hosigraph
 -- >
@@ -16,8 +16,8 @@
 --
 -- A 'Hosi' (星) holds two parts, and read together they say 「ほしかな」, 「星かな？」:
 --
--- * "Hosigraph.Events": the events, which are the truth (tail, chunks, manifest);
--- * "Hosigraph.Khana": 刹那 (setsuna), the instant "now" they add up to, kept in a Datalevin
+-- * "Hosigraph.Internal.Events": the events, which are the truth (tail, chunks, manifest);
+-- * "Hosigraph.Internal.Khana": 刹那 (setsuna), the instant "now" they add up to, kept in a Datalevin
 --   database.  It is derived: it can be thrown away and folded again at any time.
 --
 -- > write ──► events/tail.log ──seal──► events/chunks/<name>/{chunk.hosi, mphf.idx, filter.bin}
@@ -41,7 +41,7 @@
 --   They are the ones whose meaning is not settled yet: cold storage ('freeze'), how a question was answered ('historyTrace'),
 --   the numbers ('stats'), reading the past into a khana ('backfillSince'), and the newest /n/ from the end of an index
 --   ('highest', 'highestIn': an order that is not a long, and the other direction, may come).
--- * /Not promised/: any module other than this one, except the part of "Hosigraph.Events" that the guide lists
+-- * /Not promised/: any module other than this one, except the part of "Hosigraph.Internal.Events" that the guide lists
 --   (use the events alone, without a khana).  The others are exposed so that the tests and tools can reach them.
 -- * /Not in 0.2/: S3, live serving of a backfill, sync, metrics, JSON-LD import, thaw and compression of cold chunks,
 --   Windows, a network file system.
@@ -56,7 +56,7 @@ module Hosigraph.Internal.Raw
   , Cond(..), writeIf
   , SealReport(..), seal
     -- * Erasing (an id, a span of ids, a span of time)
-  , Erasure(..), EraseReport(..), erase
+  , Erasure(..), EraseReport(..), erase, eraseWithAudit
     -- * Letting erased things go from the disk
   , CleanOptions(..), defaultCleanOptions, CleanReport(..), clean
     -- * Reading "now" (the khana)
@@ -93,27 +93,29 @@ module Hosigraph.Internal.Raw
 
 import           Control.Exception
 import           Control.Monad
-import           Data.List (isPrefixOf, nub)
+import           Data.Char (isDigit)
+import           Data.List (isInfixOf, isPrefixOf, nub)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import           Data.IORef
 import           Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import qualified Data.Text as T
 import           Data.Time.Clock (UTCTime)
+import           Text.Read (readMaybe)
 import           Data.Word
 import           System.Directory
 import           System.FilePath ((</>))
 
-import           Hosigraph.Backfill
-import qualified Hosigraph.Erase as Erase
-import           Hosigraph.Event
-import           Hosigraph.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
-import qualified Hosigraph.Events as E
-import           Hosigraph.Id
-import           Hosigraph.Khana
+import           Hosigraph.Internal.Backfill
+import qualified Hosigraph.Internal.Erase as Erase
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
+import qualified Hosigraph.Internal.Events as E
+import           Hosigraph.Internal.Id
+import           Hosigraph.Internal.Khana
 import           Hosigraph.Lru
-import           Hosigraph.Probe
-import           Hosigraph.Sync
+import           Hosigraph.Internal.Probe
+import           Hosigraph.Internal.Sync
 import           Takka.Syntax (Input(..), Cell(..))
 import           Takka.Types
 
@@ -150,8 +152,7 @@ data HosiConfig = HosiConfig
     --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
   , hcPrimaryIdCacheEntries :: Maybe Int
     -- ^ Positive primary-id resolutions kept in memory.  The default is a bounded cache of 100,000 entries;
-    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest
-    --   ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
+    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
   }
 
 defaultConfig :: HosiConfig
@@ -236,7 +237,7 @@ openHosi = openHosiWith defaultConfig
 
 -- | Open a database directory (creating it if new).
 --
--- 1. the events recover themselves ("Hosigraph.Events": manifest, orphan chunks, torn tail);
+-- 1. the events recover themselves ("Hosigraph.Internal.Events": manifest, orphan chunks, torn tail);
 -- 2. then the khana is made to agree with them: if it is missing, broken, or ahead of the
 --    events, rebuild it; otherwise fold in whatever it has not seen yet.
 openHosiWith :: HosiConfig -> FilePath -> Schema -> IO Hosi
@@ -457,7 +458,7 @@ lookupValuesCached h conn a vs0 = case hcPrimaryKey (hCfg h) of
   _ -> khanaLookupValues conn a vs
   where vs = nub vs0
 
--- | What the cache holds of these; a hit counts as a use.
+-- | What the cache holds of these ids; a hit counts as a use.
 cachedPrimaryIds :: Hosi -> [Value] -> IO (M.Map Value HosiId)
 cachedPrimaryIds h vs = atomicModifyIORef' (hPrimaryIds h) (lookupLru vs)
 
@@ -560,6 +561,10 @@ resolveLookupRefs h ops
     rewriteRef found r = case r of
       Lookup a v -> Id (found M.! (a, v))
       _          -> r
+    refsOfOp (Create r _ v) = r : refsOfVal v
+    refsOfOp (Delete r _ v) = r : refsOfVal v
+    refsOfVal (RefTo r) = [r]
+    refsOfVal _         = []
 
 -- | Check the primary-key rules of a batch whose lookup refs have already been resolved.
 validatePrimaryKey :: Hosi -> [Op] -> IO (Either HosiError ())
@@ -616,6 +621,36 @@ prepareBatch h ops = do
       ok <- validatePrimaryKey h ops'
       pure (ops' <$ ok)
 
+
+-- | Turn an exception raised while applying a write to the khana into the public error kind.
+-- Datalevin's unique-constraint text is parsed once here, so hosts do not have to match strings.
+writeErrorFromException :: SomeException -> HosiError
+writeErrorFromException ex
+  | Just (attr, holder) <- uniqueViolationOf msg = WriteUniqueViolation attr holder msg
+  | backendFailure msg = KhanaFailed msg
+  | otherwise = WriteRejected msg
+  where
+    msg = displayException ex
+
+backendFailure :: String -> Bool
+backendFailure msg = any (`isInfixOf` msg)
+  [ "stopped answering", "no answer within", "cannot start", "end of output before the prompt", "could not open the pipes" ]
+
+-- | Parse Datalevin's unique-constraint message.  Its shape is:
+-- @Cannot add #datalevin/Datom [<entity> :<attr> <value>] because of unique constraint: <holder>@.
+uniqueViolationOf :: String -> Maybe (Maybe Keyword, Maybe HosiId)
+uniqueViolationOf msg0 = do
+  let packed0 = T.pack msg0
+      packed = maybe packed0 id (T.stripPrefix "dtlv: " packed0)
+  rest0 <- T.stripPrefix "Cannot add #datalevin/Datom [" packed
+  let beforeAttr = T.dropWhile (== ' ') (T.dropWhile (/= ' ') rest0)
+      attrTok = T.takeWhile (/= ' ') beforeAttr
+      attr = Keyword <$> T.stripPrefix ":" attrTok
+      (beforeMarker, afterMarker) = T.breakOn "because of unique constraint: " rest0
+      digits = T.takeWhile isDigit afterMarker
+      holder = readMaybe (T.unpack digits)
+  if T.null attrTok || T.null afterMarker || beforeMarker == rest0 then Nothing else Just (attr, holder)
+
 -- | 'write' without taking the lock (the caller holds it).
 writeLocked :: Hosi -> [Op] -> IO WriteReport
 writeLocked h ops0 = do
@@ -627,7 +662,7 @@ writeLocked h ops0 = do
   case applied of
     Left (ex :: SomeException) -> do
       E.rollback ev rec
-      throwIO (WriteRejected (displayException ex))
+      throwIO (writeErrorFromException ex)
     Right () -> do
       E.commit ev rec
       rememberPrimaryIds h ops rec
@@ -651,7 +686,7 @@ reportOf rec sealed = WriteReport (rcTemps rec) (evSeq (head (rcEvents rec))) (e
 --   the others still go in.
 -- * If the khana refuses the whole lot on the shared path, everything is cut back out of the log
 --   and the batches are written one by one, as 'write' would: the ones the khana accepts are in,
---   and each one it refuses is a @Left 'WriteRejected'@.  (A single valid batch is not tried twice.)
+--   and each one it refuses is a @Left@ of the write error (WriteRejected, WriteUniqueViolation, or KhanaFailed).  (A single valid batch is not tried twice.)
 -- * On the shared path, a seal that falls due happens once, after the last batch (that report has
 --   'wrSealed').  On the sequential path each batch reports what it sealed, as 'write' does.
 -- * A crash in the middle leaves a prefix of the batches or none, never half of one; nothing was
@@ -692,7 +727,7 @@ writeManyBatched h opss = do
         Left (ex :: SomeException) -> do
           E.rollback ev (head good)                       -- cuts out every recorded batch
           case good of
-            [_] -> pure [ either Left (const (Left (WriteRejected (displayException ex)))) x | x <- recs ]
+            [_] -> pure [ either Left (const (Left (writeErrorFromException ex))) x | x <- recs ]
             _   -> forM (zip preparedOps recs) $ \(ops, x) -> case x of
                      Left e  -> pure (Left e)
                      Right _ -> try (writeLocked h ops)
@@ -703,34 +738,34 @@ writeManyBatched h opss = do
     inPlace (Right _ : cs) (r : rs) = r : inPlace cs rs
     inPlace _ _                    = []
 
--- | What is wrong with a batch by the types of the schema, as far as UUIDs go: an attribute of type 'TUuid' takes a UUID
--- and nothing else, and a UUID goes into no other typed attribute.  (An attribute with no type takes either.)  The other
--- types are the khana's to check.  This one is checked before the batch is logged: a string that reached a uuid attribute
--- of the khana as a retraction would stop all its later writes.
+-- | What is wrong with a batch by the types of the schema.  This is checked before the batch is logged: Datalevin
+-- accepts a bare string for a keyword attribute, but the fact is then incorrectly indexed (a later lookup can throw a
+-- ClassCastException), and a string that reached a UUID attribute as a retraction would stop all its later writes.
 batchProblem :: Schema -> [Op] -> Maybe String
 batchProblem sch ops = listToMaybe (mapMaybe problem ops)
   where
     problem op = case op of
       Create _ a v -> written a v
       Delete _ a v -> written a v
-    written a (Lit v)   = uuidProblem sch a v
+    written a (Lit v)   = typeProblem sch a v
     written a (RefTo _) = case asType <$> M.lookup a sch of
-      Just TUuid -> Just (show a ++ " holds UUIDs, and a reference is not one")
-      _          -> Nothing
+      Just TRef -> Nothing
+      Just TAny -> Nothing
+      Just t    -> Just (show a ++ " holds " ++ show t ++ ", and a reference is not one")
+      Nothing   -> Nothing
 
 condProblem :: Schema -> Cond -> Maybe String
 condProblem sch c = case c of
-  Holds _ a v -> uuidProblem sch a v
-  Lacks _ a v -> uuidProblem sch a v
+  Holds _ a v -> typeProblem sch a v
+  Lacks _ a v -> typeProblem sch a v
   Unset _ _   -> Nothing
 
-uuidProblem :: Schema -> Keyword -> Value -> Maybe String
-uuidProblem sch a v = case (asType <$> M.lookup a sch, v) of
-  (Just TUuid, VUuid _ _) -> Nothing
-  (Just TUuid, _)         -> Just (show a ++ " holds UUIDs, and " ++ T.unpack (renderValue v) ++ " is not one")
-  (Just TAny, _)          -> Nothing
-  (Just t, VUuid _ _)     -> Just (show a ++ " is a " ++ show t ++ " attribute, and " ++ T.unpack (renderValue v) ++ " is a UUID")
-  _                       -> Nothing
+typeProblem :: Schema -> Keyword -> Value -> Maybe String
+typeProblem sch a v = case asType <$> M.lookup a sch of
+  Just TAny -> Nothing
+  Just t | valueFits t v -> Nothing
+         | otherwise     -> Just (show a ++ " holds " ++ show t ++ ", and " ++ T.unpack (renderValue v) ++ " is not one")
+  Nothing -> Nothing
 
 -- | Freeze the tail into hot chunks: one chunk per (kind, creation month of the entity).
 -- Returns 'Nothing' if the tail is empty.
@@ -739,7 +774,7 @@ seal = E.seal . hEvents
 
 -- | Copy this open world into @dir@, so that 'openHosi' on @dir@ gives it as it was at one moment.  Only the events
 -- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
--- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Events.backupEvents'.
+-- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Internal.Events.backupEvents'.
 backup :: Hosi -> FilePath -> IO BackupDone
 backup h dir = E.backupEvents (hEvents h) (dir </> "events")
 
@@ -777,7 +812,7 @@ data EraseReport = EraseReport
 -- | Make these entities gone: from the events (no more history, no more fold into "now"), and from "now".
 -- It is one call, one new manifest, however many 'Erasure's there are.  The order, under the events lock:
 --
--- 1. seal the tail ("Hosigraph.Events.eraseNow": a record cannot reach the tail), then write the records,
+-- 1. seal the tail ("Hosigraph.Internal.Events.eraseNow": a record cannot reach the tail), then write the records,
 --    drop the chunks the erase covers whole, and swap the manifest: /that is the commit point/;
 -- 2. take the entities' own facts out of the khana, and write the erase generation in the same transaction.
 --
@@ -790,11 +825,18 @@ data EraseReport = EraseReport
 -- It is a number that points at nothing.  And a write to an erased entity is refused ('BadArgument')
 -- for as long as its chunk still has the record; a chunk dropped whole leaves no record, so there the id is free again.
 erase :: Hosi -> [Erasure] -> IO EraseReport
-erase h erasures = do
+erase h erasures = eraseWithAudit h erasures (\_ -> pure ())
+
+-- | 'erase', with a callback given the owned ids after they have been found and before anything is
+-- erased.  The events lock is already held, so the callback sees the same world the erase acts on.
+-- This lets a translation layer remember names that the erase is about to make unrecoverable.
+eraseWithAudit :: Hosi -> [Erasure] -> ([HosiId] -> IO ()) -> IO EraseReport
+eraseWithAudit h erasures auditOwned = do
   (named, questions) <- either throwIO pure (eraseSetOf erasures)
   E.withEventsLock ev $ do
     -- the owned things are asked of the events now, under the lock, so that the answer is the one the erase acts on
     owned <- S.toAscList . S.fromList . concat <$> mapM (\(attrs, owners, ids) -> E.ownedBy ev attrs owners ids) questions
+    auditOwned owned
     let set = E.withoutReserved (Erase.union named (Erase.fromIds owned))
     if Erase.null set then (\g -> EraseReport g [] [] 0 owned) <$> E.eraseGeneration ev else do
       done <- E.eraseNow ev set
@@ -1183,7 +1225,7 @@ data BackfillStage = BackfillStage
 
 -- | Read the events newest first, only those of entities created in @since@ or after, into a new khana in @dir@
 -- (which must not exist), and tell after every step what can be asked.  The callback gets the khana as it is then
--- (read it with 'khanaEntity' or 'khanaQuery' from "Hosigraph.Khana"): an update whose Create has not been read is
+-- (read it with 'khanaEntity' or 'khanaQuery' from "Hosigraph.Internal.Khana"): an update whose Create has not been read is
 -- held as it is, so the entity shows with the facts known so far.  When the last step is done, the khana holds what
 -- a full one holds for those entities (a test checks this, for any step sizes).  The open khana and the last
 -- 'Coverage' are returned; the caller closes it.

@@ -2,7 +2,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
 -- |
--- Module      : Hosigraph.WorldLock
+-- Module      : Hosigraph.Internal.WorldLock
 -- Description : One opener at a time: a lock on a world directory, held while it is open.
 --
 -- The files of a world have one writer in mind: the tail log is appended at an offset that
@@ -26,7 +26,7 @@
 -- The third has not been looked at on Windows: base's @openFile@ does not close on exec on
 -- Linux or macOS (tried), so a child could keep the lock there; on Windows it depends on
 -- whether the handle is inheritable, which has not been tried.
-module Hosigraph.WorldLock (WorldLock, tryWorldLock, releaseWorldLock) where
+module Hosigraph.Internal.WorldLock (WorldLock, tryWorldLock, releaseWorldLock) where
 
 #if defined(mingw32_HOST_OS)
 

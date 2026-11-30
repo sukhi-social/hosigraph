@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana.Dtlv
+-- Module      : Hosigraph.Internal.Khana.Dtlv
 -- Description : A khana kept in a Datalevin database, reached through a resident @dtlv repl@ or a resident JVM.
 --
 -- Datalevin ships a native command, @dtlv@.  Its @repl@ reads Clojure code from standard input and stays up
--- ("Hosigraph.Khana.Repl"), and the same code can go to a resident JVM that runs the Datalevin standalone jar
--- ("Hosigraph.Khana.Sidecar"): a 'Runner' decides.  (@dtlv exec@, one process for each operation, is not used any more.)
+-- ("Hosigraph.Internal.Khana.Repl"), and the same code can go to a resident JVM that runs the Datalevin standalone jar
+-- ("Hosigraph.Internal.Khana.Sidecar"): a 'Runner' decides.  (@dtlv exec@, one process for each operation, is not used any more.)
 -- One operation is a body in a form like
 --
 -- > (let [c (conn! "<dir>" <schema> <opts>)]
@@ -19,8 +19,8 @@
 -- * A write is one transaction, so it keeps the "all of it goes in, or none of it" promise.
 -- * The connection stays open between operations and is let go of by 'closeDtlv'.
 --
--- This module does not depend on "Hosigraph.Khana"; it only knows facts, schemas and queries.
-module Hosigraph.Khana.Dtlv
+-- This module does not depend on "Hosigraph.Internal.Khana"; it only knows facts, schemas and queries.
+module Hosigraph.Internal.Khana.Dtlv
   ( Dtlv(..), Runner(..), DtlvError(..), DtlvOp(..), Words(..), wordsAttr
   , openDtlv, openDtlvWith, attachDtlv, closeDtlv, dtlvTransact, dtlvEntity, dtlvDatoms, dtlvDatomPage, dtlvDatomCount, dtlvHighest, dtlvHighestIn, dtlvQueryCells
     -- * Many in one round trip
@@ -50,8 +50,8 @@ import           System.FilePath ((</>))
 import           Takka.Edn
 import           Takka.Syntax (Cell(..), FindShape(..), Input(..), Pulled(..), Query(..), parseQuery)
 import           Takka.Types
-import           Hosigraph.Khana.Repl
-import           Hosigraph.Khana.Sidecar
+import           Hosigraph.Internal.Khana.Repl
+import           Hosigraph.Internal.Khana.Sidecar
 
 -- | Anything that went wrong while talking to @dtlv@ (including Datalevin refusing a transaction).
 newtype DtlvError = DtlvError String
@@ -129,22 +129,30 @@ closeDtlv d = case dtlvRunner d of
 dtlvTransact :: Dtlv -> [DtlvOp] -> IO ()
 dtlvTransact _ [] = pure ()
 dtlvTransact d ops0 = do
-  mapM_ (maybe (pure ()) (throwIO . DtlvError) . notAUuid (dtlvSchema d)) ops0
+  mapM_ (maybe (pure ()) (throwIO . DtlvError) . wrongType (dtlvSchema d)) ops0
   ops   <- wordsOps d ops0
   forms <- either (throwIO . DtlvError) pure (mapM opEdn ops)
   void (runWithC True d (Just ("[" <> T.unwords forms <> "]")) ("(" <> transactFn d <> " c data) nil"))
 
--- | A uuid attribute takes a UUID and nothing else.  This is checked before anything is sent: in Datalevin 1.2.10 a
--- retract with a string on such an attribute stops every later write until the database is opened again.  ('Hosigraph.write'
+-- | A typed attribute takes a value of its type.  This is checked before anything is sent: Datalevin 1.2.10 accepts
+-- a bare string for a keyword attribute, but the fact is then incorrectly indexed (a later lookup can throw a
+-- ClassCastException), and a retract with a string on a UUID attribute stops later writes.  ('Hosigraph.write'
 -- refuses such a batch before it is logged; this is for the other ways here: a log folded under another schema, say.)
-notAUuid :: Schema -> DtlvOp -> Maybe String
-notAUuid sch op = case op of
+wrongType :: Schema -> DtlvOp -> Maybe String
+wrongType sch op = case op of
   DAdd e a v     -> check e a v
   DRetract e a v -> check e a v
   where
     check e a v = case (asType <$> M.lookup a sch, v) of
       (Just TUuid, VUuid _ _) -> Nothing
-      (Just TUuid, _)         -> Just ("entity " ++ show e ++ ": " ++ show a ++ " holds UUIDs, and " ++ T.unpack (renderValue v) ++ " is not one")
+      (Just TString, VStr _)  -> Nothing
+      (Just TLong, VInt _)    -> Nothing
+      (Just TDouble, VDouble _) -> Nothing
+      (Just TBool, VBool _)   -> Nothing
+      (Just TKeyword, VKw _)  -> Nothing
+      (Just TRef, VInt _)     -> Nothing
+      (Just TAny, _)          -> Nothing
+      (Just t, _)             -> Just ("entity " ++ show e ++ ": " ++ show a ++ " holds " ++ show t ++ ", and " ++ T.unpack (renderValue v) ++ " is not one")
       _                       -> Nothing
 
 -- | With 'Words': after each fact of an attribute that has them, the fact of its words (the same kind, the same entity), so
@@ -466,11 +474,10 @@ prepareQueryD evaluated txt inputs = do
 -- made into words too (every one of them has its words made the same way).  Any other query is sent as it was written.
 --
 -- A text of /several words/ finds the entities that have all of them.  Datalevin's own search finds the ones that have any (and ranks
--- them by how many and how rare), so the call stays as it is, with its @:top@ (Datalevin's: the best 10 when none is written), and what
--- it finds is checked in the query: the words of the entity come back as @?v@, and one clause for each word asks whether it is one of
--- them.  The answer is the ones of the best @:top@ that have every word, and a @:top@ as big as the number of entities makes it all of
--- them.  (A call for each word, joined on @?e@, would be all of them whatever the @:top@, and it would pay for every entity that has any
--- one of the words, however few the answer: measured, 1.2 s for a word of 50,000 entities, again for each word.)
+-- them by how many and how rare), so the call is made for the first word only, and what it finds is checked in the query:
+-- the words of the entity come back as @?v@, and one clause for each word asks whether it is one of them.  Without an explicit
+-- @:top@ the first-word search is given a very large one, since Datalevin's own default (the best 10) would make the AND incomplete.
+-- An explicit @:top@ still cuts the candidates before the other words are checked.
 -- A word is a word of the tokenizer, as it made it: a word that Datalevin's analyzer drops from a search (@at@) is still asked for.
 -- The checks need the row as @[[?e ?a ?v]]@ (the three may be @_@, or the row may be shorter), and they are clauses beside the call: a call
 -- of several words inside @or@, @not@ or any other form that is not a clause of the query itself is refused, not searched as if it were one word.
@@ -533,15 +540,15 @@ wordsClause wk args bnd = case callOnWords (wkWords wk) args of
   Nothing -> pure [EVec [EList (ESym "fulltext" : args), bnd]]
   Just (rebuild, q) -> do
     (q', ws) <- wordsText wk q
-    let call = EList (ESym "fulltext" : rebuild q')
     case ws of
       _ : _ : _ -> do
+        let call = EList (ESym "fulltext" : ensureTop (rebuild q'))
         (bnd', v) <- checkedBinding wk bnd
         p <- freshName wk "?fulltext-p"
         pure ( EVec [call, bnd']
              : EVec [EList [ESym "str", EStr " ", ESym v, EStr " "], ESym p]
              : [ EVec [EList [ESym "clojure.string/includes?", ESym p, EStr (" " <> x <> " ")]] | x <- ws ] )
-      _ -> pure [EVec [call, bnd]]
+      _ -> pure [EVec [EList (ESym "fulltext" : rebuild q'), bnd]]
 
 -- | Any other place of the query: a @fulltext@ call on words is made a call on them there too, for one word only.
 wordsNested :: Walk -> Edn -> IO Edn
@@ -572,7 +579,7 @@ wordsText wk q = do
   case q of
     EStr s -> do
       t <- tokenized s
-      pure (EStr t, wordsIn t)
+      pure (EStr (firstWord t), wordsIn t)
     ESym v | Just i <- M.lookup v (wkSlots wk) -> do
       made <- readIORef (wkMade wk)
       t <- case M.lookup i made of
@@ -592,6 +599,22 @@ wordsText wk q = do
         [t] -> pure t
         _   -> throwIO (DtlvError "the tokenizer answered with another number of texts than it was given")
     wordsIn t = nubOrd (filter (not . T.null) (T.splitOn " " t))
+
+-- | For an AND of several words, the fulltext call itself searches only the first word; the clauses added beside it
+-- check the rest.  This keeps the candidate set to the documents that have that word instead of the union of every word.
+firstWord :: Text -> Text
+firstWord = T.takeWhile (/= ' ')
+
+-- | Datalevin's fulltext search cuts its answer at ten when no @:top@ is written.  For a search of several words that
+-- cutoff would make the AND incomplete even before relevance ordering, so give the first-word candidate search a very
+-- large cut unless the caller wrote one explicitly.  An explicit @:top@ keeps its documented meaning: the answer is cut
+-- before the other words are checked.
+ensureTop :: [Edn] -> [Edn]
+ensureTop args
+  | hasTop args = args
+  | otherwise   = args ++ [EMap [(EKw "top", EInt 1000000000)]]
+  where
+    hasTop = any (\x -> case x of EMap kvs -> any ((== EKw "top") . fst) kvs; _ -> False)
 
 -- | The binding of a call whose words are checked: a relation with the words in its third place, as a variable (the one written there, or
 -- a new one for @_@ or for a row that is shorter), and the name of that variable.
@@ -618,7 +641,7 @@ freshName wk base = do
 -- | Input number @i@ (a string), as the words it was made into.
 setScalar :: Int -> Text -> [Input] -> [Input]
 setScalar i t ins = case splitAt i ins of
-  (before, InScalar (VStr _) : after) -> before ++ InScalar (VStr t) : after
+  (before, InScalar (VStr _) : after) -> before ++ InScalar (VStr (firstWord t)) : after
   _                                   -> ins
 
 cell :: Edn -> IO Cell
@@ -675,7 +698,7 @@ dataIsEvaluated d = case dtlvRunner d of
   Resident _ -> False
   _          -> True
 
--- | The code for one operation, for the resident @dtlv repl@ ('NativeRepl'): the connection is kept (@conn!@ finds it, 'Hosigraph.Khana.Repl.setup' made it) and let go of
+-- | The code for one operation, for the resident @dtlv repl@ ('NativeRepl'): the connection is kept (@conn!@ finds it, 'Hosigraph.Internal.Khana.Repl.setup' made it) and let go of
 -- by 'closeDtlv'.
 script :: Dtlv -> Maybe Text -> Text -> Text
 script d dat body = T.unlines
@@ -746,7 +769,7 @@ runResident cached sc d dat body = do
       | Just (EStr m) <- lookup (EKw "err") kvs -> throwIO (DtlvError (T.unpack m))
     _ -> throwIO (DtlvError ("an answer we did not expect: " ++ T.unpack (T.take 400 line)))
   where
-    -- the attributes whose words are searched: the JVM gives each of them its analyzer ('Hosigraph.Khana.Sidecar.sidecarSource')
+    -- the attributes whose words are searched: the JVM gives each of them its analyzer ('Hosigraph.Internal.Khana.Sidecar.sidecarSource')
     search = case [ k | k <- fulltextAttrs (dtlvSchema d), k `S.notMember` madeOutside ] of
       [] -> ""
       ks -> " :search [" <> T.unwords [ ednStr (kwText k) | k <- ks ] <> "]"
