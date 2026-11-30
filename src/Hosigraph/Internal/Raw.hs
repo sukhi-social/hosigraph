@@ -711,7 +711,10 @@ writeLocked h ops0 = do
     Right () -> do
       E.commit ev rec
       rememberPrimaryIds h ops rec
-  due <- E.sealDue ev
+  -- a batch kept after a lost reply must be folded or cut while it is still in the tail, so do not
+  -- seal while one waits for recovery (here there is none: 'ensureKhanaLocked' resolved it already)
+  uncertain <- readIORef (hUncertainSeqs h)
+  due <- if S.null uncertain then E.sealDue ev else pure False
   when due (void (E.sealNow ev))
   pure (reportOf rec due)
   where ev = hEvents h
@@ -797,7 +800,8 @@ writeManyBatched h opss = do
           forM_ (zip checked recs) $ \x -> case x of
             (Right ops, Right r) -> rememberPrimaryIds h ops r
             _                    -> pure ()
-          due <- E.sealDue ev
+          uncertain <- readIORef (hUncertainSeqs h)
+          due <- if S.null uncertain then E.sealDue ev else pure False
           when due (void (E.sealNow ev))
           let lastGood = last good
           pure [ fmap (\r -> reportOf r (due && sameRec r lastGood)) x | x <- recs ]
@@ -859,8 +863,13 @@ typeProblem sch a v = case asType <$> M.lookup a sch of
 
 -- | Freeze the tail into hot chunks: one chunk per (kind, creation month of the entity).
 -- Returns 'Nothing' if the tail is empty.
+--
+-- Recovery runs first: a batch kept after a lost reply must be folded or cut while it is still in
+-- the tail, and a sealed one is neither.
 seal :: Hosi -> IO (Maybe SealReport)
-seal = E.seal . hEvents
+seal h = E.withEventsLock (hEvents h) $ do
+  ensureKhanaLocked h
+  E.sealNow (hEvents h)
 
 -- | Copy this open world into @dir@, so that 'openHosi' on @dir@ gives it as it was at one moment.  Only the events
 -- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
@@ -1270,6 +1279,9 @@ rebuildKhanaLocked h = do
           batches <- E.tailBatches ev
           E.resetTailTo ev [ b | b <- batches, b `notElem` refused ]
           writeIORef (hUncertainSeqs h) (S.difference uncertain refusedSeqs)
+          -- the cut batches' cached primary ids name entities that are not written; drop them so a
+          -- later lookup resolves the public id against the rebuilt khana instead of a removed id
+          clearPrimaryIds h
           installFreshKhana h fresh
         else do
           removePathForcibly fresh

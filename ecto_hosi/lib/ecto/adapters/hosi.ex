@@ -416,17 +416,14 @@ defmodule Ecto.Adapters.Hosi do
   # The constraint names a conflict target covers: a plain target is its own attributes (each a
   # unique column, or the members of a rule); a fragment is the derived rule that backs it.
   defp conflict_target_names(meta, view, {_, _, targets}) when is_list(targets) do
-    case Enum.find(meta.model.rules, &plain_rule?(&1, targets)) do
-      nil -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
-      rule -> [rule.name]
+    case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      [] -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
+      rules -> Enum.map(rules, & &1.name)
     end
   end
 
   defp conflict_target_names(meta, _view, {_, _, {:unsafe_fragment, _} = frag}) do
-    case fragment_rule(meta, frag) do
-      nil -> []
-      rule -> [rule.name]
-    end
+    for rule <- fragment_rules(meta, frag), do: rule.name
   end
 
   defp conflict_target_names(_meta, _view, _), do: []
@@ -438,18 +435,18 @@ defmodule Ecto.Adapters.Hosi do
     rule.lower == [] and rule.where == [] and Enum.sort(rule.attrs) == Enum.sort(targets)
   end
 
-  # The one derived rule a fragment conflict target stands for, resolved by its columns, its
-  # `lower(column)` members and its `WHERE` conditions — not every derived rule, so a violation of
-  # another derived rule is not mistaken for the conflict the target names.
-  defp fragment_rule(meta, frag) do
+  # The derived rules a fragment conflict target stands for, resolved by its columns, its
+  # `lower(column)` members and its `WHERE` conditions — two views may declare the same rule under
+  # different names, so every match is kept.  A native tuple matches only a plain fragment (it has no
+  # `lower` or `where` of its own), and an unrelated rule is never the conflict the target names.
+  defp fragment_rules(meta, frag) do
     {items, conds} = Conflict.parse_fragment(frag)
     plain = for {:plain, a} <- items, do: a
     lower = for {:lower, a} <- items, do: a
     cols = Enum.sort(plain ++ lower)
 
-    Enum.find(meta.model.rules, fn rule ->
-      not rule.native and
-        Enum.sort(rule.attrs) == cols and
+    Enum.filter(meta.model.rules, fn rule ->
+      Enum.sort(rule.attrs) == cols and
         Enum.sort(rule.lower) == Enum.sort(lower) and
         Enum.sort(rule.where) == Enum.sort(conds)
     end)
@@ -477,20 +474,17 @@ defmodule Ecto.Adapters.Hosi do
   # spells out, and that rule is kept under its own derived attribute. When the target matches no
   # unique rule, no violation can be its own, so the answer is empty and nothing is suppressed.
   defp conflict_target_attrs(meta, {_, _, targets}) when is_list(targets) do
-    case Enum.find(meta.model.rules, &plain_rule?(&1, targets)) do
-      nil -> targets
-      rule -> [rule.attr]
+    case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      [] -> targets
+      rules -> Enum.map(rules, & &1.attr)
     end
   end
 
   defp conflict_target_attrs(meta, {_, _, {:unsafe_fragment, _} = frag}) do
-    # A fragment target is backed by one derived unique rule (the only way hosigraph keeps it),
-    # resolved by its columns, transformations and conditions; its derived attribute is what a
-    # violation of that rule names. An unrelated derived rule's violation is not this conflict.
-    case fragment_rule(meta, frag) do
-      nil -> []
-      rule -> [rule.attr]
-    end
+    # A fragment target is backed by the derived unique rule(s) it resolves to by columns,
+    # transformations and conditions; their derived attributes are what a violation of them names.
+    # An unrelated rule's violation is not this conflict.
+    for rule <- fragment_rules(meta, frag), do: rule.attr
   end
 
   defp conflict_target_attrs(_meta, _), do: []
@@ -962,8 +956,26 @@ defmodule Ecto.Adapters.Hosi do
     end
   end
 
-  # does the message name this attribute, as `:email` or `:"user/email"`?
+  # Does the message name this attribute?  The refusal echoes the refused value, so where the
+  # message is a Datom (`#datalevin/Datom [<entity> :<attr> <value>]`) only its attribute token
+  # counts; a value that happens to spell another attribute's name is not a violation of it.  A
+  # refusal that is not a Datom falls back to naming `:email` or `:"user/email"` anywhere.
   defp mentions?(message, attr) do
-    Regex.match?(~r/:"?#{Regex.escape(Atom.to_string(attr))}(?![\w\/\-\.+])/, message)
+    case datom_attr(message) do
+      nil ->
+        Regex.match?(~r/:"?#{Regex.escape(Atom.to_string(attr))}(?![\w\/\-\.+])/, message)
+
+      tok ->
+        tok == Atom.to_string(attr)
+    end
+  end
+
+  # the attribute token of `Cannot add #datalevin/Datom [<entity> :<attr> <value>] ...`, without the
+  # colon, or nil when the message is not that shape
+  defp datom_attr(message) do
+    case Regex.run(~r/#datalevin\/Datom \[\S+ :([\w\/\-\.+]+)/, message) do
+      [_, tok] -> tok
+      _ -> nil
+    end
   end
 end
