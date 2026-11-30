@@ -1,25 +1,47 @@
 # Changelog
 
-## Unreleased
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d308a5caf8b994651a9b4e90d8ea2665a87a8c20988460be5e1001d902c4880c -->
+
+## 0.3.0-rc.3 (not released)
+
+* Legacy replay can be enabled at open through Haskell, the ABI, or Ecto. This is for recovering a copy of an older world under its original schema; new writes still enforce types.
+* Multi-word searches continue past stop words, preserve explicit options, and size the candidate queue from indexed facts when no cutoff is supplied. Unique write errors carry the conflicting holder in Haskell when Datalevin reports it.
+* Resident backend deadlines cover writing and reading the request. A timed-out backend is reaped before the next request starts a replacement. Elixir caller wait timeouts remain separate.
+
+## 0.3.0-rc.2 (not released)
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+**A breaking API release.** The event format is unchanged: events still carry hosigraph's internal time-sortable numeric ids. What changes is which identity the ordinary API exposes.
+
+* `Hosigraph` is now the public-id API: opening requires `hcPrimaryKey`; writes, reads, history, erase, newest-first walks and queries accept and return host string/UUID ids, with references explicit as `VRef` and unresolvable targets represented as `Unresolved`.
+* The numeric-id API of 0.2 is at `Hosigraph.Internal.Raw`. It is available for migration, diagnostics and recovery, but has no normal stability promise.
+* `Hosigraph.Migration` counts pre-0.3 entities missing primary ids and assigns generated ids without making callers handle numeric ids. `migrateMissingPrimaryIdsAsNumericStrings` and ABI `migrate-primary-ids` `[:preserve-numeric]` preserve old numeric application ids as decimal-string public ids; `migrateMissingPrimaryIdsProvided` and ABI `[:provided ids]` assign host-generated UUID/string ids in deterministic creation order, in repeatable batches.
+* Public queries rewrite `[:hosi/ref id]` literals, distinguish entity inputs explicitly, and use declared result columns (`RRaw`, `REntity`, `RAttr`) so ordinary longs are never mistaken for entity references.
+
+* `ecto_hosi` 0.3 uses adapter-generated positive integers as host public ids, stores them in the reserved unique `ecto-hosi/id` attribute, and converts references at the ABI edge. hosigraph internal numeric ids are not exposed to Ecto. `mix hosi.migrate_ids` migrates pre-0.3 databases while preserving integer ids.
 
 **A world that holds a UUID cannot be opened by 0.2 or older.** A world that holds none is written as before.
 
 ### New
 
 * **UUIDs:** a value (`VUuid`), an attribute type (`TUuid`, `:uuid` through the C door), `#uuid "..."` in EDN and in queries, `{"type":"uuid","value":"..."}` in JSON, `{:uuid, "..."}` in Elixir. [The guide](docs/guide.md#uuids-tuuid).
-* **Host primary ids:** `hcPrimaryKey` makes a string or UUID attribute the public primary key of new entities; `[:lookup attr value]` names an entity in a write or through the C door without exposing the internal numeric id. Positive public-id→internal-id resolutions use Datalevin's AVE index and are cached in memory; `erase` invalidates them. [The guide](docs/guide.md#host-ids-the-primary-key).
-* **The id cache is bounded:** `hcPrimaryIdCacheEntries`, 100,000 entries by default; when it is full, the one used longest ago goes. `Nothing` is unbounded, `Just 0` turns it off.
-* **`Hosigraph.Migration`:** counts the live entities that have no primary id, and gives them generated ids, ids you provide (in creation order), or their old numbers as decimal strings.
-* **`Hosigraph.Internal.Raw`:** the numeric-id API under the name it will keep. `Hosigraph` re-exports it, with `Hosi` abstract. A host that needs numeric ids can move its imports now.
+* **Host primary ids:** `hcPrimaryKey` makes a string or UUID attribute the public primary key of new entities; `[:lookup attr value]` names an entity in a write or through the C door without exposing the internal numeric id. Positive public-id→internal-id resolutions use Datalevin's AVE index and are cached in memory; a full cache forgets the entry used longest ago, and `erase` invalidates them. [The guide](docs/guide.md#host-ids-the-primary-key).
 * **`hosi` (Elixir): `write`, `write_many`, `erase` and `clean` take `timeout:`.** When it runs out the call exits, and the write goes on without the caller.
 * **Ordered reads:** `indexPage` (Haskell), `index-page` (EDN), and `Hosi.index_page` (Elixir) page one attribute or merge the selected keys of a tuple. Both return a continuation cursor only when there is another entry. Elixir also has `query` and `query_cells` for single Datalog queries. [Read paths](docs/reads.md).
 
 ### Changed (visible to a host)
 
 * **Ordered Datalog queries:** simple descending pages over a long attribute can use a direct AVE seek, or a merge of key ranges when the query supplies keys and a matching tuple already exists. [Eligible patterns](docs/reads.md#automatic-index-paths-for-datalog).
+* **Upgrade from before rc.2:** new writes enforce schema types. Older logs can contain integers in double attributes, floats in long attributes, or strings in keyword attributes. Opening an intact khana can succeed even though verification or rebuilding refuses those events. Back up the closed world first. To recover, open a copy with the original schema and `hcLegacyReplay = True` in the Haskell configuration, then run `verify`. This replays the original values with Datalevin’s old coercions, including its unreliable keyword indexing. The log is unchanged, so keep the option for future rebuilds or export normalized facts to a new world. New writes remain strict.
+
+<!-- /coderabbit-ai-generated:v1 -->
+* **Write failures are more specific:** a backend unique constraint is `WriteUniqueViolation` (`unique-violation` through the ABI) instead of an unclassified `WriteRejected`, and khana process failure or silence is `KhanaFailed` (`khana-failed`) on writes.
+* **Resident khanas cannot wait forever:** a silent `dtlv repl` or JVM sidecar call fails after five minutes and is restarted on the next call. Native `dtlv repl` processes also get a best-effort POSIX watchdog if the host process dies without `closeHosi`.
+* **Multi-word fulltext:** searches use the complete tokenized text, including when the first word is a stop word. Without a cutoff the candidate queue is bounded by the indexed word facts. Explicit cutoffs and other search options are preserved.
 * **`Value` has a constructor more, `VUuid`, `ValueType` one more, `TUuid`, and `Takka.Edn.Edn` one more, `EUuid`.** Keep a catch-all case.
-* **`HosiConfig` has two fields more,** `hcPrimaryKey` and `hcPrimaryIdCacheEntries`. Build it from `defaultConfig`.
-* **`writeMany` lets a batch name what an earlier batch made.** When a batch holds a lookup, or writes the primary key of an existing entity, the batches are written one after another: each pays its own sync.
 * **A typed attribute refuses a UUID**, and a `TUuid` attribute refuses everything else (`WriteRejected`, before anything is logged; a wrong condition of `writeIf` is a `BadArgument`).
 * `takka` is `0.2.0.0`.
 

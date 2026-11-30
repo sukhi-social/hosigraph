@@ -53,8 +53,8 @@ import           System.IO
 import           System.Process
 import           System.Timeout (timeout)
 
-import           Hosigraph (HosiError(..), Tokenizer(..))
-import           Hosigraph.Sha256 (sha256Hex)
+import           Hosigraph.Internal.Raw (HosiError(..), Tokenizer(..))
+import           Hosigraph.Internal.Sha256 (sha256Hex)
 
 -- | How @sudachi@ cuts: A is the shortest unit (東京都 is 東京 and 都), C the longest (東京都庁 stays whole).  A found the
 -- most in the tries we made (a search for 東京 finds 東京都庁 only with A), and it is the one to start with.

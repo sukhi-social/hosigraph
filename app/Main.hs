@@ -14,10 +14,10 @@ import           System.Exit (exitFailure)
 import           System.FilePath ((</>))
 import           System.IO
 
-import           Hosigraph
-import           Hosigraph.Id (epochMs, idMs, makeId)
-import           Hosigraph.Manifest
-import           Hosigraph.Tail (tailFile)
+import           Hosigraph.Internal.Raw
+import           Hosigraph.Internal.Id (epochMs, idMs, makeId)
+import           Hosigraph.Internal.Manifest
+import           Hosigraph.Internal.Tail (tailFile)
 import           Takka.Types (renderValue)
 
 schema :: Schema

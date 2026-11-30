@@ -17,9 +17,14 @@ defmodule Ecto.Hosi.Store do
 
   def normalize(model, attr, value) do
     case model.attrs do
-      %{^attr => %{card: :many}} -> value |> List.wrap() |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
-      %{^attr => %{enc: {:array, _}}} when is_list(value) -> JSON.encode!(value)
-      _ -> value
+      %{^attr => %{card: :many}} ->
+        value |> List.wrap() |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
+
+      %{^attr => %{enc: {:array, _}}} when is_list(value) ->
+        JSON.encode!(value)
+
+      _ ->
+        value
     end
   end
 
@@ -36,15 +41,38 @@ defmodule Ecto.Hosi.Store do
   @doc "A value on its way to hosigraph for `attr` (a list: each of them, for a collection input)."
   def out(model, attr, value) do
     case model.attrs do
+      %{^attr => %{type: :ref}} -> refs(value)
       %{^attr => %{keyword: names}} when names != nil -> each(value, &keyword!(attr, names, &1))
       %{^attr => %{type: :uuid}} -> each(value, &uuid/1)
       _ -> value
     end
   end
 
+  @doc "An entity id as a public query value."
+  def id_out(id) when is_integer(id), do: [:"hosi/ref", Integer.to_string(id)]
+  def id_out([:"hosi/ref", _] = tagged), do: tagged
+  def id_out(ids) when is_list(ids), do: Enum.map(ids, &id_out/1)
+
+  # Ops use hosigraph's write shape [:ref, id], not the query-value shape [:hosi/ref, id].
+  defp write_out(model, attr, value) do
+    case model.attrs do
+      %{^attr => %{keyword: names}} when names != nil -> each(value, &keyword!(attr, names, &1))
+      %{^attr => %{type: :uuid}} -> each(value, &uuid/1)
+      _ -> value
+    end
+  end
+
+  defp refs([:ref, _] = write_ref), do: write_ref
+  defp refs([:"hosi/ref", _] = tagged), do: tagged
+  defp refs(values) when is_list(values), do: Enum.map(values, &refs/1)
+  defp refs(nil), do: nil
+  defp refs(id) when is_integer(id), do: id_out(id)
+  defp refs(other), do: other
+
   @doc "A value as hosigraph answered it, for `attr`."
   def back(model, attr, value) do
     case model.attrs do
+      %{^attr => %{type: :ref}} -> ref_back(value)
       %{^attr => %{keyword: names}} when names != nil -> each(value, &keyword_text/1)
       %{^attr => %{type: :uuid}} -> each(value, &uuid_text/1)
       _ -> value
@@ -54,16 +82,22 @@ defmodule Ecto.Hosi.Store do
   @doc "The ops of a write (`[:create | :delete, ref, attr, value]`) in hosigraph's form."
   def ops(model, ops) do
     Enum.map(ops, fn
-      [kind, ref, attr, value] when kind in [:create, :delete] -> [kind, ref, attr, out(model, attr, value)]
-      other -> other
+      [kind, ref, attr, value] when kind in [:create, :delete] ->
+        [kind, ref, attr, write_out(model, attr, value)]
+
+      other ->
+        other
     end)
   end
 
   @doc "The `when:` conditions of a write in hosigraph's form."
   def conds(model, conds) do
     Enum.map(conds, fn
-      [kind, id, attr, value] when kind in [:holds, :lacks] -> [kind, id, attr, out(model, attr, value)]
-      other -> other
+      [kind, id, attr, value] when kind in [:holds, :lacks] ->
+        [kind, id, attr, out(model, attr, value)]
+
+      other ->
+        other
     end)
   end
 
@@ -97,6 +131,9 @@ defmodule Ecto.Hosi.Store do
 
   # already a keyword (the adapter's own reads, an undo of a write)
   defp keyword!(_attr, _names, value), do: value
+
+  defp ref_back([:"hosi/unresolved"]), do: nil
+  defp ref_back(value), do: value
 
   defp keyword_text(v) when is_atom(v) and not is_boolean(v), do: Atom.to_string(v)
   defp keyword_text(v), do: v

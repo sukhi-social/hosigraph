@@ -17,11 +17,16 @@
 --           @nil@ for a missing part, is a tuple (what a @:tuple@ attribute holds: read, and asked for,
 --           never written).  A query that compares with an attribute of type @:uuid@ must say that its
 --           value is a UUID, in the text or in an input: a string is not read as one there.
--- [ref]     an entity: @1234@ (an internal id of one that exists), @[:tmp 1]@ (one this batch makes;
---           the answer of @write@ says which internal id it got), or @[:lookup :attr value]@ (the entity
---           whose unique attribute @:attr@ has this value; with a primary key, how a public id is used
---           without seeing the internal id).
--- [val]     what an event holds: a value, or @[:ref ref]@ (the id of another entity).
+--           A tuple with a reserved head uses @[:hosi/tuple [parts ...]]@. Ordinary tuples
+--           retain their vector form.
+-- [id]      the host-owned primary id of an entity: a string or a UUID, according to @:primary-key@.
+--           Internal numeric entity ids are not part of this contract.
+-- [ref]     an entity: its id, or @[:tmp 1]@ for one this batch makes; the answer of @write@ says
+--           which id it got.
+-- [refval]  a reference read back from the database: @[:hosi/ref id]@, or @[:hosi/unresolved]@ when
+--           the target cannot be named (usually erased).  References are always tagged outside a
+--           position whose type is already a reference.
+-- [val]     what an event holds: a value, or @[:ref ref]@ (a reference to another entity).
 -- [op]      @[:create ref :attr val]@ or @[:delete ref :attr val]@.
 -- [entity]  @{:person/name ["Frege"] :person/age [70]}@: attribute to every value it has now.
 -- [input]   what a query's @:in@ is given: @[:scalar v]@, @[:coll [v ...]]@, @[:rel [[v ...] ...]]@.
@@ -42,10 +47,10 @@
 -- files.  Only the JVM has fulltext through this door (the native khanas have it with a tokenizer, 'Hosigraph.hcTokenizer', which
 -- is not an option here).
 --
--- @:primary-key@ in @:config@ declares the host-owned primary id, say
+-- @:primary-key@ in @:config@ is required.  It declares the host-owned primary id, say
 -- @{:attr :hosi/id :type :string}@ (or @:uuid@).  The attribute is unique; a new entity is given its
--- host-chosen value in the batch that makes it, and that value cannot be changed or deleted.  Numeric
--- entity ids stay internal; use @[:lookup :hosi/id value]@ and the lookup operations at the door.
+-- host-chosen value in the batch that makes it, and that value cannot be changed or deleted.  Every
+-- entity reference through this door is that public id; numeric entity ids stay inside hosigraph.
 --
 -- Without @:dir@ (@{}@) nothing is opened: the connection answers @:ping@ and @:abi@ and refuses
 -- every other operation (@HOSI_ERR_APP@, kind @:bad-argument@).  A host can use it to check that
@@ -53,9 +58,9 @@
 module Hosigraph.Abi.Api
   ( api
   , openTy
-  , tyValue, tyRef, tyVal, tyOp, tyCond, tyInput, tyCell, tyEntity, tyEvent, tyPlace
+  , tyValue, tyId, tyRef, tyVal, tyOp, tyCond, tyInput, tyResultColumn, tyCell, tyEntity, tyEvent, tyPlace
   , tyWriteReport, tyChunk, tySealReport, tyBackupReport, tyTrace, tyStats
-  , tyErasure, tyEraseReport, tyCleanReport, tyFreezeReport
+  , tyErasure, tyEraseReport, tyCleanReport, tyFreezeReport, tyMigrationStatus
   ) where
 
 import           Setu.Spec
@@ -63,7 +68,7 @@ import           Setu.Spec
 api :: Api
 api = Api
   { apiName      = "hosi"
-  , apiVersion   = 1
+  , apiVersion   = 2
   , apiAppErr    = "APP"
   , apiAppErrDoc = "hosigraph refused the request: a write it would not keep, a query it could not run, a file that is corrupt"
   , apiOps       =
@@ -84,11 +89,11 @@ api = Api
           (TMap [Field "dir" TStr])
           tyBackupReport
       , Op "get-entities"
-          "What the khana (now) holds about each entity, all from the same instant, in the order asked. Each id may be a lookup, [:lookup attr value], so a public primary id can be used without seeing the internal one."
-          (TMap [Field "ids" (TVec tyExistingRef)])
+          "What the khana (now) holds about each entity, all from the same instant, in the order asked. Missing or empty entities answer as empty entities."
+          (TMap [Field "ids" (TVec tyId)])
           (TVec tyEntity)
       , Op "query-many"
-          "Datalog queries against now, all from the same instant, in the order asked. Each answer is rows of values."
+          "Datalog queries against now, all from the same instant, in the order asked. Each query declares how each output column is converted (:raw, :entity, [:attr a], or :pull); references come back tagged."
           (TMap [Field "queries" (TVec tyQuery)])
           (TVec (TVec (TVec tyValue)))
       , Op "query-cells-many"
@@ -111,11 +116,11 @@ api = Api
                 , Field "next" (TOpt tyPlace)])
       , Op "history"
           "Every event about one entity, oldest first, from the chunks and the tail."
-          (TMap [Field "id" tyExistingRef])
+          (TMap [Field "id" tyId])
           (TVec tyEvent)
       , Op "history-trace"
           "Like history, with what the lookup did: which chunks were skipped, and what each one asked answered."
-          (TMap [Field "id" tyExistingRef])
+          (TMap [Field "id" tyId])
           (TMap [Field "events" (TVec tyEvent), Field "trace" tyTrace])
       , Op "verify"
           "Check everything checkable. An empty vector means all is well; otherwise each string is a problem."
@@ -133,6 +138,14 @@ api = Api
           "Make entities gone, from the events and from now, in one step however many erasures are given. It hides them at once; their bytes leave the disk when clean has run. Gives the ids that owned-by matched, whether or not they were erased before."
           (TMap [Field "erasures" (TVec tyErasure)])
           tyEraseReport
+      , Op "migration-status"
+          "Count live entities and how many still lack the configured primary id. For reading a pre-0.3 world before migration; zero missing means the public API is fully usable."
+          TNil
+          tyMigrationStatus
+      , Op "migrate-primary-ids"
+          "Migrate live entities that still lack the configured primary id. [:preserve-numeric] is the compatibility mode for pre-0.3 applications whose public application ids were hosigraph's numeric ids: each entity keeps its existing number as a decimal string. [:provided ids] assigns the given public ids in deterministic creation order; fewer ids than missing entities migrate one prefix and the call may be repeated, more are refused. No numeric id crosses this door. The answer is the status after migration."
+          (TTag [Variant "preserve-numeric" [], Variant "provided" [TVec tyId]])
+          tyMigrationStatus
       , Op "clean"
           "Let what erase took out go from the disk: write the chunks again without the erased events, then make the khana a new file. At most max-chunks chunks per call (all, if left out); records-left above 0 means call again. Call it when the host is quiet; writes go on meanwhile."
           (TOpt (TMap [Field "max-chunks" (TOpt TInt)]))
@@ -151,19 +164,26 @@ api = Api
 -- entity does not have yet.  (It is read, and asked for by a query or a condition; it is never written, so 'tyVal'
 -- has none.)
 tyValue :: Ty
-tyValue = TUnion (tyScalars ++ [TVec (TOpt (TUnion tyScalars))])
+tyValue = TUnion (tyScalars ++ [tyRefTarget, tyEscapedTuple, TVec (TOpt TAny)])
 
 -- | The values that are not tuples.
 tyScalars :: [Ty]
 tyScalars = [TInt, TDouble, TStr, TBool, TKw, TUuid]
 
--- | An existing entity: its internal id, or a lookup by a unique attribute.
-tyExistingRef :: Ty
-tyExistingRef = TUnion [TInt, TTag [Variant "lookup" [TKw, tyValue]]]
+-- | A host-owned primary id.  The primary key type of a world is either string or UUID, never both.
+tyId :: Ty
+tyId = TUnion [TStr, TUuid]
+
+-- | A reference read back where an ordinary scalar is also possible.
+tyEscapedTuple :: Ty
+tyEscapedTuple = TTag [Variant "hosi/tuple" [TVec (TOpt TAny)]]
+
+tyRefTarget :: Ty
+tyRefTarget = TTag [Variant "hosi/ref" [tyId], Variant "hosi/unresolved" []]
 
 -- | An existing entity, or one the batch makes.
 tyRef :: Ty
-tyRef = TUnion [TInt, TTag [Variant "tmp" [TInt], Variant "lookup" [TKw, tyValue]]]
+tyRef = TUnion [TStr, TUuid, TTag [Variant "tmp" [TInt]]]
 
 -- | What an event holds: a value, or the id of another entity.
 tyVal :: Ty
@@ -179,9 +199,9 @@ tyOp = TTag
 -- does not have it, or has no value at all for the attribute.  No @[:tmp n]@: a new entity has no state.
 tyCond :: Ty
 tyCond = TTag
-  [ Variant "holds" [TInt, TKw, tyValue]
-  , Variant "lacks" [TInt, TKw, tyValue]
-  , Variant "unset" [TInt, TKw]
+  [ Variant "holds" [tyId, TKw, tyValue]
+  , Variant "lacks" [tyId, TKw, tyValue]
+  , Variant "unset" [tyId, TKw]
   ]
 
 tyInput :: Ty
@@ -195,37 +215,40 @@ tyInput = TTag
 -- | A cell of a row: a value, or a pulled tree (the tree is not described further).  A tuple whose first part is the
 -- keyword @:pull@ cannot be told from a pull by its look.
 tyCell :: Ty
-tyCell = TUnion (tyScalars ++ [TTag [Variant "pull" [TAny]], TVec (TOpt (TUnion tyScalars))])
+tyCell = TUnion (tyScalars ++ [tyRefTarget, tyEscapedTuple, TTag [Variant "pull" [TAny]], TVec (TOpt TAny)])
+
+tyResultColumn :: Ty
+tyResultColumn = TTag [Variant "raw" [], Variant "entity" [], Variant "attr" [TKw], Variant "pull" []]
 
 tyQuery :: Ty
-tyQuery = TMap [Field "q" TStr, Field "inputs" (TOpt (TVec tyInput))]
+tyQuery = TMap [Field "q" TStr, Field "inputs" (TOpt (TVec tyInput)), Field "columns" (TVec tyResultColumn)]
 
 tyEntity :: Ty
 tyEntity = TDict (TVec tyValue)
 
 -- | A place in the order of an attribute: the value, and the entity that has it.
 tyPlace :: Ty
-tyPlace = TMap [Field "val" tyValue, Field "id" TInt]
+tyPlace = TMap [Field "val" tyValue, Field "id" tyId]
 
 -- | A place in the order of a tuple of (key, order): the key it was found under, the order value, and the entity.
 tyKeyedPlace :: Ty
-tyKeyedPlace = TMap [Field "key" tyValue, Field "val" tyValue, Field "id" TInt]
+tyKeyedPlace = TMap [Field "key" tyValue, Field "val" tyValue, Field "id" tyId]
 
 tyEvent :: Ty
 tyEvent = TMap
-  [ Field "seq" TInt, Field "kind" (TEnum ["create", "delete"]), Field "id" TInt
+  [ Field "seq" TInt, Field "kind" (TEnum ["create", "delete"]), Field "id" tyId
   , Field "attr" TKw, Field "val" tyValue ]
 
 tyWriteReport :: Ty
 tyWriteReport = TMap
-  [ Field "temps" (TVec (TVec TInt))   -- pairs [n id]
+  [ Field "temps" (TVec (TVec (TUnion [TInt, TStr, TUuid])))   -- pairs [n id]
   , Field "first-seq" TInt, Field "last-seq" TInt, Field "sealed" TBool ]
 
 tyChunk :: Ty
 tyChunk = TMap
   [ Field "name" TStr, Field "tier" TStr, Field "kind" (TEnum ["create", "delete"])
   , Field "month" TStr, Field "events" TInt, Field "ids" TInt
-  , Field "min-id" TInt, Field "max-id" TInt, Field "min-seq" TInt, Field "max-seq" TInt
+  , Field "min-seq" TInt, Field "max-seq" TInt
   , Field "hash" TStr ]
 
 tySealReport :: Ty
@@ -248,17 +271,18 @@ tyTrace = TMap
 -- time an entity was /created/ (an id is a creation time).
 tyErasure :: Ty
 tyErasure = TTag
-  [ Variant "ids"              [TVec TInt]                        -- these entities
-  , Variant "range"            [TInt, TInt]                       -- every id from the first to the last, inclusive
-  , Variant "between"          [TInt, TInt]                       -- every entity created in the span
-  , Variant "owned-by"         [TVec TKw, TVec TInt]              -- attributes, owners: whatever has one of them with an owner as its value
-  , Variant "owned-by-between" [TVec TKw, TVec TInt, TInt, TInt]  -- ...and was created in the span
+  [ Variant "ids"              [TVec tyId]                        -- these entities
+  , Variant "span"             [tyId, tyId]                       -- creation order, first to last inclusive
+  , Variant "between"          [TInt, TInt]                       -- every entity created in the time span
+  , Variant "owned-by"         [TVec TKw, TVec tyId]              -- attributes, owners: whatever has one of them with an owner as its value
+  , Variant "owned-through" [TVec (TVec TKw), TVec tyId]
+  , Variant "owned-by-between" [TVec TKw, TVec tyId, TInt, TInt]  -- ...and was created in the time span
   ]
 
 tyEraseReport :: Ty
 tyEraseReport = TMap
   [ Field "generation" TInt, Field "dropped" (TVec TStr), Field "recorded" (TVec TStr)
-  , Field "retracted" TInt, Field "owned" (TVec TInt) ]
+  , Field "retracted" TInt, Field "owned" (TVec tyId) ]
 
 tyCleanReport :: Ty
 tyCleanReport = TMap
@@ -270,6 +294,9 @@ tyFreezeReport :: Ty
 tyFreezeReport = TMap
   [ Field "frozen" (TVec (TMap [Field "kind" (TEnum ["create", "delete"]), Field "month" TStr, Field "into" (TOpt TStr)]))
   , Field "skipped" (TVec (TMap [Field "kind" (TEnum ["create", "delete"]), Field "month" TStr])) ]
+
+tyMigrationStatus :: Ty
+tyMigrationStatus = TMap [Field "entities" TInt, Field "missing" TInt]
 
 tyStats :: Ty
 tyStats = TMap
@@ -298,6 +325,7 @@ openTy = TMap
       , Field "cold-block-events" (TOpt TInt)
       , Field "cold-after-ms"     (TOpt TInt)
       , Field "sync"              (TOpt TBool)
+      , Field "legacy-replay"     (TOpt TBool)
       , Field "reader-cache-bytes" (TOpt TInt)
       , Field "primary-key"       (TOpt (TMap [Field "attr" TKw, Field "type" (TEnum ["string", "uuid"])]))
       , Field "khana" (TOpt (TTag [Variant "dtlv" [TStr], Variant "dtlv-repl" [TStr], Variant "jvm" [TStr, TStr]])) ]

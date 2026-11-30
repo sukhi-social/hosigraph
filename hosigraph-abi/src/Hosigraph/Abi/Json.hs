@@ -134,24 +134,34 @@ tagged rp vs tag rest = case [x | x <- vs, variantTag x == tag] of
   _ -> (\as -> EVec (EKw tag : as)) <$> mapM (generic rp) rest
 
 union :: [Seg] -> [Ty] -> A.Value -> Either Text Edn
-union rp ts v = case v of
-  A.Null       -> Right ENil
-  A.Bool b     -> Right (EBool b)
-  A.Number n
-    | has TDouble && (not (has TInt) || not (isInteger n) || base10Exponent n < 0) -> Right (EFloat (toRealFloat n))
-    | otherwise -> integer rp v
-  A.String s
-    | Just k <- T.stripPrefix ":" s, not (":" `T.isPrefixOf` k), hasKw -> Right (EKw k)
-    | hasStr    -> Right (EStr (unescape s))
-    | hasKw     -> Right (EKw (bare s))
-    | has TInt  -> integer rp v
-  A.Array xs
-    | (A.String tag : rest) <- V.toList xs, (TTag vs : _) <- [t | t@(TTag _) <- ts] -> tagged rp vs (bare tag) rest
-    | (TVec t : _) <- [t | t@(TVec _) <- ts] -> dec rp t v
-  A.Object _
-    | (t : _) <- [t | t <- ts, isMap t] -> dec rp t v
-  _ -> bad rp ("expected " <> T.intercalate " or " (map shape ts) <> ", got " <> kind v)
+union rp ts v = case attempt of
+  Left why -> Left why
+  Right e
+    | any (`accepts` e) ts -> Right e
+    | otherwise -> bad rp ("expected " <> T.intercalate " or " (map shape ts) <> ", got " <> kind v)
   where
+    attempt = case v of
+      A.Null       -> Right ENil
+      A.Bool b     -> Right (EBool b)
+      A.Number n
+        | has TDouble && (not (has TInt) || not (isInteger n) || base10Exponent n < 0) -> Right (EFloat (toRealFloat n))
+        | otherwise -> integer rp v
+      A.String s
+        | Just k <- T.stripPrefix ":" s, not (":" `T.isPrefixOf` k), hasKw -> Right (EKw k)
+        | hasStr    -> Right (EStr (unescape s))
+        | hasKw     -> Right (EKw (bare s))
+        | has TInt  -> integer rp v
+      A.Array xs
+        | (A.String tag : rest) <- V.toList xs
+        , not (null variants)
+        , not hasVec || any ((== bare tag) . variantTag) variants ->
+            tagged rp variants (bare tag) rest
+        | (TVec t : _) <- [t | t@(TVec _) <- ts] -> dec rp t v
+      A.Object _
+        | (t : _) <- [t | t <- ts, isMap t] -> dec rp t v
+      _ -> bad rp ("expected " <> T.intercalate " or " (map shape ts) <> ", got " <> kind v)
+    variants = concat [vs | TTag vs <- ts]
+    hasVec  = or [True | TVec _ <- ts]
     has t   = t `elem` ts
     hasStr  = has TStr
     hasKw   = has TKw

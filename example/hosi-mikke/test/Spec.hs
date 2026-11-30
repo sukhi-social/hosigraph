@@ -27,8 +27,8 @@ import           System.FilePath ((</>))
 import qualified System.IO as SysIO
 import           System.IO
 
-import           Hosigraph
-import           Hosigraph.Id (epochMs)
+import           Hosigraph.Internal.Raw
+import           Hosigraph.Internal.Id (epochMs)
 import           Hosigraph.Mikke.Sudachi
 
 -- ---------------------------------------------------------------------------

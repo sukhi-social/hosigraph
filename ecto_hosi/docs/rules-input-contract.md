@@ -53,7 +53,7 @@ Checked live means: run against hosigraph (built from source, with the rules inp
 | a failed `when:` answers `{:error, {:app, :conflict, "[[:holds ...]]"}}` and writes nothing | live: yes |
 | `get_entities` answers `[%{attr => [values]}]` | live: yes (`[69]` prints as `~c"E"`, it is a list) |
 | `query_many` answers one list of rows per query; `?e` is the id `write` returned | live: yes |
-| a refused unique value is `{:error, {:app, :"write-rejected", message}}` and the message names the attribute | live: `dtlv: Cannot add #datalevin/Datom [<id> :user/email "a@x"] because of unique constraint: <id>` |
+| a refused unique value is `{:error, {:app, :"unique-violation", message}}` and the message names the attribute | live: `dtlv: Cannot add #datalevin/Datom [<id> :user/email "a@x"] because of unique constraint: <id>` |
 | a `:ref` attribute takes `[:ref, id]` (and `[:ref, [:tmp, n]]`) in `create`/`delete`; `:holds` takes the plain id | live: yes; a plain id in `create` is accepted too |
 | `[(= 0 1)]`, `or-join` with an input among its join variables, a coll input with `[(= ?e ?p)]`, `[(not= ?e ?p)]`, `not-join`, `_` | live: all accepted and right |
 | `highest/4`, `history/2`, `erase/2` | live: used by the adapter's tests, pass |

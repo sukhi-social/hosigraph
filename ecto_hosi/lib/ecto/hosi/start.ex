@@ -13,7 +13,7 @@ defmodule Ecto.Hosi.Start do
   @warm_timeout :timer.minutes(2)
 
   # an attribute that does not exist is fine: the point is the round trip
-  @warm_query %{q: "[:find ?e :where [?e :ecto-hosi/warm _]]", inputs: []}
+  @warm_query %{q: "[:find ?e :where [?e :ecto-hosi/warm _]]", inputs: [], columns: [[:entity]]}
 
   def start_link(backend, opts, name) do
     with {:ok, pid} <- backend.start_link(opts) do

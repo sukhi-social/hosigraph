@@ -19,7 +19,7 @@ import qualified Data.Map.Strict as M
 import           Data.Text (Text)
 import qualified Data.Text as T
 
-import           Hosigraph
+import qualified Hosigraph as P
 import           Hosigraph.Abi.Codec
 import           Setu.Codec (ToEdn(..))
 import           Setu.Dispatch (Failure(..), Handler)
@@ -30,48 +30,52 @@ import           Takka.Types (TakkaError(..))
 
 -- | The functions of "Hosigraph" that the operations use, without the 'Hosi' they work on.
 data Backend = Backend
-  { bWrite          :: [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
-  , bWriteMany      :: [[Op]] -> IO [Either HosiError WriteReport]
-  , bSeal           :: IO (Maybe SealReport)
-  , bBackup         :: FilePath -> IO BackupDone
-  , bGetEntities    :: [HosiId] -> IO [M.Map Keyword [Value]]
-  , bLookupIds      :: Keyword -> [Value] -> IO [Maybe HosiId]
-  , bHighest        :: Keyword -> Maybe (Value, HosiId) -> Int -> IO [Datom]
-  , bHighestIn      :: Keyword -> [Value] -> Maybe (Value, HosiId) -> Int -> IO [Datom]
-  , bIndexPage      :: IndexSource -> Maybe IndexCursor -> Int -> IO IndexPage
-  , bQueryMany      :: [(Text, [Input])] -> IO [[[Value]]]
-  , bQueryCellsMany :: [(Text, [Input])] -> IO [[[Cell]]]
-  , bHistory        :: HosiId -> IO [Event]
-  , bHistoryTrace   :: HosiId -> IO ([Event], LookupTrace)
+  { bWrite          :: [P.Cond] -> [P.Op] -> IO (Either [P.Cond] P.WriteReport)
+  , bWriteMany      :: [[P.Op]] -> IO [Either P.HosiError P.WriteReport]
+  , bSeal           :: IO (Maybe P.SealReport)
+  , bBackup         :: FilePath -> IO P.BackupDone
+  , bGetEntities    :: [P.Id] -> IO [M.Map P.Keyword [P.Value]]
+  , bHighest        :: P.Keyword -> Maybe (P.Value, P.Id) -> Int -> IO [P.Datom]
+  , bHighestIn      :: P.Keyword -> [P.Value] -> Maybe (P.Value, P.Id) -> Int -> IO [P.Datom]
+  , bIndexPage      :: P.IndexSource -> Maybe P.IndexCursor -> Int -> IO P.IndexPage
+  , bQueryMany      :: [(Text, [P.Input], [P.ResultColumn])] -> IO [[[P.Value]]]
+  , bQueryCellsMany :: [(Text, [P.Input], [P.ResultColumn])] -> IO [[[P.Cell]]]
+  , bHistory        :: P.Id -> IO [P.Event]
+  , bHistoryTrace   :: P.Id -> IO ([P.Event], P.LookupTrace)
   , bVerify         :: IO [String]
-  , bStats          :: IO Stats
+  , bStats          :: IO P.Stats
   , bRebuildKhana   :: IO ()
-  , bErase          :: [Erasure] -> IO EraseReport
-  , bClean          :: CleanOptions -> IO CleanReport
-  , bFreeze         :: FreezeOptions -> IO FreezeReport
+  , bErase          :: [P.Erasure] -> IO P.EraseReport
+  , bMigrationStatus :: IO P.MigrationStatus
+  , bMigratePrimaryIds :: Maybe [P.Id] -> IO P.MigrationStatus
+  , bClean          :: P.CleanOptions -> IO P.CleanReport
+  , bFreeze         :: P.FreezeOptions -> IO P.FreezeReport
   }
 
-realBackend :: Hosi -> Backend
+realBackend :: P.Hosi -> Backend
 realBackend h = Backend
-  { bWrite = writeIf h, bWriteMany = writeMany h, bSeal = seal h, bBackup = backup h
-  , bGetEntities = getEntities h, bLookupIds = lookupIds h, bHighest = highest h, bHighestIn = highestIn h, bQueryMany = queryMany h, bQueryCellsMany = queryCellsMany h
-  , bIndexPage = indexPage h
-  , bHistory = history h, bHistoryTrace = historyTrace h
-  , bVerify = verify h, bStats = stats h, bRebuildKhana = rebuildKhana h
-  , bErase = erase h, bClean = clean h, bFreeze = freeze h }
+  { bWrite = P.writeIf h, bWriteMany = P.writeMany h, bSeal = P.seal h, bBackup = P.backup h
+  , bGetEntities = P.getEntities h, bHighest = P.highest h, bHighestIn = P.highestIn h, bIndexPage = P.indexPage h, bQueryMany = P.queryMany h, bQueryCellsMany = P.queryCellsMany h
+  , bHistory = P.history h, bHistoryTrace = P.historyTrace h
+  , bVerify = P.verify h, bStats = P.stats h, bRebuildKhana = P.rebuildKhana h
+  , bErase = P.erase h, bClean = P.clean h, bFreeze = P.freeze h
+  , bMigrationStatus = P.migrationStatus h
+  , bMigratePrimaryIds = \plan -> case plan of
+      Nothing -> P.migrateMissingPrimaryIdsAsNumericStrings h
+      Just ids -> P.migrateMissingPrimaryIdsProvided h ids }
 
 -- | The backend of a connection that was opened without a database: every operation is refused
 -- (the reserved @ping@ and @abi@ are the dispatcher's, and still answer).
 unattached :: Backend
 unattached = Backend
-  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bLookupIds = \_ _ -> no0, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bQueryMany = no1
-  , bIndexPage = \_ _ _ -> no0
+  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bIndexPage = \_ _ _ -> no0, bQueryMany = no1
   , bQueryCellsMany = no1, bHistory = no1, bHistoryTrace = no1
   , bVerify = no0, bStats = no0, bRebuildKhana = no0
-  , bErase = no1, bClean = no1, bFreeze = no1 }
+  , bErase = no1, bClean = no1, bFreeze = no1
+  , bMigrationStatus = no0, bMigratePrimaryIds = no1 }
   where
     no0 :: IO b
-    no0 = E.throwIO (BadArgument "this connection has no database: open was not given :dir")
+    no0 = E.throwIO (P.BadArgument "this connection has no database: open was not given :dir")
     no1 :: a -> IO b
     no1 _ = no0
 
@@ -82,37 +86,24 @@ handlers b =
   , ("write-many",       run decBatches  (bWriteMany b)      (EVec . map encWriteResult))
   , ("seal",             run none        (const (bSeal b))   toEdn)
   , ("backup",           run decDir      (bBackup b)         toEdn)
-  , ("get-entities",     run decIds      (\rs -> resolveRefs b rs >>= bGetEntities b)    toEdn)
+  , ("get-entities",     run decIds      (bGetEntities b)    toEdn)
   , ("highest",          run decHighest  (\(a, c, n) -> bHighest b a c n) encPlaces)
   , ("highest-in",       run decHighestIn (\(a, ks, c, n) -> bHighestIn b a ks c n) encKeyedPlaces)
   , ("index-page",       run decIndexPage (\(s, c, n) -> bIndexPage b s c n) encIndexPage)
   , ("query-many",       run decQueries  (\qs -> readable qs >> bQueryMany b qs)      toEdn)
   , ("query-cells-many", run decQueries  (\qs -> readable qs >> bQueryCellsMany b qs) toEdn)
-  , ("history",          run decId       (\r -> resolveRef b r >>= bHistory b)        toEdn)
-  , ("history-trace",    run decId       (\r -> resolveRef b r >>= bHistoryTrace b)   encTrace)
+  , ("history",          run decId       (bHistory b)        toEdn)
+  , ("history-trace",    run decId       (bHistoryTrace b)   encTrace)
   , ("verify",           run none        (const (bVerify b)) toEdn)
   , ("stats",            run none        (const (bStats b))  toEdn)
   , ("rebuild-khana",    run none        (const (bRebuildKhana b)) (const ENil))
   , ("erase",            run decErasures (bErase b)          encEraseReport)
+  , ("migration-status", run none       (const (bMigrationStatus b)) toEdn)
+  , ("migrate-primary-ids", run decMigrationPlan (bMigratePrimaryIds b) toEdn)
   , ("clean",            run decCleanOptions  (bClean b)     encCleanReport)
   , ("freeze",           run decFreezeOptions (bFreeze b)    encFreezeReport)
   ]
   where none _ = Right ()
-
--- | Resolve one reference a read operation was given.  A lookup that names no entity is a bad argument
--- (unlike a numeric id, which may simply have no facts).
-resolveRef :: Backend -> Ref -> IO HosiId
-resolveRef b r = case r of
-  Id i -> pure i
-  Tmp n -> E.throwIO (BadArgument ("a tmp ref (" ++ show n ++ ") names a new entity of a write, not one to read"))
-  Lookup a v -> do
-    found <- bLookupIds b a [v]
-    case found of
-      [Just i] -> pure i
-      _        -> E.throwIO (BadArgument ("no entity has " ++ show a ++ " " ++ show v))
-
-resolveRefs :: Backend -> [Ref] -> IO [HosiId]
-resolveRefs b = mapM (resolveRef b)
 
 -- | @write@, with the conditions it may carry: when one does not hold, the answer is the error kind
 -- @conflict@ (the call is refused on purpose, as any other, so it is @HOSI_ERR_APP@), and the message
@@ -131,10 +122,10 @@ writeHandler b args = case decWrite args of
 -- before any backend is asked. The real backend refuses it too, but with a 'Hosigraph.Khana.Dtlv.DtlvError',
 -- a bare string that cannot be told from a backend that has failed (a JVM that died); left to it, a
 -- caller's broken query would be answered as the library's own mistake.
-readable :: [(Text, [Input])] -> IO ()
+readable :: [(Text, [P.Input], [P.ResultColumn])] -> IO ()
 readable qs = mapM_ one (zip [0 :: Int ..] qs)
   where
-    one (i, (txt, _)) = case readEdn txt >>= parseQuery of
+    one (i, (txt, _, _)) = case readEdn txt >>= parseQuery of
       Left why -> E.throwIO (ParseError ("query " ++ show i ++ ": " ++ why))
       Right _  -> pure ()
 
@@ -150,7 +141,7 @@ run dec act enc args = case dec args of
 -- library's own mistake).
 guarded :: IO a -> IO (Either Failure a)
 guarded act = (Right <$> act) `E.catches`
-  [ E.Handler (\(e :: HosiError) -> let (k, m) = errorKind e in pure (Left (Failure StApp k (T.pack m))))
+  [ E.Handler (\(e :: P.HosiError) -> let (k, m) = errorKind e in pure (Left (Failure StApp k (T.pack m))))
   , E.Handler (\(e :: TakkaError) -> pure (Left (takka e)))
   ]
   where

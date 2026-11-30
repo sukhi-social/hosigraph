@@ -79,9 +79,9 @@ defmodule Hosi do
   def abi(conn), do: request(conn, :abi)
 
   @doc """
-  One batch, all of it or none. Ops are `[:create, ref, attr, val]` / `[:delete, ...]`, ref `id`,
-  `[:tmp, n]`, or `[:lookup, attr, value]` for an entity with that unique attribute. Open may declare
-  a host primary key as `%{:"primary-key" => %{attr: :"user/id", type: :string}}` (`:uuid` for a UUID).
+  One batch, all of it or none. Ops are `[:create, ref, attr, val]` / `[:delete, ...]`, ref is the host primary id (a string, or `{:uuid, text}` for a UUID world)
+  or `[:tmp, n]` for an entity the batch makes. Opening a real database requires a host primary key,
+  for example `%{config: %{:"primary-key" => %{attr: :"user/id", type: :string}}}` (`:uuid` for a UUID).
 
   With `when:`, the batch goes in only if every condition still holds in now. The conditions are
   checked and the batch written under one lock, so no other writer can come between: read, then
@@ -190,12 +190,35 @@ defmodule Hosi do
   def query_cells(conn, q, inputs \\ []),
     do: one_query(query_cells_many(conn, [%{q: q, inputs: inputs}]))
 
-  @doc "Each query is `%{q: \"[:find ...]\", inputs: [[:scalar, v] | [:coll, vs] | [:rel, rows]]}`; `:inputs` may be left out."
+  @doc """
+  Each query is `%{q: "[:find ...]", columns: columns}`, with `:inputs` optional. Inputs are
+  `[:scalar, v]`, `[:coll, vs]`, `[:rel, rows]`, or `[:rules, text]`. `:columns` says how each output
+  column is read: `:raw`, `:entity`, `[:attr, attribute]`, or `:pull`. Entity results and reference
+  values come back tagged as `[:"hosi/ref", id]`; a reference that cannot be named is
+  `[:"hosi/unresolved"]`. A literal reference inside Datalog text is `[:hosi/ref id]`.
+  """
   def query_many(conn, queries), do: request(conn, :"query-many", %{queries: queries})
   def query_cells_many(conn, queries), do: request(conn, :"query-cells-many", %{queries: queries})
 
   defp one_query({:ok, [rows]}), do: {:ok, rows}
   defp one_query({:error, _} = error), do: error
+
+  @doc "Count live entities and how many still lack the configured primary id (pre-0.3 migration)."
+  def migration_status(conn), do: request(conn, :"migration-status")
+
+  @doc """
+  Migrate entities missing the configured primary id. With no second argument, or with
+  `:preserve_numeric`, a pre-0.3 numeric application id is preserved as a decimal-string public id.
+  With a list of public ids, those host-provided ids are assigned in deterministic creation order;
+  fewer ids than missing entities migrate one prefix, so the call may be repeated.
+  """
+  def migrate_primary_ids(conn, mode_or_ids \\ :preserve_numeric)
+
+  def migrate_primary_ids(conn, :preserve_numeric),
+    do: request(conn, :"migrate-primary-ids", [:"preserve-numeric"])
+
+  def migrate_primary_ids(conn, ids) when is_list(ids),
+    do: request(conn, :"migrate-primary-ids", [:provided, ids])
 
   def history(conn, id), do: request(conn, :history, %{id: id})
   def history_trace(conn, id), do: request(conn, :"history-trace", %{id: id})
@@ -208,7 +231,7 @@ defmodule Hosi do
   hides them at once; their bytes leave the disk when `clean/2` has run. Each erasure is one of
 
       [:ids, [id, ...]]                               # these entities
-      [:range, first_id, last_id]                     # every id from the first to the last, inclusive
+      [:span, first_id, last_id]                      # creation order, first to last, inclusive
       [:between, from_ms, to_ms]                      # every entity created in [from, to), ms since 1970
       [:"owned-by", [attr, ...], [owner, ...]]        # whatever has one of the attributes with an owner as its value
       [:"owned-by-between", [attr, ...], [owner, ...], from_ms, to_ms]

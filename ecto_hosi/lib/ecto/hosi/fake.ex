@@ -33,6 +33,7 @@ defmodule Ecto.Hosi.Fake do
     do: GenServer.call(conn, {:highest, attr, limit, opts})
 
   def history(conn, id), do: GenServer.call(conn, {:history, id})
+
   def erase(conn, erasures, opts \\ []),
     do: GenServer.call(conn, {:erase, erasures}, wait(opts))
 
@@ -82,8 +83,18 @@ defmodule Ecto.Hosi.Fake do
   def handle_call({:get_entities, ids}, _from, st),
     do: {:reply, {:ok, Enum.map(ids, &entity(st.facts, &1))}, st}
 
+  def handle_call(:migration_status, _from, st) do
+    ids = for {{id, _}, _} <- st.facts, uniq: true, do: id
+    {:reply, {:ok, %{entities: length(ids), missing: 0}}, st}
+  end
+
+  def handle_call(:migrate_primary_ids, _from, st) do
+    ids = for {{id, _}, _} <- st.facts, uniq: true, do: id
+    {:reply, {:ok, %{entities: length(ids), missing: 0}}, st}
+  end
+
   def handle_call({:query_many, queries}, _from, st) do
-    facts = (for {{id, a}, vals} <- st.facts, v <- vals, do: {id, a, v}) ++ tuple_facts(st)
+    facts = for({{id, a}, vals} <- st.facts, v <- vals, do: {id, a, v}) ++ tuple_facts(st)
     results = Enum.map(queries, &Ecto.Hosi.Fake.Datalog.run(&1, facts))
 
     case Enum.find(results, &match?({:error, _}, &1)) do
@@ -104,6 +115,8 @@ defmodule Ecto.Hosi.Fake do
   end
 
   def handle_call({:highest_in, attr, keys, limit, opts}, _from, st) do
+    keys = canon(keys)
+
     case check_highest_in(st.schema, attr, keys, limit, opts[:after]) do
       {:ok, ka, oa} ->
         places =
@@ -139,6 +152,19 @@ defmodule Ecto.Hosi.Fake do
       nil ->
         ids = MapSet.new(named ++ owned)
         facts = Map.reject(st.facts, fn {{id, _}, _} -> id in ids end)
+
+        facts =
+          Map.new(facts, fn {{id, attr}, values} ->
+            values =
+              if match?(%{type: :ref}, Map.get(st.schema, attr, %{})) do
+                Enum.map(values, fn v -> if v in ids, do: [:"hosi/unresolved"], else: v end)
+              else
+                values
+              end
+
+            {{id, attr}, values}
+          end)
+
         events = Enum.reject(st.events, &(&1.id in ids))
         report = %{erased: MapSet.size(ids), owned: Enum.sort(owned)}
         erased = MapSet.union(st.erased, ids)
@@ -150,7 +176,14 @@ defmodule Ecto.Hosi.Fake do
   end
 
   def handle_call(:clean, _from, st) do
-    report = %{rewritten: [], skipped: [], "records-left": 0, "khana-cleaned": false, "khana-rebuilt": false}
+    report = %{
+      rewritten: [],
+      skipped: [],
+      "records-left": 0,
+      "khana-cleaned": false,
+      "khana-rebuilt": false
+    }
+
     {:reply, {:ok, report}, st}
   end
 
@@ -194,12 +227,23 @@ defmodule Ecto.Hosi.Fake do
     spec = schema[attr]
 
     cond do
-      limit < 1 -> bad("highest: the count is #{limit}, and has to be 1 or more")
-      spec == nil -> bad("highest: #{attr} is not in the schema")
-      Map.has_key?(spec, :tuple) -> bad("highest: #{attr} is a tuple")
-      Map.get(spec, :type) in [nil, :any] -> bad("highest: #{attr} has no type")
-      cursor && not fits?(spec.type, cursor.val) -> bad("highest: the cursor's value does not fit #{attr}")
-      true -> :ok
+      limit < 1 ->
+        bad("highest: the count is #{limit}, and has to be 1 or more")
+
+      spec == nil ->
+        bad("highest: #{attr} is not in the schema")
+
+      Map.has_key?(spec, :tuple) ->
+        bad("highest: #{attr} is a tuple")
+
+      Map.get(spec, :type) in [nil, :any] ->
+        bad("highest: #{attr} has no type")
+
+      cursor && not fits?(spec.type, cursor.val) ->
+        bad("highest: the cursor's value does not fit #{attr}")
+
+      true ->
+        :ok
     end
   end
 
@@ -244,8 +288,8 @@ defmodule Ecto.Hosi.Fake do
   defp check_conditions(conds, facts) do
     failed =
       Enum.reject(conds, fn
-        [:holds, id, attr, v] -> v in vals(facts, id, attr)
-        [:lacks, id, attr, v] -> v not in vals(facts, id, attr)
+        [:holds, id, attr, v] -> canon(v) in vals(facts, id, attr)
+        [:lacks, id, attr, v] -> canon(v) not in vals(facts, id, attr)
         [:unset, id, attr] -> vals(facts, id, attr) == []
       end)
 
@@ -254,6 +298,18 @@ defmodule Ecto.Hosi.Fake do
       # the failed conditions as EDN, as hosigraph says them
       else: {:error, {:app, :conflict, Hosi.Edn.encode(failed)}}
   end
+
+  # The fake still speaks the adapter's integer ids. Query/condition values may carry 0.3's
+  # public reference marker, so the marker is taken off at the fake boundary.
+  defp canon([:"hosi/ref", id]) when is_binary(id) do
+    case Integer.parse(id) do
+      {n, ""} -> n
+      _ -> [:"hosi/ref", id]
+    end
+  end
+
+  defp canon(values) when is_list(values), do: Enum.map(values, &canon/1)
+  defp canon(other), do: other
 
   ## ---- ops (all or nothing: a copy is changed and kept only if every op is good)
 
@@ -321,17 +377,22 @@ defmodule Ecto.Hosi.Fake do
   defp check_value(%{type: :string}, _a, v) when is_binary(v), do: {:ok, v}
   defp check_value(%{type: :boolean}, _a, v) when is_boolean(v), do: {:ok, v}
   defp check_value(%{type: :double}, _a, v) when is_float(v), do: {:ok, v}
-  defp check_value(%{type: :keyword}, _a, v) when is_atom(v) and not is_nil(v) and not is_boolean(v), do: {:ok, v}
+
+  defp check_value(%{type: :keyword}, _a, v)
+       when is_atom(v) and not is_nil(v) and not is_boolean(v),
+       do: {:ok, v}
 
   # kept in lower case, as hosigraph answers it
   defp check_value(%{type: :uuid}, a, {:uuid, text} = v) when is_binary(text) do
-    if text =~ ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/,
-      do: {:ok, {:uuid, String.downcase(text)}},
-      else: rejected("#{a} is uuid, got #{inspect(v)}")
+    if text =~
+         ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/,
+       do: {:ok, {:uuid, String.downcase(text)}},
+       else: rejected("#{a} is uuid, got #{inspect(v)}")
   end
 
   defp check_value(_spec, a, {:uuid, _} = v),
     do: rejected("#{a} is not a uuid attribute (got #{inspect(v)})")
+
   defp check_value(%{type: t}, a, v), do: rejected("#{a} is #{t}, got #{inspect(v)}")
   defp check_value(_no_type, _a, v), do: {:ok, v}
 
@@ -346,7 +407,9 @@ defmodule Ecto.Hosi.Fake do
     %{tuple: parts} = Map.fetch!(schema, attr)
 
     ids = for {{id, a}, vals} <- facts, a in parts, vals != [], uniq: true, do: id
-    for id <- Enum.sort(ids), do: {id, attr, Enum.map(parts, &(facts |> vals(id, &1) |> List.first()))}
+
+    for id <- Enum.sort(ids),
+        do: {id, attr, Enum.map(parts, &(facts |> vals(id, &1) |> List.first()))}
   end
 
   defp tuple_facts(st) do
@@ -468,10 +531,11 @@ defmodule Ecto.Hosi.Fake.Datalog do
         {bs, text}
 
       {{:symbol, "?" <> _ = name}, [:scalar, v]}, {bs, r} ->
+        v = canon(v)
         {Enum.map(bs, &Map.put(&1, name, v)), r}
 
       {[{:symbol, name}, {:symbol, "..."}], [:coll, vs]}, {bs, r} when is_list(vs) ->
-        {for(b <- bs, v <- vs, do: Map.put(b, name, v)), r}
+        {for(b <- bs, v <- vs, do: Map.put(b, name, canon(v))), r}
 
       {spec, input}, _ ->
         raise "cannot bind #{inspect(spec)} to #{inspect(input)}"
@@ -579,15 +643,25 @@ defmodule Ecto.Hosi.Fake.Datalog do
     end
   end
 
-  defp unify(lit, v, b), do: if(lit == v, do: [b], else: [])
+  defp unify(lit, v, b), do: if(canon(lit) == canon(v), do: [b], else: [])
 
   defp value({:symbol, name}, b), do: Map.fetch!(b, name)
-  defp value(lit, _b), do: lit
+  defp value(lit, _b), do: canon(lit)
+
+  defp canon([:"hosi/ref", id]) when is_binary(id) do
+    case Integer.parse(id) do
+      {n, ""} -> n
+      _ -> [:"hosi/ref", id]
+    end
+  end
+
+  defp canon(values) when is_list(values), do: Enum.map(values, &canon/1)
+  defp canon(other), do: other
 
   defp names(vars), do: for({:symbol, n} <- vars, do: n)
 
-  defp predicate(op, x, y) when op in ["=", "=="], do: x == y
-  defp predicate(op, x, y) when op in ["not=", "!="], do: x != y
+  defp predicate(op, x, y) when op in ["=", "=="], do: canon(x) == canon(y)
+  defp predicate(op, x, y) when op in ["not=", "!="], do: canon(x) != canon(y)
   defp predicate("<", x, y), do: x < y
   defp predicate("<=", x, y), do: x <= y
   defp predicate(">", x, y), do: x > y

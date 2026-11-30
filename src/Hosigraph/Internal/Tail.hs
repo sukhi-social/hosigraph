@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings #-}
 -- |
--- Module      : Hosigraph.Tail
+-- Module      : Hosigraph.Internal.Tail
 -- Description : The append-only log: where a write lands before it is sealed into a chunk.
 --
 -- > record = length:4  crc32:4  payload          payload = firstSeq:8 count:4 { event }*
@@ -23,7 +23,7 @@
 -- the mark are as above.  The mark is put in /before/ the first record with a UUID is appended (a new file,
 -- swapped in), so a build from before UUIDs, which would read such a record as damage, refuses the file
 -- instead.  A log with no UUID has no mark, and is byte for byte what it was.
-module Hosigraph.Tail
+module Hosigraph.Internal.Tail
   ( TailLog, openTail, tailPath, tailSize, appendBatch, appendBatches, truncateTail, resetTail, closeTail
   , readTail, tailFile
   ) where
@@ -37,9 +37,9 @@ import           System.Directory (doesFileExist)
 import           System.FilePath ((</>))
 import           System.IO
 
-import           Hosigraph.Bin
-import           Hosigraph.Event
-import           Hosigraph.Sync
+import           Hosigraph.Internal.Bin
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Sync
 
 tailFile :: FilePath
 tailFile = "tail.log"

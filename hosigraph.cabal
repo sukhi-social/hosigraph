@@ -1,13 +1,13 @@
 cabal-version:      3.0
 name:               hosigraph
-version:            0.2.0.0
+version:            0.3.0.0
 synopsis:           An embedded database: the past as events, "now" as a Datalevin database
 description:
   An embedded database for one process on one machine, on a local disk (the hosigraph design, formerly hosiDB):
   it keeps the past as frozen chunks of Create/Delete events and "now" (the khana) as a rebuildable instant.
   The khana ("now") is a Datalevin database (through the dtlv program, one resident dtlv repl, or a resident JVM, which you bring along).
   The words it speaks (values, EDN, Datalog and pull syntax) are takka, which lives in this repository (takka/).
-  What 0.1.0 wrote, every 0.1.x and 0.2.x reads. There is no C in the package. S3 is not in 0.2.
+  What 0.1.0 wrote is still readable. 0.3 makes host primary ids the ordinary API and moves the numeric-id API to Hosigraph.Internal.Raw. There is no C in the package. S3 is not in 0.3.
 category:           Database
 license:            BlueOak-1.0.0
 license-file:       LICENSE
@@ -40,34 +40,34 @@ common shared
 library
   import:           shared
   hs-source-dirs:   src
+  other-modules: Hosigraph.Internal.Khana.Process
   exposed-modules:
     Hosigraph
     Hosigraph.Internal.Raw
     Hosigraph.Migration
+    Hosigraph.Internal.Backfill
+    Hosigraph.Internal.Bin
+    Hosigraph.Internal.BinaryFuse
+    Hosigraph.Internal.Chunk
+    Hosigraph.Internal.Erase
+    Hosigraph.Internal.Events
+    Hosigraph.Internal.Khana
     Hosigraph.Lru
-    Hosigraph.Backfill
-    Hosigraph.Bin
-    Hosigraph.BinaryFuse
-    Hosigraph.Chunk
-    Hosigraph.Erase
-    Hosigraph.Events
-    Hosigraph.Khana
-    Hosigraph.Khana.Dtlv
-    Hosigraph.Khana.Repl
-    Hosigraph.Khana.Sidecar
-    Hosigraph.Event
-    Hosigraph.Id
-    Hosigraph.Manifest
-    Hosigraph.Mphf
-    Hosigraph.Probe
-    Hosigraph.Read
-    Hosigraph.ReadCache
-    Hosigraph.Regions
-    Hosigraph.Sha256
-    Hosigraph.Sync
-    Hosigraph.Tail
-    Hosigraph.WorldLock
-    Hosigraph.WriteQueue
+    Hosigraph.Internal.Khana.Dtlv
+    Hosigraph.Internal.Khana.Repl
+    Hosigraph.Internal.Khana.Sidecar
+    Hosigraph.Internal.Event
+    Hosigraph.Internal.Id
+    Hosigraph.Internal.Manifest
+    Hosigraph.Internal.Mphf
+    Hosigraph.Internal.Probe
+    Hosigraph.Internal.ReadCache
+    Hosigraph.Internal.Regions
+    Hosigraph.Internal.Sha256
+    Hosigraph.Internal.Sync
+    Hosigraph.Internal.Tail
+    Hosigraph.Internal.WorldLock
+    Hosigraph.Internal.WriteQueue
   build-depends:
       base        >=4.20 && <5
     , takka

@@ -8,6 +8,7 @@ defmodule Ecto.Hosi.Test.Slow do
   defp real, do: Application.fetch_env!(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi]
 
   def start_link(opts), do: real().start_link(opts)
+  def public_ids?, do: real() == Hosi
 
   # the first query of a real engine may take longer than `Hosi`'s own 5 seconds
   def query_many(conn, queries) do

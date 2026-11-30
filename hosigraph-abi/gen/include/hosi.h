@@ -4,7 +4,7 @@
 
 /* The contract version. It changes when this header, or what an operation takes or gives,
    changes in a way an older caller cannot follow. */
-#define HOSI_ABI_VERSION 1
+#define HOSI_ABI_VERSION 2
 
 #include <stdint.h>
 #include <stddef.h>

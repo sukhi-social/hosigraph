@@ -5,10 +5,10 @@
 A small embedded database that **keeps the past as events**, and keeps **"now" as a copy you can put down**.
 
 > [!NOTE]
-> **0.2 is for one process on one machine, on a local disk.** It is written in Haskell, and it brings [Datalevin](https://github.com/datalevin/datalevin) along:
+> **0.3 is for one process on one machine, on a local disk.** It is written in Haskell, and it brings [Datalevin](https://github.com/datalevin/datalevin) along:
 > the `dtlv` program, or JDK 21 and the standalone jar.
-> What 0.1.0 wrote, every 0.1.x and 0.2.x reads ([what is promised, and what is not](docs/guide.md#what-01-promises)). **S3 is not here yet** (it waits in 0.3).
-> 0.2 changes no file. It asks more of "now": an order and a cut, pairs, words, and the newest *n* of what some people wrote ([below](#a-timeline)).
+> What 0.1.0 wrote is still readable, but 0.3 is an API break: the default `Hosigraph` API exposes host primary ids and hides internal numeric ids. **S3 is not here yet** (it waits in 0.4).
+> 0.3 keeps the event format. It moves the 0.2 numeric-id API to `Hosigraph.Internal.Raw`, adds migration helpers, typed public query conversion, and public-id erase/history/newest-first operations.
 > Come and sit with it for a while; if anything puzzles you, an issue is welcome.
 
 ## The idea
@@ -41,11 +41,12 @@ The tests stop the system in five places and check what comes back.
 
 ```haskell
 main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
-  r <- write h [ Create (Tmp 1) "person/name" (Lit (VStr "Frege"))      -- Tmp 1 becomes a real ID
-               , Create (Tmp 1) "person/age"  (Lit (VInt 70)) ]
-  let frege = wrTemps r M.! 1
+  r <- write h [ Create (NewEntity 1) "person/public-id" (Lit (VStr "u_frege"))
+               , Create (NewEntity 1) "person/name" (Lit (VStr "Frege"))
+               , Create (NewEntity 1) "person/age"  (Lit (VInt 70)) ]
+  let frege = wrTemps r M.! 1                                     -- the host public id
   getEntity h frege >>= print                                     -- now
-  query h "[:find ?n :where [?e :person/name ?n]]" [] >>= print   -- Datalog, as Datalevin reads it
+  query h "[:find ?n :where [?e :person/name ?n]]" [] [RAttr "person/name"] >>= print
   _ <- seal h                                                     -- freeze the tail log into chunks
   history h frege >>= mapM_ print                                 -- the past
 ```
@@ -107,7 +108,8 @@ Tested with GHC 9.10.3 on macOS arm64.
 - [x] `hosigraph stdio`: the same operations over stdin and stdout, one line each, EDN or (`--json`) JSON ([guide](docs/guide.md#hosigraph-stdio))
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir
-- [ ] S3 ([plan](TODO.md), for 0.3)
+- [x] 0.3: host public primary ids by default; internal numeric ids move to `Hosigraph.Internal.Raw`
+- [ ] S3 ([plan](TODO.md), for 0.4)
 
 Speed is only roughly measured, and the guide lists the limits.
 

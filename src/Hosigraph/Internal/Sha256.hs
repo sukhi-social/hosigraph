@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Sha256
+-- Module      : Hosigraph.Internal.Sha256
 -- Description : SHA-256 in plain Haskell, so the manifest can be hash-signed
 --               without adding a dependency beyond GHC's own packages.
 --
 -- Speed is not the goal here (it is a few MB/s); correctness is, and the test
 -- suite checks it against known vectors.
-module Hosigraph.Sha256 (sha256, sha256Hex, toHex) where
+module Hosigraph.Internal.Sha256 (sha256, sha256Hex, toHex) where
 
 import           Control.Monad (forM_)
 import           Data.Array.ST (newArray, readArray, runSTUArray, writeArray)

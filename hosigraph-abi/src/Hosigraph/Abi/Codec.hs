@@ -6,20 +6,10 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 -- |
 -- Module      : Hosigraph.Abi.Codec
--- Description : Between EDN and hosigraph's own types.  Pure; the shapes are those of "Hosigraph.Abi.Api".
---
--- The types are hosigraph's and takka's, and they do not know about EDN: the instances of
--- 'ToEdn' and 'FromEdn' are written here (which is why the module is full of orphans).  Where a
--- type is a record or a sum they come from "Setu.Codec" in one line; what is read by the shape of
--- the EDN (a value, a reference) is written by hand.
---
--- The decoders run after the request has been checked against its 'Setu.Spec.Ty', so what they
--- refuse is a disagreement between this module and the 'Setu.Spec.Ty' (a mistake of ours, which
--- the dispatcher reports as the library's, not the caller's).  The encoders are checked in turn
--- by the dispatcher against the result's 'Setu.Spec.Ty'.
+-- Description : Between EDN and hosigraph's public 0.3 types.  No numeric entity id crosses this module.
 module Hosigraph.Abi.Codec
   ( -- * The arguments of each operation
-    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn, decIndexPage
+    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn, decIndexPage, decMigrationPlan
   , decErasures, decCleanOptions, decFreezeOptions
     -- * The answers that are not one instance
   , encWriteResult, encTrace, errorKind, conflictMessage
@@ -33,86 +23,139 @@ import           Data.Time.Clock (UTCTime)
 import           Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import           GHC.Generics (Generic)
 
-import           Hosigraph
-import           Hosigraph.Event (kindName)
-import           Hosigraph.Manifest (ChunkEntry(..), FileEntry(..))
+import qualified Hosigraph as P
+import           Hosigraph.Internal.Event (kindName)
+import           Hosigraph.Internal.Manifest (FileEntry(..))
+import           Hosigraph.Internal.Probe (Probe(..))
 import           Setu.Codec
 import           Takka.Edn (Edn(..), renderEdn)
 import           Takka.Syntax (parseRulesText)
-import           Takka.Syntax (Pulled(..))
+import           Takka.Types (Keyword(..))
 
-deriving instance Generic Op
-deriving instance Generic Event
-deriving instance Generic Stats
-deriving instance Generic WriteReport
-deriving instance Generic SealReport
-deriving instance Generic BackupDone
-deriving instance Generic LookupTrace
-deriving instance Generic ChunkEntry
+deriving instance Generic P.Stats
+deriving instance Generic P.MigrationStatus
+deriving instance Generic P.BackupDone
+deriving instance Generic P.LookupTrace
 deriving instance Generic FileEntry
 
 -- ---------------------------------------------------------------------------
 -- In
 
--- | @[:holds id attr value]@, @[:lacks id attr value]@ or @[:unset id attr]@.
-instance FromEdn Cond where
+-- | The migration mode: @Nothing@ is numeric-preserving compatibility migration, @Just ids@ assigns
+-- host-provided public ids.
+decMigrationPlan :: Edn -> Either Text (Maybe [P.Id])
+decMigrationPlan e = case e of
+  EVec [EKw "preserve-numeric"] -> Right Nothing
+  EVec [EKw "provided", EVec xs] -> Just <$> mapM fromEdn xs
+  _                             -> Left "not a primary-id migration mode"
+
+-- | A public id is exactly the host primary-key value: a string or a UUID.
+instance FromEdn P.Id where
   fromEdn e = case e of
-    EVec [EKw "holds", i, a, v] -> Holds <$> fromEdn i <*> fromEdn a <*> fromEdn v
-    EVec [EKw "lacks", i, a, v] -> Lacks <$> fromEdn i <*> fromEdn a <*> fromEdn v
-    EVec [EKw "unset", i, a]    -> Unset <$> fromEdn i <*> fromEdn a
+    EStr t    -> Right (P.IdStr t)
+    EUuid a b -> Right (P.IdUuid a b)
+    _         -> Left "not a public id"
+
+instance ToEdn P.Id where
+  toEdn i = case i of
+    P.IdStr t    -> EStr t
+    P.IdUuid a b -> EUuid a b
+
+-- | @[:holds id attr value]@, @[:lacks id attr value]@ or @[:unset id attr]@.
+instance FromEdn P.Cond where
+  fromEdn e = case e of
+    EVec [EKw "holds", i, a, v] -> P.Holds <$> fromEdn i <*> fromEdn a <*> fromEdn v
+    EVec [EKw "lacks", i, a, v] -> P.Lacks <$> fromEdn i <*> fromEdn a <*> fromEdn v
+    EVec [EKw "unset", i, a]    -> P.Unset <$> fromEdn i <*> fromEdn a
     _                           -> Left "not a condition"
 
-instance ToEdn Cond where
+instance ToEdn P.Cond where
   toEdn c = case c of
-    Holds i a v -> EVec [EKw "holds", toEdn i, toEdn a, toEdn v]
-    Lacks i a v -> EVec [EKw "lacks", toEdn i, toEdn a, toEdn v]
-    Unset i a   -> EVec [EKw "unset", toEdn i, toEdn a]
+    P.Holds i a v -> EVec [EKw "holds", toEdn i, toEdn a, toEdn v]
+    P.Lacks i a v -> EVec [EKw "lacks", toEdn i, toEdn a, toEdn v]
+    P.Unset i a   -> EVec [EKw "unset", toEdn i, toEdn a]
 
--- | By its shape: an integer, a float, a string, a boolean, a keyword or a UUID; a vector of those (@nil@ for a part) is a tuple.
-instance FromEdn Value where
+-- | A public value.  Outside positions whose type is already a reference, references are tagged as
+-- @[:hosi/ref id]@; an erased or otherwise unnameable target is @[:hosi/unresolved]@.  Other vectors
+-- are tuple values.
+instance FromEdn P.Value where
   fromEdn e = case e of
-    EInt _   -> VInt <$> fromEdn e
-    EFloat d -> Right (VDouble d)
-    EStr t   -> Right (VStr t)
-    EBool b  -> Right (VBool b)
-    EKw k    -> Right (VKw (Keyword k))
-    EUuid a b -> Right (VUuid a b)
-    EVec xs  -> VTuple <$> mapM part xs
+    EInt _   -> P.VInt <$> fromEdn e
+    EFloat d -> Right (P.VDouble d)
+    EStr t   -> Right (P.VStr t)
+    EBool b  -> Right (P.VBool b)
+    EKw k    -> Right (P.VKw (Keyword k))
+    EUuid a b -> Right (P.VUuid a b)
+    EVec [EKw "hosi/ref", x] -> P.VRef . P.Resolved <$> fromEdn x
+    EVec [EKw "hosi/unresolved"] -> Right (P.VRef P.Unresolved)
+    EVec [EKw "hosi/tuple", EVec xs] -> P.VTuple <$> mapM part xs
+    EVec xs  -> P.VTuple <$> mapM part xs
     _        -> Left "not a value"
     where
-      part ENil     = Right Nothing
-      part (EVec _) = Left "a tuple does not hold a tuple"
-      part x        = Just <$> fromEdn x
+      part ENil = Right Nothing
+      part x    = Just <$> fromEdn x
 
--- | An integer is an existing entity; @[:tmp n]@ is a placeholder; @[:lookup attr value]@
--- names the entity whose unique attribute has the value.
-instance FromEdn Ref where
+instance ToEdn P.Value where
+  toEdn v = case v of
+    P.VInt n    -> toEdn n
+    P.VDouble d -> EFloat d
+    P.VStr t    -> EStr t
+    P.VBool b   -> EBool b
+    P.VKw k     -> toEdn k
+    P.VTuple xs ->
+      let parts = map (maybe ENil toEdn) xs
+      in case parts of
+        EKw tag : _ | reservedTupleHead tag ->
+          EVec [EKw "hosi/tuple", EVec parts]
+        EStr tag : _ | reservedTupleHead (T.dropWhile (== ':') tag) ->
+          EVec [EKw "hosi/tuple", EVec parts]
+        _ -> EVec parts
+    P.VUuid a b -> EUuid a b
+    P.VRef (P.Resolved i) -> EVec [EKw "hosi/ref", toEdn i]
+    P.VRef P.Unresolved   -> EVec [EKw "hosi/unresolved"]
+
+reservedTupleHead :: Text -> Bool
+reservedTupleHead tag = tag `elem` ["hosi/ref", "hosi/unresolved", "hosi/tuple", "pull"]
+
+-- | A bare string or UUID names an existing entity; @[:tmp n]@ is a batch-local placeholder.
+instance FromEdn P.Ref where
   fromEdn e = case e of
-    EInt _                    -> Id <$> fromEdn e
-    EVec [EKw "tmp", n]       -> Tmp <$> fromEdn n
-    EVec [EKw "lookup", a, v] -> Lookup <$> fromEdn a <*> fromEdn v
-    _                         -> Left "not a ref"
+    EVec [EKw "tmp", n] -> P.NewEntity <$> fromEdn n
+    _                   -> P.Entity <$> fromEdn e
 
 -- | A value is a literal; @[:ref r]@ is a reference.
-instance FromEdn Val where
+instance FromEdn P.WriteValue where
   fromEdn e = case e of
-    EVec [EKw "ref", r] -> RefTo <$> fromEdn r
-    _                   -> Lit <$> fromEdn e
+    EVec [EKw "ref", r] -> P.RefTo <$> fromEdn r
+    _                   -> P.Lit <$> fromEdn e
 
 -- | @[:create ref attr val]@ or @[:delete ref attr val]@.
-instance FromEdn Op where
-  fromEdn = genericFromEdn defaultStyle
-
--- | By hand, not by Generic: takka's 'Input' has a constructor (@InRules@) that is not offered.
-instance FromEdn Input where
+instance FromEdn P.Op where
   fromEdn e = case e of
-    EVec [EKw "scalar", v] -> InScalar <$> fromEdn v
-    EVec [EKw "coll", vs]  -> InColl <$> fromEdn vs
-    EVec [EKw "rel", rows] -> InRel <$> fromEdn rows
+    EVec [EKw "create", r, a, v] -> P.Create <$> fromEdn r <*> fromEdn a <*> fromEdn v
+    EVec [EKw "delete", r, a, v] -> P.Delete <$> fromEdn r <*> fromEdn a <*> fromEdn v
+    _                            -> Left "not a write operation"
+
+instance FromEdn P.Input where
+  fromEdn e = case e of
+    EVec [EKw "scalar", v] -> P.InScalar <$> fromEdn v
+    EVec [EKw "coll", vs]  -> P.InColl <$> fromEdn vs
+    EVec [EKw "rel", rows] -> P.InRel <$> fromEdn rows
     EVec [EKw "rules", EStr t] -> case parseRulesText t of
       Left err -> Left (T.pack ("rules: " ++ err))
-      Right _  -> Right (InRulesEdn t)
+      Right _  -> Right (P.InRulesEdn t)
     _                      -> Left "not an input"
+
+instance FromEdn P.ResultColumn where
+  fromEdn e = case e of
+    EKw "raw"              -> Right P.RRaw
+    EKw "entity"           -> Right P.REntity
+    EKw "pull"             -> Right P.RPull
+    EVec [EKw "raw"]       -> Right P.RRaw
+    EVec [EKw "entity"]    -> Right P.REntity
+    EVec [EKw "attr", a]   -> P.RAttr <$> fromEdn a
+    EVec [EKw "pull"]      -> Right P.RPull
+    _                      -> Left "not a result column"
 
 -- | The value under a key of the arguments (a missing key is nil).
 field :: Text -> Edn -> Edn
@@ -121,7 +164,7 @@ field k e = case e of
   _       -> ENil
 
 -- | The batch, and the conditions it waits for (@:when@ may be left out, or nil: none).
-decWrite :: Edn -> Either Text ([Cond], [Op])
+decWrite :: Edn -> Either Text ([P.Cond], [P.Op])
 decWrite e = do
   ops <- fromEdn (field "ops" e)
   conds <- case field "when" e of
@@ -130,136 +173,147 @@ decWrite e = do
   Right (conds, ops)
 
 -- | What a @:conflict@ says: the conditions that did not hold, as EDN text.
-conflictMessage :: [Cond] -> Text
+conflictMessage :: [P.Cond] -> Text
 conflictMessage = renderEdn . toEdn
 
-decBatches :: Edn -> Either Text [[Op]]
+decBatches :: Edn -> Either Text [[P.Op]]
 decBatches = fromEdn . field "batches"
 
-decIds :: Edn -> Either Text [Ref]
+decIds :: Edn -> Either Text [P.Id]
 decIds = fromEdn . field "ids"
 
-decId :: Edn -> Either Text Ref
+decId :: Edn -> Either Text P.Id
 decId = fromEdn . field "id"
 
 decDir :: Edn -> Either Text FilePath
 decDir = fmap T.unpack . fromEdn . field "dir"
 
--- | By hand: the tags are not the names of the constructors, and a time is milliseconds here, a
--- 'UTCTime' there.
-instance FromEdn Erasure where
+-- | What to erase.  Times are milliseconds since the POSIX epoch; @span@ names two public ids in
+-- creation order, preserving the capability of the raw numeric range without exposing it.
+instance FromEdn P.Erasure where
   fromEdn e = case e of
-    EVec [EKw "ids", is]       -> EraseIds <$> fromEdn is
-    EVec [EKw "range", lo, hi] -> EraseRange <$> fromEdn lo <*> fromEdn hi
-    EVec [EKw "between", a, b] -> EraseBetween <$> time a <*> time b
+    EVec [EKw "ids", is]       -> P.EraseIds <$> fromEdn is
+    EVec [EKw "span", lo, hi]  -> P.EraseRange <$> fromEdn lo <*> fromEdn hi
+    EVec [EKw "between", a, b] -> P.EraseBetween <$> time a <*> time b
     EVec [EKw "owned-by", attrs, owners] ->
-      (\as os -> EraseOwnedBy as os Nothing) <$> fromEdn attrs <*> fromEdn owners
+      (\as os -> P.EraseOwnedBy as os Nothing) <$> fromEdn attrs <*> fromEdn owners
+    EVec [EKw "owned-through", levels, owners] ->
+      P.EraseOwnedThrough <$> fromEdn levels <*> fromEdn owners
     EVec [EKw "owned-by-between", attrs, owners, a, b] ->
-      (\as os from to -> EraseOwnedBy as os (Just (from, to))) <$> fromEdn attrs <*> fromEdn owners <*> time a <*> time b
+      (\as os from to -> P.EraseOwnedBy as os (Just (from, to))) <$> fromEdn attrs <*> fromEdn owners <*> time a <*> time b
     _ -> Left "not an erasure"
     where
       time :: Edn -> Either Text UTCTime
       time x = (\ms -> posixSecondsToUTCTime (fromInteger ms / 1000)) <$> fromEdn x
 
-decErasures :: Edn -> Either Text [Erasure]
+decErasures :: Edn -> Either Text [P.Erasure]
 decErasures = fromEdn . field "erasures"
 
 -- | The arguments of @clean@ may be left out altogether; so may @:max-chunks@.
-decCleanOptions :: Edn -> Either Text CleanOptions
+decCleanOptions :: Edn -> Either Text P.CleanOptions
 decCleanOptions e = do
   n <- fromEdn (field "max-chunks" e)
-  pure defaultCleanOptions { coMaxChunks = maybe (coMaxChunks defaultCleanOptions) id n }
+  pure P.defaultCleanOptions { P.coMaxChunks = maybe (P.coMaxChunks P.defaultCleanOptions) id n }
 
 -- | The attribute, where to start (@:after@ may be left out, or nil: from the top) and how many.
-decHighest :: Edn -> Either Text (Keyword, Maybe (Value, HosiId), Int)
+decHighest :: Edn -> Either Text (Keyword, Maybe (P.Value, P.Id), Int)
 decHighest e = do
   a <- fromEdn (field "attr" e)
   n <- fromEdn (field "limit" e)
   after <- decIndexCursor (field "after" e)
-  pure (a, (\c -> (cursorValue c, cursorId c)) <$> after, n)
+  pure (a, (\c -> (P.cursorValue c, P.cursorId c)) <$> after, n)
 
-decIndexCursor :: Edn -> Either Text (Maybe IndexCursor)
+decIndexCursor :: Edn -> Either Text (Maybe P.IndexCursor)
 decIndexCursor ENil = Right Nothing
-decIndexCursor p = Just <$> (IndexCursor <$> fromEdn (field "val" p) <*> fromEdn (field "id" p))
+decIndexCursor p = Just <$> (P.IndexCursor <$> fromEdn (field "val" p) <*> fromEdn (field "id" p))
 
 -- | The tuple attribute, the keys, where to start (as for @highest@) and how many.
-decHighestIn :: Edn -> Either Text (Keyword, [Value], Maybe (Value, HosiId), Int)
+decHighestIn :: Edn -> Either Text (Keyword, [P.Value], Maybe (P.Value, P.Id), Int)
 decHighestIn e = do
   (a, after, n) <- decHighest e
   ks <- fromEdn (field "keys" e)
   Right (a, ks, after, n)
 
-decIndexPage :: Edn -> Either Text (IndexSource, Maybe IndexCursor, Int)
+decIndexPage :: Edn -> Either Text (P.IndexSource, Maybe P.IndexCursor, Int)
 decIndexPage e = do
   source <- case field "source" e of
-    EVec [EKw "attribute", a] -> ByAttribute <$> fromEdn a
-    EVec [EKw "keys", a, ks] -> ByKeys <$> fromEdn a <*> fromEdn ks
+    EVec [EKw "attribute", a] -> P.ByAttribute <$> fromEdn a
+    EVec [EKw "keys", a, ks] -> P.ByKeys <$> fromEdn a <*> fromEdn ks
     _ -> Left "not an index source"
   after <- decIndexCursor (field "after" e)
   limit <- fromEdn (field "limit" e)
   pure (source, after, limit)
 
-decFreezeOptions :: Edn -> Either Text FreezeOptions
+decFreezeOptions :: Edn -> Either Text P.FreezeOptions
 decFreezeOptions e = do
   n <- fromEdn (field "max-units" e)
-  pure defaultFreezeOptions { foMaxUnits = maybe (foMaxUnits defaultFreezeOptions) id n }
+  pure P.defaultFreezeOptions { P.foMaxUnits = maybe (P.foMaxUnits P.defaultFreezeOptions) id n }
 
-decQueries :: Edn -> Either Text [(Text, [Input])]
+decQueries :: Edn -> Either Text [(Text, [P.Input], [P.ResultColumn])]
 decQueries e = do
   qs <- fromEdn (field "queries" e)
   traverse query qs
   where
-    query :: Edn -> Either Text (Text, [Input])
+    query :: Edn -> Either Text (Text, [P.Input], [P.ResultColumn])
     query q = do
       txt <- case field "q" q of
         EStr t -> Right t
         _      -> Left "no query text"
       ins <- fromEdn (field "inputs" q)
-      pure (txt, maybe [] id ins)
+      cols <- fromEdn (field "columns" q)
+      pure (txt, maybe [] id ins, cols)
 
 -- ---------------------------------------------------------------------------
 -- Out
 
-instance ToEdn Value where
-  toEdn v = case v of
-    VInt n    -> toEdn n
-    VDouble d -> EFloat d
-    VStr t    -> EStr t
-    VBool b   -> EBool b
-    VKw k     -> toEdn k
-    VTuple xs -> EVec (map (maybe ENil toEdn) xs)
-    VUuid a b -> EUuid a b
-
--- | The facts of one attribute, as the places they hold in its order: @[{:val 75 :id 1001} ...]@.
-encPlaces :: [Datom] -> Edn
-encPlaces ds = EVec [ EMap [(EKw "val", toEdn (dV d)), (EKw "id", toEdn (dE d))] | d <- ds ]
+-- | The facts of one attribute, as the places they hold in its order: @[{:val 75 :id "user_1"} ...]@.
+encPlaces :: [P.Datom] -> Edn
+encPlaces ds = EVec [ EMap [(EKw "val", toEdn (P.dV d)), (EKw "id", toEdn (P.dE d))] | d <- ds ]
 
 -- | The facts of a tuple of (key, order) as places: @[{:key k :val order :id e} ...]@.
-encKeyedPlaces :: [Datom] -> Edn
+encKeyedPlaces :: [P.Datom] -> Edn
 encKeyedPlaces ds =
-  EVec [ EMap [(EKw "key", toEdn k), (EKw "val", toEdn o), (EKw "id", toEdn (dE d))] | d <- ds, VTuple [Just k, Just o] <- [dV d] ]
+  EVec [ EMap [(EKw "key", toEdn k), (EKw "val", toEdn o), (EKw "id", toEdn (P.dE d))] | d <- ds, P.VTuple [Just k, Just o] <- [P.dV d] ]
 
-encIndexPage :: IndexPage -> Edn
+encIndexPage :: P.IndexPage -> Edn
 encIndexPage p = EMap
-  [ (EKw "entries", EVec (map encEntry (pageEntries p)))
-  , (EKw "next", maybe ENil (\c -> EMap (place (cursorValue c) (cursorId c))) (pageNext p))
+  [ (EKw "entries", EVec (map encEntry (P.pageEntries p)))
+  , (EKw "next", maybe ENil (\c -> EMap (place (P.cursorValue c) (P.cursorId c))) (P.pageNext p))
   ]
   where
     place v i = [(EKw "val", toEdn v), (EKw "id", toEdn i)]
-    encEntry e = EMap (maybe [] (\k -> [(EKw "key", toEdn k)]) (entryKey e) ++ place (entryValue e) (entryId e))
+    encEntry e = EMap (maybe [] (\k -> [(EKw "key", toEdn k)]) (P.entryKey e) ++ place (P.entryValue e) (P.entryId e))
 
-instance ToEdn Kind where
+instance ToEdn P.Kind where
   toEdn = EKw . T.pack . kindName
 
--- | A 'Month' (it is a pair of 'Int's) is written as its text, @"2026-11"@.
-instance ToEdn Month where
-  toEdn = EStr . T.pack . showMonth
+-- | A 'P.Month' (it is a pair of 'Int's) is written as its text, @"2026-11"@.
+instance ToEdn P.Month where
+  toEdn = EStr . T.pack . P.showMonth
 
--- | The temporary numbers a write was given, with the ids they became: @[[1 1001] [2 1002]]@.
-instance ToEdn (M.Map Int HosiId) where
-  toEdn m = EVec [EVec [toEdn n, toEdn i] | (n, i) <- M.toList m]
+instance ToEdn P.WriteReport where
+  toEdn r = EMap
+    [ (EKw "temps", EVec [EVec [toEdn n, toEdn i] | (n, i) <- M.toList (P.wrTemps r)])
+    , (EKw "first-seq", toEdn (P.wrFirstSeq r))
+    , (EKw "last-seq", toEdn (P.wrLastSeq r))
+    , (EKw "sealed", EBool (P.wrSealed r))
+    ]
 
--- | What one chunk answered to a look-up: the chunk's name, what it said, and what it found.
+instance ToEdn P.Event where
+  toEdn e = EMap
+    [ (EKw "seq", toEdn (P.evSeq e))
+    , (EKw "kind", toEdn (P.evKind e))
+    , (EKw "id", toEdn (P.evId e))
+    , (EKw "attr", toEdn (P.evAttr e))
+    , (EKw "val", toEdn (P.evVal e))
+    ]
+
+instance ToEdn P.Stats where toEdn = genericToEdn defaultStyle
+instance ToEdn P.MigrationStatus where toEdn = genericToEdn defaultStyle
+instance ToEdn P.BackupDone where toEdn = genericToEdn defaultStyle
+instance ToEdn P.LookupTrace where toEdn = genericToEdn defaultStyle
+
+-- | What one chunk answered to a lookup: the chunk's name, what it said, and how many events it found.
 instance ToEdn (String, Probe Int) where
   toEdn (name, p) = EMap [(EKw "chunk", toEdn name), (EKw "says", EKw says), (EKw "found", found)]
     where
@@ -272,73 +326,75 @@ instance ToEdn (String, Probe Int) where
         Star n -> toEdn n
         _      -> ENil
 
-instance ToEdn WriteReport where toEdn = genericToEdn defaultStyle
-instance ToEdn Stats where toEdn = genericToEdn defaultStyle
-instance ToEdn Event where toEdn = genericToEdn defaultStyle
-instance ToEdn SealReport where toEdn = genericToEdn defaultStyle
-instance ToEdn BackupDone where toEdn = genericToEdn defaultStyle
-instance ToEdn LookupTrace where toEdn = genericToEdn defaultStyle
+instance ToEdn P.ChunkSummary where
+  toEdn c = EMap
+    [ (EKw "name", toEdn (P.csName c)), (EKw "tier", toEdn (P.csTier c))
+    , (EKw "kind", toEdn (P.csKind c)), (EKw "month", toEdn (P.csMonth c))
+    , (EKw "events", toEdn (P.csEvents c)), (EKw "ids", toEdn (P.csIds c))
+    , (EKw "min-seq", toEdn (P.csMinSeq c)), (EKw "max-seq", toEdn (P.csMaxSeq c))
+    , (EKw "hash", toEdn (P.csHash c)) ]
 
--- | What the chunk is, not the files it is made of (they are not offered), and not its erase record
--- (a file of the world's, which the doors do not show yet).
-instance ToEdn ChunkEntry where
-  toEdn = genericToEdn defaultStyle { styleSkip = (`elem` ["ceFiles", "ceErase"]) }
+instance ToEdn P.SealReport where
+  toEdn r = EMap
+    [ (EKw "events", toEdn (P.srEvents r))
+    , (EKw "generation", toEdn (P.srGeneration r))
+    , (EKw "chunks", toEdn (P.srChunks r)) ]
 
--- | Never written (see 'ChunkEntry'); here because the instance of 'ChunkEntry' needs the
--- instances of all its fields.
+-- | Never written; here because the generic trace instance reaches file metadata in raw types.
 instance ToEdn FileEntry where
   toEdn = genericToEdn defaultStyle
 
--- | A pulled tree: a scalar is a value, many is a vector, an entity is a map in the order it came.
-instance ToEdn Pulled where
+instance ToEdn P.Pulled where
   toEdn p = case p of
-    PScalar v  -> toEdn v
-    PMany ps   -> toEdn ps
-    PEntity as -> EMap [(toEdn k, toEdn x) | (k, x) <- as]
+    P.PScalar v  -> toEdn v
+    P.PMany ps   -> toEdn ps
+    P.PEntity as -> EMap [(toEdn k, toEdn x) | (k, x) <- as]
 
-instance ToEdn Cell where
+instance ToEdn P.Cell where
   toEdn c = case c of
-    CVal v  -> toEdn v
-    CPull p -> EVec [EKw "pull", toEdn p]
+    P.CVal v  -> toEdn v
+    P.CPull p -> EVec [EKw "pull", toEdn p]
 
 -- | One answer of @write-many@: @[:ok report]@, or @[:error kind message]@.
-encWriteResult :: Either HosiError WriteReport -> Edn
+encWriteResult :: Either P.HosiError P.WriteReport -> Edn
 encWriteResult r = case r of
   Right w -> EVec [EKw "ok", toEdn w]
   Left e  -> let (k, m) = errorKind e in EVec [EKw "error", EKw k, EStr (T.pack m)]
 
--- | The kind and message that a 'HosiError' is told as (also used for the status of a failed call).
-errorKind :: HosiError -> (Text, String)
+-- | The kind and message that a 'P.HosiError' is told as (also used for the status of a failed call).
+errorKind :: P.HosiError -> (Text, String)
 errorKind e = case e of
-  WriteRejected m -> ("write-rejected", m)
-  Corrupt m       -> ("corrupt", m)
-  BadArgument m   -> ("bad-argument", m)
-  WorldBusy m     -> ("world-busy", m)
-  BackendMissing m -> ("backend-missing", m)
-  SchemaRefused m -> ("schema-refused", m)
+  P.WriteRejected m -> ("write-rejected", m)
+  P.WriteUniqueViolation _ _ m -> ("unique-violation", m)
+  P.KhanaFailed m   -> ("khana-failed", m)
+  P.Corrupt m       -> ("corrupt", m)
+  P.BadArgument m   -> ("bad-argument", m)
+  P.WorldBusy m     -> ("world-busy", m)
+  P.BackendMissing m -> ("backend-missing", m)
+  P.SchemaRefused m -> ("schema-refused", m)
 
 -- | @{:events [...] :trace {...}}@
-encTrace :: ([Event], LookupTrace) -> Edn
+encTrace :: ([P.Event], P.LookupTrace) -> Edn
 encTrace (evs, t) = EMap [(EKw "events", toEdn evs), (EKw "trace", toEdn t)]
 
-encEraseReport :: EraseReport -> Edn
+encEraseReport :: P.EraseReport -> Edn
 encEraseReport r = EMap
-  [ (EKw "generation", toEdn (erGeneration r)), (EKw "dropped", names (erDropped r))
-  , (EKw "recorded", names (erRecorded r)), (EKw "retracted", toEdn (erRetracted r))
-  , (EKw "owned", toEdn (erOwned r)) ]
+  [ (EKw "generation", toEdn (P.erGeneration r)), (EKw "dropped", names (P.erDropped r))
+  , (EKw "recorded", names (P.erRecorded r)), (EKw "retracted", toEdn (P.erRetracted r))
+  , (EKw "owned", toEdn (P.erOwned r)) ]
 
 -- | A chunk that was rewritten, and the one written in its place (nil: nothing of it was left).
-encCleanReport :: CleanReport -> Edn
+encCleanReport :: P.CleanReport -> Edn
 encCleanReport r = EMap
-  [ (EKw "rewritten", EVec [ EMap [(EKw "chunk", name old), (EKw "into", maybe ENil name new)] | (old, new) <- crRewritten r ])
-  , (EKw "skipped", names (crSkipped r)), (EKw "records-left", toEdn (crRecordsLeft r))
-  , (EKw "khana-cleaned", EBool (crKhanaCleaned r)), (EKw "khana-rebuilt", EBool (crKhanaRebuilt r)) ]
+  [ (EKw "rewritten", EVec [ EMap [(EKw "chunk", name old), (EKw "into", maybe ENil name new)] | (old, new) <- P.crRewritten r ])
+  , (EKw "skipped", names (P.crSkipped r)), (EKw "records-left", toEdn (P.crRecordsLeft r))
+  , (EKw "khana-cleaned", EBool (P.crKhanaCleaned r)), (EKw "khana-rebuilt", EBool (P.crKhanaRebuilt r)) ]
 
 -- | A unit (kind, month) that went cold, and the cold chunk it became (nil: nothing of it was left).
-encFreezeReport :: FreezeReport -> Edn
+encFreezeReport :: P.FreezeReport -> Edn
 encFreezeReport r = EMap
-  [ (EKw "frozen", EVec [ EMap [(EKw "kind", toEdn k), (EKw "month", toEdn m), (EKw "into", maybe ENil name new)] | ((k, m), new) <- frFrozen r ])
-  , (EKw "skipped", EVec [ EMap [(EKw "kind", toEdn k), (EKw "month", toEdn m)] | (k, m) <- frSkipped r ]) ]
+  [ (EKw "frozen", EVec [ EMap [(EKw "kind", toEdn k), (EKw "month", toEdn m), (EKw "into", maybe ENil name new)] | ((k, m), new) <- P.frFrozen r ])
+  , (EKw "skipped", EVec [ EMap [(EKw "kind", toEdn k), (EKw "month", toEdn m)] | (k, m) <- P.frSkipped r ]) ]
 
 name :: String -> Edn
 name = EStr . T.pack

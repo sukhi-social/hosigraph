@@ -1,27 +1,27 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana
+-- Module      : Hosigraph.Internal.Khana
 -- Description : かな(刹那)。The "now": events folded into a single instant, kept in a Datalevin database.
 --
 -- /On the name./  @khana@ is 刹那 (setsuna), a single instant: Pali khaṇa, Sanskrit kṣaṇa;
 -- in Japanese the sound is カナ, \"かな\".  The khana is the instant the past keeps
--- producing.  "Hosigraph.Events" are the truth; the khana is what they add up to /right
+-- producing.  "Hosigraph.Internal.Events" are the truth; the khana is what they add up to /right
 -- now/, and it can be thrown away and folded again at any time ('Hosigraph.rebuildKhana').
 -- (There is an old Buddhist idea, 刹那滅 setsuna-metsu: things arise and vanish at every
 -- instant and are made again from the one before.  We did not plan that, but it fits.)
 -- Read the package's @Hosi@ handle and its @Khana@ together and you get 「ほしかな」:
 -- 「星かな？」 ("a star, I wonder?"), which is also the question the point lookup asks,
--- see "Hosigraph.Probe".
+-- see "Hosigraph.Internal.Probe".
 --
 -- /Two ways to reach Datalevin./  The instant is a Datalevin database, driven through
 --
--- * @'KhanaDtlvRepl' path@: a Datalevin database (in the @khana-dtlv/@ directory, see "Hosigraph.Khana.Dtlv"), driven through
---   one resident @dtlv repl@ (the executable at @path@; see "Hosigraph.Khana.Repl"); the same write-ahead log
+-- * @'KhanaDtlvRepl' path@: a Datalevin database (in the @khana-dtlv/@ directory, see "Hosigraph.Internal.Khana.Dtlv"), driven through
+--   one resident @dtlv repl@ (the executable at @path@; see "Hosigraph.Internal.Khana.Repl"); the same write-ahead log
 --   as the JVM, and an operation costs a fraction of a millisecond, or
 -- * @'KhanaDatalevinJvm' java jar@: the same Datalevin database (same @khana-dtlv/@ directory),
 --   driven through one resident JVM running the Datalevin standalone jar
---   (see "Hosigraph.Khana.Sidecar").  One JVM serves every khana a 'KhanaRuntime' opens.
+--   (see "Hosigraph.Internal.Khana.Sidecar").  One JVM serves every khana a 'KhanaRuntime' opens.
 --
 -- All use the same files, so moving from one to the other needs no migration.
 --
@@ -33,19 +33,19 @@
 -- The khana remembers how far it has folded in a small bookkeeping fact on a reserved
 -- entity (id 1, attribute @hosi.meta/folded-seq@), written in the same transaction as
 -- the events themselves, so "which events are in me" can never disagree with the data.
-module Hosigraph.Khana
+module Hosigraph.Internal.Khana
   ( KhanaBackend(..), khanaDirName, Khana
   , KhanaRuntime, newKhanaRuntime, newKhanaRuntimeWith, closeKhanaRuntime
   , Tokenizer(..)
   , metaEntity, foldedSeqAttr, eraseGenAttr, schemaMarkAttr, schemaMark, schemaMarkIn, khanaSchema
-  , openKhana, closeKhana, foldedSeq, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
+  , forReplay, openKhana, closeKhana, foldedSeq, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
   , khanaFoldedAndCount
     -- * Erasing
   , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
   , khanaEntity, khanaEntities, khanaLookupValues, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
   ) where
 
-import           Control.Exception (SomeException, try, throwIO, finally)
+import           Control.Exception (SomeException, fromException, try, throwIO, finally)
 import           Control.Monad
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -54,12 +54,12 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import           Data.Word
 
-import           Hosigraph.Backfill (Fact)
-import           Hosigraph.Event
-import           Hosigraph.Khana.Dtlv
-import           Hosigraph.Khana.Repl (DtlvRepl, newDtlvRepl, stopDtlvRepl)
-import           Hosigraph.Khana.Sidecar (Sidecar, newSidecar, stopSidecar)
-import           Hosigraph.Sha256 (sha256Hex)
+import           Hosigraph.Internal.Backfill (Fact)
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Khana.Dtlv
+import           Hosigraph.Internal.Khana.Repl (DtlvRepl, newDtlvRepl, stopDtlvRepl)
+import           Hosigraph.Internal.Khana.Sidecar (Sidecar, newSidecar, stopSidecar)
+import           Hosigraph.Internal.Sha256 (sha256Hex)
 import qualified Takka.Syntax as Q
 import           Takka.Types
 
@@ -69,7 +69,7 @@ data KhanaBackend
                                -- ^ the same, through one resident JVM: the @java@ command, and the
                                --   @datalevin-<version>-standalone.jar@
   | KhanaDtlvRepl FilePath     -- ^ the same, through one resident native @dtlv repl@ (the @dtlv@ executable at this path):
-                               --   the process stays up, so an operation does not pay for a start (see "Hosigraph.Khana.Repl")
+                               --   the process stays up, so an operation does not pay for a start (see "Hosigraph.Internal.Khana.Repl")
   deriving (Eq, Show)
 
 -- | The directory (inside the database directory) that holds this backend's khana.
@@ -101,7 +101,7 @@ newKhanaRuntime :: KhanaBackend -> IO KhanaRuntime
 newKhanaRuntime b = newKhanaRuntimeWith b Nothing
 
 -- | 'newKhanaRuntime' with a tokenizer: the words of the @fulltext@ attributes are made by it, and then any backend can have them
--- (the native @dtlv@ too: it cannot run an analyzer of ours, and does not have to).  See "Hosigraph.Khana.Dtlv" ('Words').
+-- (the native @dtlv@ too: it cannot run an analyzer of ours, and does not have to).  See "Hosigraph.Internal.Khana.Dtlv" ('Words').
 -- The runtime owns the tokenizer: closing the runtime calls 'tkClose'.
 newKhanaRuntimeWith :: KhanaBackend -> Maybe Tokenizer -> IO KhanaRuntime
 newKhanaRuntimeWith b tk = case b of
@@ -113,6 +113,10 @@ closeKhanaRuntime (KhanaRuntime s r t) = mapM_ stopSidecar s >> mapM_ stopDtlvRe
 
 -- | An open khana.
 newtype Khana = DtlvKhana Dtlv
+
+-- | A view of the same connection used only for replaying historical facts.
+forReplay :: Bool -> Khana -> Khana
+forReplay legacy (DtlvKhana d) = DtlvKhana d { dtlvReplay = Just legacy }
 
 -- | Entity 1 is reserved for the khana's own bookkeeping.  Real ids are time-based and
 -- start at 2^21, so they cannot collide with it.
@@ -161,7 +165,7 @@ schemaMarkWith tokenizer s = T.pack ("hosi-schema/1:" ++ sha256Hex (TE.encodeUtf
                     ++ "\n"
                   | (k, a) <- M.toAscList s ]
 
--- | Which words the fulltext index is made of (see 'Hosigraph.Khana.Sidecar.sidecarSource').  Datalevin keeps the analyzer in
+-- | Which words the fulltext index is made of (see 'Hosigraph.Internal.Khana.Sidecar.sidecarSource').  Datalevin keeps the analyzer in
 -- the database, so a khana made with another one has to be made again: the mark of a schema with a fulltext attribute has this in it.
 analyzerVersion :: String
 analyzerVersion = "words/1"
@@ -323,11 +327,12 @@ applyBatched n k evs = do
   r <- try (forM_ (chunksOf n evs) (applyEvents k))
   case r of
     Right () -> pure ()
+    Left e | Just (SchemaRefused _) <- fromException e -> throwIO e
     Left (e :: SomeException) -> throwIO (Corrupt (foldRefused ++ show e))
   where chunksOf _ [] = []
         chunksOf m xs = let (a, b) = splitAt m xs in a : chunksOf m b
 
--- | Put facts in (adds only), in transactions of at most @n@ facts.  For a backfill ("Hosigraph.Backfill"): the folded seq
+-- | Put facts in (adds only), in transactions of at most @n@ facts.  For a backfill ("Hosigraph.Internal.Backfill"): the folded seq
 -- and the schema mark are not written, so a khana built this way is never taken for a whole one at open.
 applyFacts :: Int -> Khana -> [Fact] -> IO ()
 applyFacts n k fs = do

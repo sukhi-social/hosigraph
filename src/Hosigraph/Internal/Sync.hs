@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE CPP #-}
 -- |
--- Module      : Hosigraph.Sync
+-- Module      : Hosigraph.Internal.Sync
 -- Description : fsync for files and directories (durability, not just flushing).
-module Hosigraph.Sync (syncFile, syncDir, atomicReplace) where
+module Hosigraph.Internal.Sync (syncFile, syncDir, atomicReplace) where
 
 import Control.Exception (bracket)
 import System.Directory (renameFile)

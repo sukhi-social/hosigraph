@@ -24,6 +24,14 @@ defmodule Ecto.Hosi.ViewsTest do
     :ok
   end
 
+  test "reserved public ids are stale for update and delete" do
+    for id <- [-5, 0, 1] do
+      row = %Pinned{id: id}
+      assert_raise Ecto.StaleEntryError, fn -> pin(id) end
+      assert_raise Ecto.StaleEntryError, fn -> Repo.delete(row) end
+    end
+  end
+
   defp actor!(name \\ "ada"),
     do: Repo.insert!(%Actor{username: name, uri: "https://x/users/#{name}"})
 

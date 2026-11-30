@@ -63,7 +63,7 @@ cabal run hosigraph-demo                 # a walk-through that moves a clock fro
 cabal test                               # the tests that need no Datalevin; more with Datalevin (see below)
 ```
 
-Tested: GHC 9.10.3 with `cabal build all`, on macOS (arm64). Linux is not tested here;
+Tested: GHC 9.10.3 with `cabal build all`, on macOS (arm64) and Linux (x86_64);
 the GitHub Actions workflow ([`test.yml`](../.github/workflows/test.yml)) runs the tests on ubuntu-24.04, with the JVM.
 
 > **`scripts/build-ghc.sh`** builds with plain `ghc`, for machines where cabal cannot reach Hackage:
@@ -101,18 +101,21 @@ import qualified Data.Map as M
 
 -- Give the real jar. See "Where 'now' lives" for `dtlv`.
 cfg :: HosiConfig
-cfg = defaultConfig { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datalevin-1.2.10-standalone.jar" }
+cfg = defaultConfig
+  { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datalevin-1.2.10-standalone.jar"
+  , hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
 
 main :: IO ()
 main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
-  r <- write h [ Create (Tmp 1) "person/name" (Lit (VStr "Frege"))      -- Tmp 1 becomes a real ID with a time in it
-               , Create (Tmp 1) "person/age"  (Lit (VInt 70)) ]
+  r <- write h [ Create (NewEntity 1) "person/public-id" (Lit (VStr "u_frege"))
+               , Create (NewEntity 1) "person/name"      (Lit (VStr "Frege"))
+               , Create (NewEntity 1) "person/age"      (Lit (VInt 70)) ]
   let frege = wrTemps r M.! 1
-  getEntity h frege >>= print                -- now (from the khana)
-  query h "[:find ?n :where [?e :person/name ?n]]" [] >>= print    -- Datalog, as Datalevin reads it
-  _ <- seal h                                -- freeze the tail log into chunks
-  history h frege >>= mapM_ print            -- the past (from the events)
-  where schema = M.fromList [("person/name", identity (attr TString)), ("person/age", attr TLong)]
+  getEntity h frege >>= print
+  query h "[:find ?n :where [?e :person/name ?n]]" [] [RAttr "person/name"] >>= print
+  _ <- seal h
+  history h frege >>= mapM_ print
+  where schema = M.fromList [("person/name", attr TString), ("person/age", attr TLong)]
 ```
 
 `withHosi dir schema` is a shorter way to open, but it uses `defaultConfig`, which wants `datalevin-standalone.jar` in the place where you run, and `java`.
@@ -121,7 +124,7 @@ main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
 |---|---|
 | `write` | Create and Delete operations in one call. **All of them go in, or none.** |
 | `writeIf` | `write`, but only if some facts of **now** are still true. The check and the write happen under one lock. See "Writing only if". |
-| `writeMany` | Many batches with one append, one fsync, and one khana transaction. |
+| `writeMany` | Many independent batches with one append, one fsync, and one khana transaction; dependent batches run one after another under the same lock. |
 | `getEntity`, `query`, `queryCells` | Read **now**. |
 | `getEntities`, `queryMany`, `queryCellsMany` | Read **now**, many questions at once. |
 | `highest` | The *n* facts of one attribute with the largest values, from the end of its index; a page after a page. See "Order and cut". |
@@ -135,7 +138,7 @@ main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
 | `clean` | Let what `erase` took out go from the disk: write the chunks again without it, and make the khana a new file. |
 | `freeze` | Put a month that nobody has read or written for a while into one cold chunk. Does nothing unless `hcColdAfterMs` is set. |
 
-You can also use `Hosigraph.Events` alone, without a khana. The tests cover this. Which of its names are promised: see "What 0.1 promises".
+You can also use `Hosigraph.Internal.Events` alone, without a khana. The tests cover this. Which of its names are promised: see "What 0.1 promises".
 
 ## Order and cut, tuples, and words
 
@@ -146,7 +149,7 @@ For ordered pages with a continuation cursor, see [`indexPage` and the other rea
 ### `:order-by`, `:limit`, `:offset`
 
 ```haskell
-query h "[:find ?n ?a :where [?e :person/name ?n] [?e :person/age ?a] :order-by [?a :desc ?n] :limit 20 :offset 40]" []
+query h "[:find ?n ?a :where [?e :person/name ?n] [?e :person/age ?a] :order-by [?a :desc ?n] :limit 20 :offset 40]" [] [RAttr "person/name", RAttr "person/age"]
 ```
 
 They are Datalevin's, and they work for a **relation** find (`:find ?n ?a`) only. With `:find ?x .` or `:find [?x ...]` Datalevin 1.2.10 answers the whole set, in no order, and says nothing;
@@ -162,7 +165,7 @@ So narrow first (a window of ids or time, an author), and order and cut after. F
 
 ### `highest`: the newest *n*, without sorting all of them
 
-(`highest` and `highestIn` are **experimental** in 0.2: [the names](#the-names).)
+(`highest` and `highestIn` are still **experimental** in 0.3: [the names](#the-names).)
 
 ```haskell
 page1 <- highest h "note/at" Nothing 20                                          -- [Datom id "note/at" value], the largest value first
@@ -233,7 +236,8 @@ page2 <- highestIn h "note/by+at" keys (Just (place (last page1))) 20   -- the 2
 
 ```haskell
 schema = M.fromList [ ("doc/uuid", identity (attr TUuid)) ]
-write h [ Create (Tmp 1) "doc/uuid" (Lit (VUuid 0x01a21aecc46b7226 0xb63c5ab791b7584a)) ]
+write h [ Create (NewEntity 1) "doc/public-id" (Lit (VStr "d1"))
+        , Create (NewEntity 1) "doc/uuid" (Lit (VUuid 0x01a21aecc46b7226 0xb63c5ab791b7584a)) ]
 -- [:find ?e :where [?e :doc/uuid #uuid "01a21aec-c46b-7226-b63c-5ab791b7584a"]]
 ```
 
@@ -253,33 +257,29 @@ Values sort as their bytes do, so UUIDv7 values sort by time. hosigraph does not
 
 ```haskell
 schema = M.fromList
-  [ ("app/id",    identity (attr TString))
-  , ("user/name", attr TString)
+  [ ("user/name", attr TString)
   , ("post/by",   ref) ]
 
 cfg = defaultConfig { hcPrimaryKey = Just (PrimaryKey "app/id" TString) }
 
-write h
-  [ Create (Tmp 1) "app/id"    (Lit (VStr "u_frege"))
-  , Create (Tmp 1) "user/name" (Lit (VStr "Frege"))
-  , Create (Tmp 2) "app/id"    (Lit (VStr "p_001"))
-  , Create (Tmp 2) "post/by"   (Ref (Tmp 1)) ]
+r <- write h
+  [ Create (NewEntity 1) "app/id"    (Lit (VStr "u_frege"))
+  , Create (NewEntity 1) "user/name" (Lit (VStr "Frege"))
+  , Create (NewEntity 2) "app/id"    (Lit (VStr "p_001"))
+  , Create (NewEntity 2) "post/by"   (RefTo (NewEntity 1)) ]
 
-write h [ Create (Lookup "app/id" (VStr "u_frege")) "user/name" (Lit (VStr "Gottlob Frege")) ]
-getEntitiesByPrimaryId h [VStr "u_frege"]
+write h [ Create (Entity (wrTemps r M.! 1)) "user/name" (Lit (VStr "Gottlob Frege")) ]
 ```
 
-A host that already has its own ids (uuid text, ULIDs, slugs, account names…) can make them the public primary ids. The entity id inside hosigraph and the khana stays a 64-bit integer and is an internal detail; `Lookup` names the entity by a unique attribute instead.
+In 0.3 the default `Hosigraph` API is host-id-only. `Id` is the host value (a string or UUID, according to the configured primary key), never hosigraph's internal numeric entity id.
 
-* **Configure one shared id attribute:** `hcPrimaryKey = Just (PrimaryKey attr type)`, where the type is `TString` or `TUuid`. `openHosi` adds that attribute as `identity` (unique), so a world opened with the primary key and one opened without it are different schemas.
-* **A new entity carries its id in the same batch.** Every `Tmp` that has facts outside the primary-key attribute has exactly one literal primary-key fact. A batch without it, with two, or with one of the wrong type is a `WriteRejected` before anything is logged.
-* **The host chooses every value; hosigraph never makes one.** A second use of a value is refused by the unique attribute. The primary key cannot be changed or deleted (`Create` of a different value for an entity that already has one, and every `Delete` of it, are refused). An old entity that has none may be given one once, to move an old world.
-* **`[:lookup attr value]` names an existing entity in a write.** It can be the subject or the value of a reference. Hosigraph resolves it against the khana before the batch reaches the events; the events keep only internal ids, so they stay small and the primary-key index can be rebuilt. A lookup that names no entity is a `WriteRejected` and nothing is logged.
-* **Positive primary-id resolutions are cached in memory.** Committed writes and first lookups fill the map; because a primary id cannot change, a hit cannot go stale. `erase` clears the map. Misses are not cached. `hcPrimaryIdCacheEntries` bounds the map (100,000 entries by default); `Nothing` is unbounded and `Just 0` disables it. When it is full, the entry used longest ago goes; a miss is resolved from the khana again.
-* **Old worlds can be counted and migrated without exposing numeric ids.** `Hosigraph.Migration` reports how many live entities lack the primary id (`migrationStatus`) and can assign generated ids, caller-provided ids, or decimal-string forms of the old numeric ids (`migrateMissingPrimaryIds`, `migrateMissingPrimaryIdsProvided`, `migrateMissingPrimaryIdsAsNumericStrings`).
-* **The numeric-id API has an explicit escape hatch.** `Hosigraph` remains the compatibility API today and re-exports `Hosigraph.Internal.Raw`. Hosts that truly need numeric ids can import the internal module now; a later release can then make `Hosigraph` public-id-first without leaving them stranded.
-* **Reads:** `lookupPrimaryIds` / `getEntitiesByPrimaryId` use the configured attribute. `lookupIds` / `getEntitiesBy` do the same for any unique attribute. Through the C door, a read id and a write ref can be `[:lookup attr value]`; `open` takes `:primary-key {:attr :app/id :type :string}` (`:uuid` for a UUID).
-* **Where the internal number still appears:** raw query rows, pull results, history entries, datom pages and highest cursors are low-level shapes and still carry it. The primary-key door is for the ordinary entity operations above; it is not yet a translation layer over every low-level answer.
+* **Configure one shared id attribute:** `hcPrimaryKey = Just (PrimaryKey attr type)`, where the type is `TString` or `TUuid`. `openHosi` adds that attribute as a unique value when it is not declared.
+* **A new entity carries its public id in the same batch.** The host chooses every value; hosigraph never makes one. Primary ids cannot be changed or deleted.
+* **References are tagged when they appear as ordinary values.** A value read back is `VRef (Resolved id)`, or `VRef Unresolved` when the target cannot be named (usually erased). Write references use `RefTo`.
+* **Queries need result columns.** `RAttr` converts a column by its attribute schema, `REntity` converts an entity column, `RRaw` leaves it alone, and `RPull` converts pull trees recursively. In query text, an entity literal is `[:hosi/ref id]`; a bare long is an ordinary long.
+* **The internal number is still available, but not preferred.** The numeric-id API moved to `Hosigraph.Internal.Raw` for migration, diagnostics and recovery. It has no normal stability promise. `Hosigraph.Migration` and the `migrationStatus` / `migrateMissingPrimaryIds` / `migrateMissingPrimaryIdsProvided` helpers wrap the ordinary pre-0.3 migration path.
+* **Conversion caches are bounded.** Positive forward and reverse primary-id resolutions are cached in memory; `hcPrimaryIdCacheEntries` defaults to 100,000 entries, `Nothing` is unbounded, and `Just 0` disables caching. When a cache is full, the entry used longest ago goes. A cache miss is resolved again, so eviction never changes answers.
+* **The events do not change.** They still contain numeric internal ids, so 0.1/0.2 event files remain readable; the API conversion happens at the boundary and is cached/batched.
 
 ### Tuples: `tuple`
 
@@ -292,7 +292,7 @@ schema = M.fromList [ ("follow/from", ref), ("follow/to", ref)
 
 * **A tuple is never written.** `Create … "follow/pair" (Lit (VTuple …))` is a `BadArgument` before anything is logged, and any other value written to it is a `WriteRejected`, which leaves nothing in the log either.
 * **Reading:** `getEntity` shows it as `VTuple [Just (VInt 12), Just (VInt 34)]` (`Nothing` for a part that is not there). It can be asked for in the query text, `[?e :follow/pair [12 34]]`, or as an input, `[InScalar (VTuple [Just (VInt 12), Just (VInt 34)])]` with `[?e :follow/pair ?p]`.
-* **With `identity`, a pair is held once:** a second entity with the same pair is refused (`WriteRejected`), so "follow" can be written without looking first. **Write the parts of one entity in one batch.** While a part is missing the tuple is `[a nil]`, and two entities that are alike so far have the same tuple, so the second write is refused.
+* **With `identity` or `uniqueValue`, a pair is held once:** a second entity with the same pair is refused (`WriteUniqueViolation`), so "follow" can be written without looking first. The two uniqueness kinds have the same effect for hosigraph's writes here, because hosigraph allocates the numeric entity id before the khana is asked; `identity` is the form the guide and tests use ordinarily, while `uniqueValue` is also covered for hosts that need value uniqueness rather than identity semantics. **Write the parts of one entity in one batch.** While a part is missing the tuple is `[a nil]`, and two entities that are alike so far have the same tuple, so the second write is refused.
 * A tuple holds plain values, not a tuple, and has one value (not `many`). Datalevin's other tuples (a tuple of one type) are not exposed.
 * **Through the C door** a tuple is a vector with `nil` for a part that is missing (`[12 34]`). It is read (`get-entities`, the rows of a query), and asked for in an input (`[:scalar [12 34]]`) or in a condition of `write`; it is not written there either.
 * The parts are in the schema mark: another list of parts is another schema, and the khana is made again at the next open.
@@ -337,13 +337,18 @@ What hosigraph does with it:
 * **The events and the text are as written.** A `fulltext` attribute `note/body` is kept by the khana as an ordinary string attribute, and beside it `note/body.words` holds the words of that text, joined by a space; that one is the fulltext attribute, with Datalevin's default analyzer (which cuts at the space). A schema that has an attribute with that name is refused (`BadArgument`). The words follow every write (`Create`, `Delete`, `erase`), and `rebuildKhana` makes them again from the events.
 * **A search text is cut the same way**, in the query: a string written in it, or a scalar `:in` input (`[(fulltext $ :note/body "猫") …]`, `:in $ ?q`). Any other form of the text is refused. Both forms of the call (with an attribute, and `(fulltext $ ?q)`) work, with `{:top 5}` too.
 * **`clean` makes the khana again**, as it does for the JVM (see above).
-* **Several words are AND, within the best `:top`.** A text that the tokenizer cuts into several words finds the entities that have **all** of them, in any order, as whole words (`dog` is not found in `dogma`; a word said twice is one word). Datalevin's own search finds the ones that have *any* of them, so the call is sent as it is, with its `:top` (Datalevin's own: the best 10 when none is written), and the same query checks what it found: the words of the entity come back as `?v`, and one clause for each word asks whether it is one of them. So the answer is **the ones of the best `:top` (by Datalevin's relevance) that have every word**:
-  a small `:top` can give fewer than it, or none, while more entities that have every word are further down; a `:top` as big as the number of entities gives all of them (and then every entity that has any one of the words is scored: 1.2 s to 2.7 s on 50,000 notes with the native `dtlv`). One word is as before.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:aead26afbb2a7188aa82e2df2db57e283252da1e831c5c4c997502bbd71d8562 -->
+
+* **Several words are AND.** Datalevin searches for the full tokenized text. Each candidate must contain every requested whole word, in any order (so `dog` does not match `dogma`). Without a cutoff, the number of indexed word facts bounds the candidate search. An explicit `:top` or `:limit` cuts ranked candidates before the whole-word checks and can return fewer matches than requested.
+
+<!-- /coderabbit-ai-generated:v1 -->
   A word that Datalevin's analyzer drops from a search (an English stop word, `at`) is still asked for, since it is a word of the tokenizer. The call must be a clause of the query itself (inside `or`, `not` or any other form it is refused, not searched as if it were one word), and its rows `[[?e ?a ?v]]` (any of the three may be `_`, and a shorter row is fine; the checks add the variables `?fulltext-v1`, `?fulltext-p1`, ... to the query).
 * **What the call gives back:** `?a` is `note/body.words` and `?v` is the words (`"猫 動画"`), not the text; ask for the text with `[?e :note/body ?t]`. An `:in` input used by a `fulltext` call is the words in the whole query, not only there. `note/body.words` is also seen in `entity`, `datoms` and the counts.
 * **The default analyzer still works on the words:** it seems to drop English stop words (a search for `on` found nothing in a text that had it, `and onward`). The list was not looked at. (With several words, a stop word is still asked for: see above.)
 * **Not done:** the C door has no option for it (`:khana` and `:schema` only, no tokenizer); with `openHosiShared` the runtime that was lent keeps its own tokenizer and `hcTokenizer` is not looked at.
-* **Tried** with `KhanaDtlvRepl` (`dtlv` 1.2.11), by tests with a tokenizer made for them and by the Sudachi one of the example on 4,602 real notes. With `KhanaDatalevinJvm` it is written and the tests for it are written, and **were not run** (no JDK here).
+* **Tried** with `KhanaDtlvRepl` (`dtlv` 1.2.11), by tests with a tokenizer made for them and by the Sudachi one of the example on 4,602 real notes. The `KhanaDatalevinJvm` tokenizer tests have also run on Linux x86_64 with JDK 21 and Datalevin 1.2.10.
 
 ## Where "now" lives
 
@@ -374,20 +379,20 @@ cfg = defaultConfig { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datale
 * `KhanaDtlvRepl` starts `dtlv repl` at the first call and keeps it. It sends one form at a time (one call at a time, under a lock) and reads one line back;
   the form prints a string, so what comes back is one line however many newlines the value has. The connection stays open in the repl, so a call does not open and close the database.
   A value with a newline, the word `user> `, a lone parenthesis, a thousand characters or unicode in it comes back whole, and 20,000 facts go through in one write (tested).
-  `closeHosi` closes the connection and ends the repl. **If your process ends without `closeHosi`, the repl stays:** a `dtlv repl` with a database open was still there ten seconds after its input closed (it leaves at once when the connection was closed first), so it has to be killed by hand.
-  If the repl dies, that one call fails (a write fails with `WriteRejected`), and the next call starts a new one. Nothing is lost, because the khana can be built again from the events. This was tried with `kill -9`.
+  `closeHosi` closes the connection and ends the repl. A native `dtlv repl` with a database open may not leave when its input pipe closes, so hosigraph also starts a tiny POSIX watchdog: if the Haskell process disappears, the watcher ends the repl; when the repl exits normally, the watcher exits too.
+  If the repl dies or stops answering, that one call fails (a write fails with `KhanaFailed`), the process is put away, and the next call starts a new one. Nothing is lost, because the khana can be built again from the events. This was tried with `kill -9`.
   What the interpreter itself refuses (a form it cannot read) is said on standard error; hosigraph returns the first lines of it as the error.
-  **A call has no time limit**, as with the JVM: a repl that is alive and says nothing is waited for.
+  **A silent call has a generous five-minute limit**, in the repl and the JVM sidecar alike: after it the process is ended and that one call fails. Large transactions and rebuilds can still take minutes; configure external supervision if you expect longer operations.
 * `KhanaDtlvRepl` opens the khana with the same write-ahead log as the JVM (the same options) and writes with `transact-ack!`; `txlog/` is made, and the compacted copy that `clean` makes is taken through the repl too.
   An erased value stays in `txlog/` until `clean` and is in no file after it (the same test as the JVM's). Measured, a write is 0.235 ms with the log and 0.37 ms without (about 1.6 times; the JVM's is about 3 times).
   **The repl killed with `kill -9` after 200 acknowledged writes kept all 200** (three times). **Not tried: the power going off, or the operating system crashing**, with the relaxed profile.
 * `KhanaDatalevinJvm` talks to the JVM one line at a time. `closeHosi` ends it, and so does the end of your process.
-  If the JVM dies, that one call fails (a write fails with `WriteRejected`), and the next call starts a new JVM.
+  If the JVM dies or stops answering, that one call fails (a write fails with `KhanaFailed`), and the next call starts a new JVM.
   Nothing is lost, because the khana can be built again from the events.
 * `KhanaDatalevinJvm` (and, as above, `KhanaDtlvRepl`) opens the khana with Datalevin's **write-ahead log in the relaxed profile** (small segments, small retention), and writes with `transact-ack!`.
   A write waits for the log once, not for the log and LMDB's own sync as well; measured, one write per transaction is about 3 times faster (batches, `writeMany`, are the same speed).
   If the process dies, the khana may lose its last few writes; the folded seq is in the same transaction as the facts, so the next open sees that the khana is behind the tail log and folds the rest in.
-* The schema maps to the Datalevin schema (`:db/valueType`, `:db/cardinality`, `:db/unique`). `TAny` has no type.
+* The schema maps to the Datalevin schema (`:db/valueType`, `:db/cardinality`, `:db/unique`). `TAny` has no type. A typed attribute takes a value of that type exactly; in particular a bare string is not accepted for `TKeyword`, because Datalevin accepts it but indexes it incorrectly.
 * Your EDN Datalog goes to Datalevin as it is, and `pull` works in `queryCells`.
 
 ## Writing only if
@@ -396,9 +401,9 @@ Read-then-write has a hole: between your read and your write another writer can 
 from a "now" that is no longer there (two people press "like" at once, and one like is lost). `writeIf` closes it.
 
 ```haskell
-data Cond = Holds HosiId Keyword Value   -- this entity has this value for this attribute, now
-          | Lacks HosiId Keyword Value   -- ...does not have it
-          | Unset HosiId Keyword         -- ...has no value at all for this attribute
+data Cond = Holds Id Keyword Value   -- this entity has this value for this attribute, now
+          | Lacks Id Keyword Value   -- ...does not have it
+          | Unset Id Keyword         -- ...has no value at all for this attribute
 
 writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
 
@@ -406,7 +411,7 @@ writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
 bump h post = do
   [m] <- getEntities h [post]
   let n = case M.lookup "post/likes" m of Just [VInt k] -> k; _ -> 0
-  r <- writeIf h [Holds post "post/likes" (VInt n)] [Create (Id post) "post/likes" (Lit (VInt (n + 1)))]
+  r <- writeIf h [Holds post "post/likes" (VInt n)] [Create (Entity post) "post/likes" (Lit (VInt (n + 1)))]
   either (const (bump h post)) (const (pure ())) r
 ```
 
@@ -418,9 +423,9 @@ bump h post = do
 * Which one for which job: `Holds` is compare-and-set (a counter, a status that moves from A to B); `Lacks` is "if I have
   not done this yet" (a value in a many-attribute); `Unset` is "set it up once". "Create it if it is not there" needs none of them
   for a new entity: hosigraph gives the ids, and a `unique` attribute in the schema already refuses a second one.
-* Bad input is an exception, as in `write`: an empty batch, or a condition on a reserved id (up to 1), is `BadArgument`.
+* Bad input is an exception, as in `write`: an empty batch, or a condition whose public id does not resolve is `BadArgument`.
   If a condition fails and the batch is also bad, you hear about the condition first.
-* There is no `Tmp` in a condition: a new entity has no state to ask about.
+* There is no `NewEntity` in a condition: a new entity has no state to ask about.
 * `writeMany` has no conditions: a later batch may depend on what an earlier one did.
 * The check reads the same "now" that `getEntity` reads, so what you read and what the check sees can only differ
   if somebody wrote in between. That is what `Holds` is for.
@@ -453,12 +458,11 @@ rs <- writeMany h [ batch1, batch2, batch3 ]                   -- [Either HosiEr
 
 **Writing in groups**
 
-* `writeMany` gives the same result as one `write` for each batch. The batches stay separate: each one has its own `Tmp` names and its own IDs.
-  Most batches share one log append and one khana transaction. A batch that uses a lookup reference, or writes the primary key of an existing internal id, can depend on an earlier batch; when one appears, the batches run one after another under the same lock.
+* `writeMany` gives the same result as one `write` for each batch. The batches stay separate: each one has its own `NewEntity` names and its own IDs.
 * A bad batch (empty, or the reserved ID 1) becomes `Left (BadArgument …)` in its place. The others go in.
-* If the khana refuses the whole lot on the shared path, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
+* If the khana refuses the whole lot, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
   The good ones go in. Only the refused ones become `Left (WriteRejected …)`. The seq numbers of a refused batch are freed for the next one.
-* On the shared path, a seal that falls due happens once, after the last batch. Only that report has `wrSealed`. On the sequential path each batch reports what it sealed, as `write` does.
+* A seal that falls due happens once, after the last batch. Only that report has `wrSealed`.
 * If the system stops in the middle, the log keeps the first batches or none, **never half of a batch.**
 * There is no automatic grouping of `write` calls from many threads. That needs a use case with many writers.
 
@@ -544,8 +548,8 @@ A small program over `openHosiWith` (not in the repository): a world of 1,000 pe
   The lock is let go when the process dies, however it dies; a `lock` file left behind means nothing.
   It keeps two writers from overwriting each other's records in the tail log.
   Not promised: a directory on a network file system (`flock` may say yes to two machines), and Windows (there is no `System.Posix` there).
-  This is for writers and readers alike: **in 0.2 a world has one opener, and a second process cannot even read a world that the first one has open.**
-  A lock that readers share (for a backup, or an inspector) is not in 0.2; it is in `TODO.md`. To read a world that is open elsewhere, ask its owner for a `backup`, or copy `events/` while its owner is closed.
+  This is for writers and readers alike: **in 0.3 a world has one opener, and a second process cannot even read a world that the first one has open.**
+  A lock that readers share (for a backup, or an inspector) is not in 0.3; it is in `TODO.md`. To read a world that is open elsewhere, ask its owner for a `backup`, or copy `events/` while its owner is closed.
 
 ## A backup of an open world
 
@@ -560,29 +564,33 @@ moment, and none after it. The khana is not copied; that first open makes it fro
 * What `erase` took out and `clean` has not yet removed from the chunks is in the copy too.
 * To restore, copy `events/` into the directory of a world that is closed and has no `events/` or khana of its own.
 
+## Schema evolution and old facts
+
+The events do not store the schema. Opening with another schema folds the events again under it, but hosigraph does not coerce old values. A string fact written under `TString` is refused when the attribute later becomes `TKeyword`, and a text fact written where a composite tuple now stands is refused when the attribute later becomes `tuple`; the open stops with `SchemaRefused`, and the world can still be opened with the old schema. This strictness is deliberate: Datalevin 1.2.10 accepts a bare string for a keyword attribute, but the result is incorrectly indexed and can fail later with a Java `ClassCastException`. There is no automatic rewrite in 0.3: migrate by writing explicit new facts or a new world under the new schema.
+
 ## Errors
 
 A `HosiError` says which kind it is, so that you can answer it without reading the text. The C door tells the same kind as `{:error :kind ...}` (and as `HOSI_ERR_APP`).
 
 | `HosiError` | C door kind | What it says | What you do |
 |---|---|---|---|
-| `WriteRejected` | `write-rejected` | the batch was refused (for example a unique value that is taken); nothing was kept | change the batch |
+| `WriteRejected` | `write-rejected` | the batch was refused (for example a wrong type); nothing was kept | change the batch |
+| `WriteUniqueViolation` | `unique-violation` | a unique value is already held; the constructor carries the attribute and holder when the backend named them | read or choose another value, then retry |
+| `KhanaFailed` | `khana-failed` | the khana backend itself failed or stopped answering; nothing was kept | retry; check the backend process/installation |
 | `BadArgument` | `bad-argument` | the call itself is wrong: an empty batch, an id that is not an entity, a range that ends before it starts | change the call |
 | `Corrupt` | `corrupt` | a file does not match what its hash or format promises | stop; look at the world with `verify` |
 | `WorldBusy` | `world-busy` | the world is open already, in this process or another | close the other one, or try later. Nothing was touched |
 | `BackendMissing` | `backend-missing` | `dtlv`, or `java` and the Datalevin jar, is not where the config says | install it, or fix the path |
 | `SchemaRefused` | `schema-refused` | the khana cannot be made under this schema (a type that clashes with the data, a unique value that is not unique); nothing was changed | open again with the schema the world was made with |
 
-A khana that fails while it runs (the `dtlv` process, the repl or the JVM) is not a `HosiError` yet. It is a `DtlvError`, a bare string, and the C door tells it as `HOSI_ERR_INTERNAL`.
-So a backend that has failed cannot be told from a query that the caller wrote wrongly and that reached the khana (a Haskell caller's `query`; the C door reads the query first and refuses it as `parse-error`). Making it a kind of its own is in `TODO.md`.
+On writes, a khana backend that dies, cannot start, or stays silent is now `KhanaFailed`; a Datalevin unique constraint is `WriteUniqueViolation`. Caller-caused query and value errors outside writes are still not fully separated from backend failures; that remaining work is in `TODO.md`.
 
-## What 0.1 promises
+## What 0.3 promises
 
-hosigraph 0.1 was, and 0.2 still is, **an embedded database for one process on one machine, on a local disk.** It brings Datalevin along
+hosigraph 0.3 is **an embedded database for one process on one machine, on a local disk.** It brings Datalevin along
 (the `dtlv` program, or JDK 21 and the standalone jar), and the README says so on its first screen.
-**What 0.1.0 wrote, every 0.1.x and 0.2.x reads.** The names listed as stable stay. The rest may change.
-0.2 asks more of the khana (an order, tuples, words) and **nothing more of the files**: the fixture of 0.1.0 is opened by every build, and a schema that uses none of the new things is the schema it was, so its khana is not made again.
-The reason for this size: "local, one process" can be promised now. S3 brings failures of the network, which is a different promise (0.3).
+**What 0.1.0 and 0.2.x wrote, 0.3 reads.** The event format did not change; the API did. The default `Hosigraph` module now exposes host primary ids and hides internal numeric entity ids. The numeric-id API moved to `Hosigraph.Internal.Raw` and has no normal stability promise.
+S3 brings failures of the network, which is a different promise (0.4).
 
 ### The files
 
@@ -607,22 +615,22 @@ Not tried: a world written by a build *older* than 0.1.0 (0.0.1.0). Its chunks a
 
 ### The names
 
-`Hosigraph` lists them in the export list, in groups. Those **before the heading "Experimental"** are stable: within 0.2.x they are not removed, and what they mean does not change.
+`Hosigraph` lists them in the export list, in groups. Those **before the heading "Experimental"** are stable: within 0.3.x they are not removed, and what they mean does not change.
 New names, new fields in `HosiConfig`, in the reports and in `AttrSchema`, and new constructors of `HosiError` and of `Value` may come. So: build a config with `defaultConfig { … }`, and keep a catch-all case when you match an error.
 
 | | Names |
 |---|---|
-| **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `Val`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
-| **Experimental** (may change, or go, in a 0.2.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
-| **Not promised** | Every module other than `Hosigraph`. They are exposed so that the tests and tools can reach them. |
+| **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `WriteValue`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
+| **Experimental** (may change, or go, in a 0.3.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
+| **Not promised** | `Hosigraph.Internal.*`, including `Hosigraph.Internal.Raw`. `Internal.Raw` mirrors the numeric database model and is practically stable, but may change when the database changes. |
 
-One exception: `Hosigraph.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
+One exception: `Hosigraph.Internal.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
 The rest of that module (erase, freeze, rewrite, access stamps, the pieces the khana folds from) is the inside of `Hosigraph`.
 Whoever uses the events alone owns "now": there is no khana to keep in step with them.
 
 The C door (`hosigraph-abi`, `libhosi`) is not covered here. It was seen working on macOS only, and it has its own documents.
 
-### Not in 0.2
+### Not in 0.3
 
 S3, live serving of a backfill, distribution and sync, metrics, JSON-LD import, thaw and compression of cold chunks. Windows, and a directory on a network file system.
 
@@ -633,15 +641,15 @@ S3, live serving of a backfill, distribution and sync, metrics, JSON-LD import, 
 | Tail log | `events/tail.log`. One `write` is one record (length + CRC32). If a record is cut, hosigraph keeps what is before the cut and removes the rest. |
 | Hot chunk | `chunk.hosi`, `mphf.idx` and `filter.bin` in `events/chunks/<name>/`. One chunk for each kind and (creation) month. Nobody changes it. A chunk with no `filter.bin` is still read. |
 | ID | `(milliseconds since 2026-01-01) << 21 \| sequence number` (63 bits). The ID alone tells you the month. |
-| MPHF | A *minimal perfect hash*: it gives each known key its own slot, with no collisions. This one is PTHash-style and written for this project (`Hosigraph.Mphf`). Each slot has a 32-bit fingerprint and the position of the body, which `Probe` checks. |
+| MPHF | A *minimal perfect hash*: it gives each known key its own slot, with no collisions. This one is PTHash-style and written for this project (`Hosigraph.Internal.Mphf`). Each slot has a 32-bit fingerprint and the position of the body, which `Probe` checks. |
 | Lock | `events/lock`: empty. Held with `flock(2)` for as long as the world is open ("One opener at a time", under Limits). A file left behind means nothing. |
 | Manifest | `events/manifest`. Line 1 is JSON. Line 2 is `sha256:`. hosigraph writes a tmp file and replaces the manifest by a rename. A chunk that is not in the manifest is outside the world; hosigraph cleans it at open. A world that has ever erased something is `hosi-manifest/2`, and a build that knows only `/1` refuses it (it must not read it and show what was erased). A world that never erased is still written as `/1`, byte for byte as before. |
 | Cold chunk | A chunk made by `freeze`: the events of one (kind, month), in bigger blocks (`hcColdBlockEvents`, 4,096 events; a hot chunk has 256), **no `mphf.idx`**, and `"tier": "cold"` in the manifest. It is found by the footer and one block, as on the deep path. |
 | Erase record | `events/erase/<chunk>-<generation>.bin`, format `HOSIERS1`: the ids of that chunk that were erased, as sorted ranges (6 to 8 bytes for each scattered id; a whole day is one range of 28 bytes). The manifest lists it next to the chunk; it is not inside the chunk's directory and not in the chunk's hash, because it belongs to the world, not to the chunk. It goes when the chunk is written again (`clean`, `freeze`). |
 | Use of months | `events/access.json`: when each (kind, month) was last read or written. A hint for `freeze`. It exists only when `hcColdAfterMs` is set. |
-| Core material | `khana/` or `khana-dtlv/` (`Hosigraph.Khana`). Create becomes `Add`, Delete becomes `Retract`. The folded position (`folded-seq`) is in the same transaction. |
+| Core material | `khana/` or `khana-dtlv/` (`Hosigraph.Internal.Khana`). Create becomes `Add`, Delete becomes `Retract`. The folded position (`folded-seq`) is in the same transaction. |
 | Update | None. For an attribute with cardinality one, a newer Create wins. |
-| Binary Fuse filter | `filter.bin`: a 3-wise Binary Fuse filter with 16-bit prints over the entity ids of the chunk, written for this project (`Hosigraph.BinaryFuse`, after Graf and Lemire 2022). "Certainly not" is always right; "maybe" is wrong about 1 time in 65,536 for an id that is not there. |
+| Binary Fuse filter | `filter.bin`: a 3-wise Binary Fuse filter with 16-bit prints over the entity ids of the chunk, written for this project (`Hosigraph.Internal.BinaryFuse`, after Graf and Lemire 2022). "Certainly not" is always right; "maybe" is wrong about 1 time in 65,536 for an id that is not there. |
 | Zone map | The manifest keeps the month, the ID range, and the seq range of each chunk. `historyTrace` shows how many chunks it skipped. |
 
 The names of the file formats (`HOSICHK1`, `hosi-manifest/1`, `hosi.meta/folded-seq`) keep `hosi`.
@@ -720,7 +728,15 @@ r <- erase h [ EraseIds [post]                                       -- a post t
 ```
 
 One call is one new manifest, however many erasures it holds. The report (`EraseReport`) says the new erase generation, the chunks that were dropped whole,
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:05c1d2a745762f2117d8c16a62f36ebfe1014eff5ecaef23885b50f4adc59eb9 -->
+
 the chunks that got a record, how many facts left "now", and the ids that `EraseOwnedBy` found.
+
+When a public ID is erased, it can no longer name an owner in a separate call. To erase several levels together, use `EraseOwnedThrough [["post/author"], ["media/post"]] [account]` (ABI: `[:owned-through [[:post/author] [:media/post]] [account]]`). Each level scans the historical Create events for the IDs found at the previous level. The scan collects every level before the erase commits. Add `EraseIds [account]` if the account itself should also be removed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 * **By date.** An ID has its creation time in it, so a span of time is one range of IDs. "Date" is the time the *entity* was created, not the time of an event:
   an edit made today to an old post is in the old month, so erasing that month takes the whole post. Boundaries are UTC; the caller converts.
@@ -831,7 +847,7 @@ One machine (macOS arm64, GHC 9.10.3 -O1, local APFS), one run each, so these ar
 
 So a record is small, and asking it costs nothing next to reading a block. The slow part is building a set from random ids (it sorts a Haskell list); it happens once, when `erase` writes the record.
 
-**A made-up world through `Hosigraph.Events`** (no Datalevin; 50,000 entities, 4 events each, 100 owners, one month, a seal every 2,500 entities so 20 hot chunks; `sync` off, so the write time says nothing):
+**A made-up world through `Hosigraph.Internal.Events`** (no Datalevin; 50,000 entities, 4 events each, 100 owners, one month, a seal every 2,500 entities so 20 hot chunks; `sync` off, so the write time says nothing):
 
 | step | result |
 |---|---|
@@ -867,7 +883,7 @@ and says after every step what can be asked. Use it to know "can I query yet?" b
 
 ```haskell
 import Hosigraph
-import Hosigraph.Khana (khanaEntity, closeKhana)
+import Hosigraph.Internal.Khana (khanaEntity, closeKhana)
 
 (k, cov) <- backfillSince h "/path/to/a/new/directory" (2026, 10) $ \step khana -> do
   let c = bfCoverage step
@@ -927,7 +943,7 @@ Neither touches `hosigraph` or `takka`, and `hosigraph`, `takka` and `setu` stil
 The C interface is thin and does not change when an operation is added: `hosi_runtime_init`, `hosi_open`, `hosi_submit`, `hosi_cancel`, `hosi_close`,
 `hosi_runtime_shutdown`, `hosi_thread_done`, `hosi_abi_version`. A request is handed in with a number (an id the caller chooses) and a body, and is answered **once**,
 through a callback, with a status (`HOSI_OK`, `HOSI_ERR_APP`, ...) and a body. Both bodies are UTF-8 EDN, `{:op :write :args {...}}` going in and
-`{:ok ...}` or `{:error :write-rejected :message "..."}` coming back. The reserved operations `:ping` and `:abi` work on every connection, without a database.
+`{:ok ...}` or an error such as `{:error :write-rejected :message "..."}` / `{:error :unique-violation :message "..."}` coming back. The reserved operations `:ping` and `:abi` work on every connection, without a database.
 `open` takes EDN too (`{:dir ".." :schema {..} :config {..}}`) and returns a handle at once; the database starts on a thread of its own, and a failure to start
 is the answer of every request. A callback never runs on the thread that called `submit`, `cancel` or `close`, and `close` returns after all callbacks have returned.
 

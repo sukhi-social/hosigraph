@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               hosigraph-abi
-version:            0.0.1.0
+version:            0.3.0.0
 synopsis:           hosigraph through a C ABI (written by setu from one description)
 description:
   The door that other languages use to call hosigraph: a shared library (libhosi) whose C header,
@@ -17,6 +17,11 @@ extra-source-files:
   gen/include/hosi.h
   gen/cbits/hosi_abi.c
   test/abi_conformance.py
+  test/fixtures/legacy-rc2/events/manifest
+  test/fixtures/legacy-rc2/events/tail.log
+  test/fixtures/legacy-rc2/events/chunks/**/*.hosi
+  test/fixtures/legacy-rc2/events/chunks/**/*.idx
+  test/fixtures/legacy-rc2/events/chunks/**/*.bin
 
 common shared
   default-language: GHC2021

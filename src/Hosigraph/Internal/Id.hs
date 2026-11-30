@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Id
+-- Module      : Hosigraph.Internal.Id
 -- Description : Time-sortable ids. The id alone says which month an entity was created in.
 --
 -- > id = (milliseconds since 2026-01-01 UTC) << 21  |  sequence within that millisecond
@@ -8,7 +8,7 @@
 -- 42 + 21 = 63 bits, so it fits a positive 'Int64' (and the khana's entity id).
 -- Sorting by id is sorting by creation time, and 'idMonth' needs no lookup, which is
 -- what lets a point lookup skip every chunk of the wrong month (the zone map).
-module Hosigraph.Id
+module Hosigraph.Internal.Id
   ( Month, showMonth, parseMonth
   , Clock, systemClock
   , epochMs, idMs, idSeqNo, idMonth, describeId, makeId, idRangeBetween
@@ -22,7 +22,7 @@ import           Data.Time.Clock (UTCTime(..))
 import           Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import           Data.Time.Format (defaultTimeLocale, formatTime)
 
-import           Hosigraph.Event (HosiId)
+import           Hosigraph.Internal.Event (HosiId)
 
 -- | (year, month)
 type Month = (Int, Int)
