@@ -25,4 +25,7 @@ Application.put_env(:ecto_hosi, Ecto.Hosi.Test.Repo, config)
 # tests that look inside the stand-in only run on it; tests that need hosigraph's (missing) rules input
 # can be left out with `--exclude needs_rules_door`
 ExUnit.configure(exclude: if(real?, do: [:fake_only], else: [:real_only]))
-ExUnit.start()
+
+# On the real engine every test starts a JVM, and with several tests starting theirs at once, that alone
+# can pass ExUnit's 60 seconds on a busy machine.  `timeout:` of the Repo, which some tests check, is not this.
+ExUnit.start(timeout: if(real?, do: 180_000, else: 60_000))
