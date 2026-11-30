@@ -37,6 +37,7 @@ module Hosigraph.Internal.Khana.Dtlv
 import           Control.Exception
 import           Control.Monad
 import           Data.Char (isAlpha, isAlphaNum, isAscii, isSpace, ord)
+import           Data.List (foldl')
 import           Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (catMaybes)
@@ -139,7 +140,12 @@ dtlvTransact d ops0 = do
       _ -> throwIO (DtlvError msg)
   ops   <- wordsOps d ops0
   forms <- either (throwIO . DtlvError) pure (mapM opEdn ops)
-  void (runWithC True d (Just ("[" <> T.unwords forms <> "]")) ("(" <> transactFn d <> " c data) nil"))
+  -- Build the batch in one pass (T.concat, not n small concatenations: each <> of big texts copies the whole).
+  let dat = T.concat ("[" : go forms)
+      go []     = ["]"]
+      go [x]    = [x, "]"]
+      go (x:xs) = x : " " : go xs
+  void (runWithC True d (Just dat) ("(" <> transactFn d <> " c data) nil"))
 
 -- These are the three mismatches supported by the legacy recovery option.
 legacyCoercion :: Schema -> DtlvOp -> Bool
@@ -308,9 +314,12 @@ entityOf :: Edn -> IO (M.Map Keyword [Value])
 entityOf e = do
   rows <- asRows e
   ps <- forM rows $ \r -> case r of
-    [EKw a, v] -> (\x -> (Keyword a, [x])) <$> value v
+    [EKw a, v] -> (\x -> (Keyword a, x)) <$> value v
     _          -> bad ("an entity row: " ++ show r)
-  pure (M.fromListWith (flip (++)) ps)
+  -- Prepend each value to its bucket (O(1) per fact: the new list is always one item) and reverse once
+  -- at the end.  The old form, fromListWith (flip (++)), appended with ++ and was quadratic on
+  -- multi-value attributes.
+  pure (fmap reverse (foldl' (\m (a, x) -> M.insertWith (++) a [x] m) M.empty ps))
 
 -- | Several bodies in one round trip.  Each sees the same snapshot as @db@ (so the answers agree with
 -- each other, as they would inside one snapshot of the in-process khana); the answers come back in the order given.
