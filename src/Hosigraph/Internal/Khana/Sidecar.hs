@@ -128,8 +128,10 @@ stopSidecar sc = modifyMVar_ (scState sc) $ \st -> do
   forM_ st $ \live -> do
     _ <- try (exchange live "{:op :quit}") :: IO (Either SomeException Text)
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (killBackend (lProc live))
-    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+    let close = mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+    case gone of
+      Just _ -> close
+      Nothing -> killBackend (lProc live) close
   pure Nothing
 
 exchange :: Live -> Text -> IO Text
@@ -141,8 +143,8 @@ exchange live line = requestDeadline (lDeadline live) $ do
 -- | The JVM failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  killBackend (lProc live)
-  mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+  killBackend (lProc live) $
+    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
   pure ("the JVM stopped answering (" ++ takeWhile (/= '\n') (displayException e) ++ ")"

@@ -726,7 +726,15 @@ r <- erase h [ EraseIds [post]                                       -- a post t
 ```
 
 One call is one new manifest, however many erasures it holds. The report (`EraseReport`) says the new erase generation, the chunks that were dropped whole,
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:05c1d2a745762f2117d8c16a62f36ebfe1014eff5ecaef23885b50f4adc59eb9 -->
+
 the chunks that got a record, how many facts left "now", and the ids that `EraseOwnedBy` found.
+
+When a public ID is erased, it can no longer name an owner in a separate call. To erase several levels together, use `EraseOwnedThrough [["post/author"], ["media/post"]] [account]` (ABI: `[:owned-through [[:post/author] [:media/post]] [account]]`). Each level scans the historical Create events for the IDs found at the previous level. The scan collects every level before the erase commits. Add `EraseIds [account]` if the account itself should also be removed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 * **By date.** An ID has its creation time in it, so a span of time is one range of IDs. "Date" is the time the *entity* was created, not the time of an event:
   an edit made today to an old post is in the old month, so erasing that month takes the whole post. Boundaries are UTC; the caller converts.

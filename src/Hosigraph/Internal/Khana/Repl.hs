@@ -42,6 +42,7 @@ import           Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
+import           System.Info (os)
 import           System.IO
 import           System.Process
 import           Hosigraph.Internal.Khana.Process (defaultRequestMicros, killBackend, requestDeadline)
@@ -130,8 +131,10 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
   forM_ st $ \live -> do
     mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live]
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (killBackend (lProc live))
-    hClose (lOut live) `catch` \(_ :: IOException) -> pure ()
+    let close = mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lOut live]
+    case gone of
+      Just _ -> close
+      Nothing -> killBackend (lProc live) close
   pure Nothing
 
 -- | Write one form (a newline ends it), and read to the prompt.  If the answer is empty, what the repl said on
@@ -176,8 +179,8 @@ readToPrompt h = go [lf] lf
 -- | The repl failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  killBackend (lProc live)
-  mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+  killBackend (lProc live) $
+    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
   pure ("the repl stopped answering (" ++ takeWhile (/= '\n') (displayException e) ++ ")"
@@ -204,7 +207,7 @@ start r = do
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (DtlvReplError "could not open the pipes")
     Left (e :: IOException)            -> throwIO (DtlvReplError ("cannot start " ++ show (drExe r) ++ ": " ++ show e))
-  startWatchdog ph
+  when (os /= "mingw32") $ startWatchdog ph `catch` \(_ :: IOException) -> pure ()
   forM_ [hin, hout, herr] $ \h -> hSetBinaryMode h True
   hSetBuffering hin (BlockBuffering Nothing)
   hSetBuffering hout NoBuffering

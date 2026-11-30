@@ -272,6 +272,17 @@ codecTests :: [Test]
 codecTests =
   [ ("codec: a value goes out and comes back", prop 500 $ forAll genValue $ \v -> fromEdn (toEdn v) == Right v)
 
+  , ("codec: tuples cannot be confused with wire tags", do
+      let tuples = [ VTuple [Just (VKw "hosi/ref"), Just (VStr "owner")]
+                   , VTuple [Just (VKw "hosi/unresolved")]
+                   , VTuple [Just (VStr "hosi/ref"), Just (VStr "owner")]
+                   , VTuple [Just (VKw "hosi/tuple"), Just (VTuple [Nothing])]
+                   , VTuple [Just (VKw "pull"), Nothing] ]
+      forM_ tuples $ \v -> do
+        check "reserved heads use the escape form" (case toEdn v of EVec [EKw "hosi/tuple", EVec _] -> True; _ -> False)
+        checkEq "round trips without becoming a reference" (Right v) (fromEdn (toEdn v))
+      checkEq "ordinary tuples keep their shape" (edn "[\"alice\" 42]") (toEdn (VTuple [Just (VStr "alice"), Just (VInt 42)])))
+
   , ("codec: an op is read as written", do
       checkEq "create" (Right (Create (NewEntity 1) "person/name" (Lit (VStr "Frege")))) (fromEdn (edn "[:create [:tmp 1] :person/name \"Frege\"]"))
       checkEq "delete a reference" (Right (Delete (Entity (IdStr "u7")) "person/friend" (RefTo (NewEntity 2)))) (fromEdn (edn "[:delete \"u7\" :person/friend [:ref [:tmp 2]]]"))
@@ -767,6 +778,10 @@ jsonTests =
         "{:op :erase :args {:erasures [[:owned-by [:a/owner] [\"u5\"]] [:between 1 2]]}}"
       readsAs plain "{\"op\":\"migrate-primary-ids\",\"args\":[\"provided\",[\"u1\",\"u2\"]]}"
         "{:op :migrate-primary-ids :args [:provided [\"u1\" \"u2\"]]}")
+
+  , ("json: string-headed tuple, escaped tuple and reference inputs remain distinct", do
+      readsAs plain "{\"op\":\"query-many\",\"args\":{\"queries\":[{\"q\":\"[:find ?x :in $ ?x]\",\"inputs\":[[\"scalar\",[\"alice\",42]],[\"scalar\",[\"hosi/tuple\",[\":hosi/ref\",\"owner\"]]],[\"scalar\",[\"hosi/ref\",\"owner\"]]],\"columns\":[[\"raw\"]]}]}}"
+        "{:op :query-many :args {:queries [{:q \"[:find ?x :in $ ?x]\" :inputs [[:scalar [\"alice\" 42]] [:scalar [:hosi/tuple [:hosi/ref \"owner\"]]] [:scalar [:hosi/ref \"owner\"]]] :columns [[:raw]]}]}}")
 
   , ("json: a value that starts with a colon is a keyword; ::x is the string :x", do
       readsAs plain "{\"op\":\"write\",\"args\":{\"ops\":[[\"create\",\"u1\",\"a/m\",\":calm\"],[\"create\",\"u1\",\"a/s\",\"::x\"],[\"create\",\"u1\",\"a/t\",\"plain\"]]}}"

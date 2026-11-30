@@ -2608,6 +2608,24 @@ hosiTests be =
         check "history has public subject ids" (all ((== frege) . P.evId) evs)
         check "history reference is unresolved after erase" (P.VRef P.Unresolved `elem` map P.evVal evs))
 
+  , ("public ownership erase scans both levels and retains names without a cache", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString)
+                               , hcPrimaryIdCacheEntries = Just 0 }
+          owner = P.IdStr "owner"
+          child = P.IdStr "child"
+          leaf = P.IdStr "leaf"
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \h -> do
+        _ <- P.write h [
+          P.Create (P.NewEntity n) "person/public-id" (P.Lit (P.VStr name))
+          | (n, name) <- zip [1..] ["owner", "child", "leaf"] ]
+        _ <- P.write h [ P.Create (P.Entity child) "person/friend" (P.RefTo (P.Entity owner))
+                       , P.Create (P.Entity leaf) "person/friend" (P.RefTo (P.Entity child)) ]
+        rr <- P.erase h [P.EraseOwnedThrough [["person/friend"], ["person/friend"]] [owner]]
+        checkEq "erase reports both names" (sortOn show [child, leaf]) (sortOn show (P.erOwned rr))
+        checkEq "only the owner remains" [True, False, False] =<< P.entityExists h [owner, child, leaf]
+        checkEq "the khana agrees with the log" [] =<< P.verify h)
+
   , ("0.3 migration assigns missing primary ids without exposing numeric ids", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       h0 <- openHosiWith (cfgWith clock) dir schema
@@ -4502,10 +4520,55 @@ writeQueueTests be =
       closeWriteQueue q)
   ]
 
+-- The proxy waits for a successful Java reply, then replaces it once.
+-- This makes the ambiguous-commit case deterministic without a five-minute sleep.
+lostAckTest :: FilePath -> FilePath -> Test
+lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before it is reused", withTmp $ \dir -> do
+  python <- findExecutable "python3"
+  case python of
+    Nothing -> check "the JVM fault test requires python3" False
+    Just exe -> do
+      let proxy = dir </> "java-proxy"
+      writeFile proxy $ unlines
+        [ "#!" ++ exe
+        , "import subprocess, sys"
+        , "with subprocess.Popen([" ++ show java ++ ", *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:"
+        , "    out = sys.stdout.buffer"
+        , "    for hello in child.stdout:"
+        , "        out.write(hello); out.flush()"
+        , "        if b'{:ready true}' in hello:"
+        , "            break"
+        , "    for line in sys.stdin.buffer:"
+        , "        child.stdin.write(line); child.stdin.flush()"
+        , "        reply = child.stdout.readline()"
+        , "        if b'drop-ack-marker' in line and b'{:ok ' in reply:"
+        , "            reply = b'lost acknowledgement' + bytes([10])"
+        , "        out.write(reply); out.flush()"
+        , "    child.stdin.close()" ]
+      perms <- getPermissions proxy
+      setPermissions proxy perms { executable = True }
+      let cfg = backendCfg (KhanaDatalevinJvm proxy jar)
+      bracket (openHosiWith cfg (dir </> "world") schema) closeHosi $ \h -> do
+        r <- write h [Create (Tmp 1) "person/tag" (Lit (VStr "retained"))]
+        let entity = wrTemps r M.! 1
+            bad = [Create (Id entity) "person/tag" (Lit (VStr "drop-ack-marker"))]
+            refused (Left (KhanaFailed m)) = "lost acknowledgement" `isInfixOf` m
+            refused _ = False
+        single <- try (write h bad)
+        check "single write returned the exchange failure" (refused single)
+        checkEq "first read repairs the unlogged fact" (Just [VStr "retained"]) . M.lookup "person/tag" =<< getEntity h entity
+        many <- writeMany h [bad, [Create (Id entity) "person/tag" (Lit (VStr "another unacknowledged fact"))]]
+        check "ambiguous shared batch is not retried" (length many == 2 && all refused many)
+        _ <- write h [Create (Id entity) "person/tag" (Lit (VStr "next write"))]
+        checkEq "the next write did not inherit ghost facts" (Just [VStr "next write", VStr "retained"])
+          . fmap sort . M.lookup "person/tag" =<< getEntity h entity
+        checkEq "rebuild agrees" [] =<< verify h)
+
 jvmTests :: FilePath -> FilePath -> [Test]
 jvmTests java jar =
   writeQueueTests (KhanaDatalevinJvm java jar) ++
   regionsTests (KhanaDatalevinJvm java jar) ++
+  [ lostAckTest java jar | os /= "mingw32" ] ++
   [ ("fulltext: words are found (letters and digits, lower-cased; Han, kana and hangul by pairs); an erased note is found no more, and clean leaves its words in no file", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = (backendCfg (KhanaDatalevinJvm java jar)) { hcClock = clock }

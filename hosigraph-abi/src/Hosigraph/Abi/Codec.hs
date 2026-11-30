@@ -88,6 +88,7 @@ instance FromEdn P.Value where
     EUuid a b -> Right (P.VUuid a b)
     EVec [EKw "hosi/ref", x] -> P.VRef . P.Resolved <$> fromEdn x
     EVec [EKw "hosi/unresolved"] -> Right (P.VRef P.Unresolved)
+    EVec [EKw "hosi/tuple", EVec xs] -> P.VTuple <$> mapM part xs
     EVec xs  -> P.VTuple <$> mapM part xs
     _        -> Left "not a value"
     where
@@ -101,10 +102,20 @@ instance ToEdn P.Value where
     P.VStr t    -> EStr t
     P.VBool b   -> EBool b
     P.VKw k     -> toEdn k
-    P.VTuple xs -> EVec (map (maybe ENil toEdn) xs)
+    P.VTuple xs ->
+      let parts = map (maybe ENil toEdn) xs
+      in case parts of
+        EKw tag : _ | reservedTupleHead tag ->
+          EVec [EKw "hosi/tuple", EVec parts]
+        EStr tag : _ | reservedTupleHead (T.dropWhile (== ':') tag) ->
+          EVec [EKw "hosi/tuple", EVec parts]
+        _ -> EVec parts
     P.VUuid a b -> EUuid a b
     P.VRef (P.Resolved i) -> EVec [EKw "hosi/ref", toEdn i]
     P.VRef P.Unresolved   -> EVec [EKw "hosi/unresolved"]
+
+reservedTupleHead :: Text -> Bool
+reservedTupleHead tag = tag `elem` ["hosi/ref", "hosi/unresolved", "hosi/tuple", "pull"]
 
 -- | A bare string or UUID names an existing entity; @[:tmp n]@ is a batch-local placeholder.
 instance FromEdn P.Ref where
@@ -186,6 +197,8 @@ instance FromEdn P.Erasure where
     EVec [EKw "between", a, b] -> P.EraseBetween <$> time a <*> time b
     EVec [EKw "owned-by", attrs, owners] ->
       (\as os -> P.EraseOwnedBy as os Nothing) <$> fromEdn attrs <*> fromEdn owners
+    EVec [EKw "owned-through", levels, owners] ->
+      P.EraseOwnedThrough <$> fromEdn levels <*> fromEdn owners
     EVec [EKw "owned-by-between", attrs, owners, a, b] ->
       (\as os from to -> P.EraseOwnedBy as os (Just (from, to))) <$> fromEdn attrs <*> fromEdn owners <*> time a <*> time b
     _ -> Left "not an erasure"

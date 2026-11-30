@@ -37,7 +37,7 @@ module Hosigraph
   ) where
 
 import           Control.Exception (bracket, throwIO)
-import           Control.Monad (forM_, unless, void, when)
+import           Control.Monad (forM_, unless, when)
 import           Data.IORef
 import           Data.Int (Int64)
 import           Data.List (nub)
@@ -825,6 +825,7 @@ data Erasure
   | EraseRange Id Id
   | EraseBetween UTCTime UTCTime
   | EraseOwnedBy [Keyword] [Id] (Maybe (UTCTime, UTCTime))
+  | EraseOwnedThrough [[Keyword]] [Id] -- ^ Scan each ownership level before erasing any of them.
   deriving (Eq, Show)
 
 data EraseReport = EraseReport
@@ -871,6 +872,7 @@ rawErasure h e = case e of
   EraseOwnedBy attrs owners window -> do
     found <- resolveIds h owners
     pure (Raw.EraseOwnedBy attrs (map (found M.!) (filter (`M.member` found) owners)) window)
+  EraseOwnedThrough levels owners -> Raw.EraseOwnedThrough levels <$> resolveEraseIds h owners
 
 -- | Erase entities named by public ids.  Owned ids are reverse-resolved before the erase commits,
 -- because their public names cannot be recovered from the khana afterwards.  The reverse cache is
@@ -878,8 +880,9 @@ rawErasure h e = case e of
 erase :: Hosi -> [Erasure] -> IO EraseReport
 erase h es = do
   raw <- mapM (rawErasure h) es
-  rr <- Raw.eraseWithAudit (hRaw h) raw (\owned -> void (requireEraseBackIds h owned))
-  owned <- reverseIds h (Raw.erOwned rr)
+  audit <- newIORef M.empty
+  rr <- Raw.eraseWithAudit (hRaw h) raw (\ids -> requireEraseBackIds h ids >>= writeIORef audit)
+  owned <- readIORef audit
   atomicModifyIORef' (hIdsBack h) (\old -> (clearLru old, ()))
   pure (EraseReport (Raw.erGeneration rr) (Raw.erDropped rr) (Raw.erRecorded rr) (Raw.erRetracted rr)
                     [ pid | n <- Raw.erOwned rr, Just pid <- [M.lookup n owned] ])

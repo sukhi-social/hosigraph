@@ -2,6 +2,7 @@
 {-# LANGUAGE CPP #-}
 module Hosigraph.Internal.Khana.Process (killBackend, requestDeadline, defaultRequestMicros) where
 
+import Control.Concurrent (forkIO)
 import Control.Exception (throwIO)
 import Control.Monad (void)
 import System.Process
@@ -13,8 +14,8 @@ import System.IO.Error (catchIOError, isDoesNotExistError)
 
 -- The backend owns a new process group, including children of a launcher.
 -- Kill it before closing pipes: closing a buffered writer can itself block.
-killBackend :: ProcessHandle -> IO ()
-killBackend ph = do
+killBackend :: ProcessHandle -> IO () -> IO ()
+killBackend ph closePipes = do
 #ifdef mingw32_HOST_OS
   terminateProcess ph
 #else
@@ -22,7 +23,10 @@ killBackend ph = do
   mapM_ (\p -> signalProcessGroup sigKILL p `catchIOError` \e ->
                  if isDoesNotExistError e then pure () else ioError e) pid
 #endif
-  void (waitForProcess ph)
+  exited <- timeout (5 * 1000000) (waitForProcess ph)
+  case exited of
+    Just _ -> closePipes
+    Nothing -> void (forkIO (void (waitForProcess ph) >> closePipes))
 
 defaultRequestMicros :: Int
 defaultRequestMicros = 5 * 60 * 1000000

@@ -17,6 +17,8 @@
 --           @nil@ for a missing part, is a tuple (what a @:tuple@ attribute holds: read, and asked for,
 --           never written).  A query that compares with an attribute of type @:uuid@ must say that its
 --           value is a UUID, in the text or in an input: a string is not read as one there.
+--           A tuple with a reserved head uses @[:hosi/tuple [parts ...]]@. Ordinary tuples
+--           retain their vector form.
 -- [id]      the host-owned primary id of an entity: a string or a UUID, according to @:primary-key@.
 --           Internal numeric entity ids are not part of this contract.
 -- [ref]     an entity: its id, or @[:tmp 1]@ for one this batch makes; the answer of @write@ says
@@ -156,7 +158,7 @@ api = Api
 -- entity does not have yet.  (It is read, and asked for by a query or a condition; it is never written, so 'tyVal'
 -- has none.)
 tyValue :: Ty
-tyValue = TUnion (tyScalars ++ [tyRefTarget, TVec (TOpt TAny)])
+tyValue = TUnion (tyScalars ++ [tyRefTarget, tyEscapedTuple, TVec (TOpt TAny)])
 
 -- | The values that are not tuples.
 tyScalars :: [Ty]
@@ -167,6 +169,9 @@ tyId :: Ty
 tyId = TUnion [TStr, TUuid]
 
 -- | A reference read back where an ordinary scalar is also possible.
+tyEscapedTuple :: Ty
+tyEscapedTuple = TTag [Variant "hosi/tuple" [TVec (TOpt TAny)]]
+
 tyRefTarget :: Ty
 tyRefTarget = TTag [Variant "hosi/ref" [tyId], Variant "hosi/unresolved" []]
 
@@ -204,7 +209,7 @@ tyInput = TTag
 -- | A cell of a row: a value, or a pulled tree (the tree is not described further).  A tuple whose first part is the
 -- keyword @:pull@ cannot be told from a pull by its look.
 tyCell :: Ty
-tyCell = TUnion (tyScalars ++ [tyRefTarget, TTag [Variant "pull" [TAny]], TVec (TOpt TAny)])
+tyCell = TUnion (tyScalars ++ [tyRefTarget, tyEscapedTuple, TTag [Variant "pull" [TAny]], TVec (TOpt TAny)])
 
 tyResultColumn :: Ty
 tyResultColumn = TTag [Variant "raw" [], Variant "entity" [], Variant "attr" [TKw], Variant "pull" []]
@@ -264,6 +269,7 @@ tyErasure = TTag
   , Variant "span"             [tyId, tyId]                       -- creation order, first to last inclusive
   , Variant "between"          [TInt, TInt]                       -- every entity created in the time span
   , Variant "owned-by"         [TVec TKw, TVec tyId]              -- attributes, owners: whatever has one of them with an owner as its value
+  , Variant "owned-through" [TVec (TVec TKw), TVec tyId]
   , Variant "owned-by-between" [TVec TKw, TVec tyId, TInt, TInt]  -- ...and was created in the time span
   ]
 

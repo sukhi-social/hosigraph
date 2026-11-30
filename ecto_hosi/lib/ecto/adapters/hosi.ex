@@ -543,7 +543,7 @@ defmodule Ecto.Adapters.Hosi do
     meta = Backend.with_timeout(meta, opts)
     {id, locks} = split_filters(filters)
     changes = field_values(meta, fields, keep_nil: true)
-    entity = Backend.read_one(meta, id)
+    entity = if id > 1, do: Backend.read_one(meta, id), else: %{}
 
     if Change.reachable?(view, entity) do
       {ops, conds} = Change.update(meta, id, entity, changes)
@@ -575,7 +575,7 @@ defmodule Ecto.Adapters.Hosi do
     view = view!(meta, row)
     meta = Backend.with_timeout(meta, opts)
     {id, locks} = split_filters(filters)
-    entity = Backend.read_one(meta, id)
+    entity = if id > 1, do: Backend.read_one(meta, id), else: %{}
 
     if Model.member?(view, entity) do
       case Delete.plan(meta, view, [{id, entity}]) do

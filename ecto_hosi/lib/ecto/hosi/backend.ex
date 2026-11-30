@@ -124,7 +124,7 @@ defmodule Ecto.Hosi.Backend do
 
     case meta.backend.query_many(meta.conn, [req]) do
       {:ok, [rows]} ->
-        rows = if public?(meta), do: decode_value(rows), else: rows
+        rows = if public?(meta), do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end), else: rows
         {:ok, rows}
 
       {:ok, other} ->
@@ -305,6 +305,7 @@ defmodule Ecto.Hosi.Backend do
 
   # Only explicit entity markers are converted inside values. A plain integer is often an ordinary
   # long attribute and must stay a long.
+  defp encode_nested([:"hosi/tuple", parts]), do: [:"hosi/tuple", Enum.map(parts, &encode_nested/1)]
   defp encode_nested([:"hosi/ref", id]) when is_integer(id), do: [:"hosi/ref", PublicId.wire(id)]
   defp encode_nested(values) when is_list(values), do: Enum.map(values, &encode_nested/1)
 
@@ -382,6 +383,7 @@ defmodule Ecto.Hosi.Backend do
     |> Map.new(fn {attr, values} -> {attr, Enum.map(values, &decode_value/1)} end)
   end
 
+  defp decode_value([:"hosi/tuple", parts]), do: Enum.map(parts, &decode_value/1)
   defp decode_value([:"hosi/unresolved"]), do: nil
   defp decode_value([:"hosi/ref", id]) when is_binary(id), do: PublicId.read!(id)
   defp decode_value(values) when is_list(values), do: Enum.map(values, &decode_value/1)
@@ -472,19 +474,33 @@ defmodule Ecto.Hosi.Backend do
     attr_vars =
       for [_, attr, {:symbol, "?" <> _ = var}] <- where, is_atom(attr), into: %{}, do: {var, attr}
 
-    for {:symbol, "?" <> _ = var} <- Map.get(sec, :find, []) do
-      cond do
-        var in entity_vars -> [:entity]
-        attr = attr_vars[var] -> [:attr, attr]
-        true -> [:raw]
+    items =
+      case Map.get(sec, :find, []) do
+        [[{:symbol, "?" <> _} | _] = items] -> items
+        items -> items
+      end
+
+    for item <- items, item not in [{:symbol, "."}, {:symbol, "..."}] do
+      case item do
+        {:symbol, "?" <> _ = var} ->
+          cond do
+            var in entity_vars -> [:entity]
+            attr = attr_vars[var] -> [:attr, attr]
+            true -> [:raw]
+          end
+
+        _ ->
+          [:raw]
       end
     end
   end
 
+  defp sections(form) when is_map(form), do: form
+
   defp sections(form) do
     form
     |> Enum.reduce({nil, %{}}, fn
-      k, {_, acc} when k in [:find, :in, :where] -> {k, Map.put(acc, k, [])}
+      k, {_, acc} when k in [:find, :in, :where, :with, :"order-by", :limit, :offset] -> {k, Map.put(acc, k, [])}
       x, {k, acc} -> {k, Map.update!(acc, k, &(&1 ++ [x]))}
     end)
     |> elem(1)
