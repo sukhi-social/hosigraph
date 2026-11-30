@@ -30,25 +30,17 @@
 * **UUIDs:** a value (`VUuid`), an attribute type (`TUuid`, `:uuid` through the C door), `#uuid "..."` in EDN and in queries, `{"type":"uuid","value":"..."}` in JSON, `{:uuid, "..."}` in Elixir. [The guide](docs/guide.md#uuids-tuuid).
 * **Host primary ids:** `hcPrimaryKey` makes a string or UUID attribute the public primary key of new entities; `[:lookup attr value]` names an entity in a write or through the C door without exposing the internal numeric id. Positive public-id→internal-id resolutions use Datalevin's AVE index and are cached in memory; a full cache forgets the entry used longest ago, and `erase` invalidates them. [The guide](docs/guide.md#host-ids-the-primary-key).
 * **`hosi` (Elixir): `write`, `write_many`, `erase` and `clean` take `timeout:`.** When it runs out the call exits, and the write goes on without the caller.
+* **Ordered reads:** `indexPage` (Haskell), `index-page` (EDN), and `Hosi.index_page` (Elixir) page one attribute or merge the selected keys of a tuple. Both return a continuation cursor only when there is another entry. Elixir also has `query` and `query_cells` for single Datalog queries. [Read paths](docs/reads.md).
 
 ### Changed (visible to a host)
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:986ba269df065591be182a6e1cbe0cccc7b6d42e496ceb55ba37d0f245b279df -->
-
+* **Ordered Datalog queries:** simple descending pages over a long attribute can use a direct AVE seek, or a merge of key ranges when the query supplies keys and a matching tuple already exists. [Eligible patterns](docs/reads.md#automatic-index-paths-for-datalog).
 * **Upgrade from before rc.2:** new writes enforce schema types. Older logs can contain integers in double attributes, floats in long attributes, or strings in keyword attributes. Opening an intact khana can succeed even though verification or rebuilding refuses those events. Back up the closed world first. To recover, open a copy with the original schema and `hcLegacyReplay = True` in the Haskell configuration, then run `verify`. This replays the original values with Datalevin’s old coercions, including its unreliable keyword indexing. The log is unchanged, so keep the option for future rebuilds or export normalized facts to a new world. New writes remain strict.
 
 <!-- /coderabbit-ai-generated:v1 -->
 * **Write failures are more specific:** a backend unique constraint is `WriteUniqueViolation` (`unique-violation` through the ABI) instead of an unclassified `WriteRejected`, and khana process failure or silence is `KhanaFailed` (`khana-failed`) on writes.
 * **Resident khanas cannot wait forever:** a silent `dtlv repl` or JVM sidecar call fails after five minutes and is restarted on the next call. Native `dtlv repl` processes also get a best-effort POSIX watchdog if the host process dies without `closeHosi`.
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:12b86df9e9ac097677caccdde05884821a29bb5d62c1b7f0c2b46ad0d9f6b8f5 -->
-
 * **Multi-word fulltext:** searches use the complete tokenized text, including when the first word is a stop word. Without a cutoff the candidate queue is bounded by the indexed word facts. Explicit cutoffs and other search options are preserved.
-
-<!-- /coderabbit-ai-generated:v1 -->
 * **`Value` has a constructor more, `VUuid`, `ValueType` one more, `TUuid`, and `Takka.Edn.Edn` one more, `EUuid`.** Keep a catch-all case.
 * **A typed attribute refuses a UUID**, and a `TUuid` attribute refuses everything else (`WriteRejected`, before anything is logged; a wrong condition of `writeIf` is a `BadArgument`).
 * `takka` is `0.2.0.0`.

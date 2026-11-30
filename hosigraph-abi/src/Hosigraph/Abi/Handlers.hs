@@ -37,6 +37,7 @@ data Backend = Backend
   , bGetEntities    :: [P.Id] -> IO [M.Map P.Keyword [P.Value]]
   , bHighest        :: P.Keyword -> Maybe (P.Value, P.Id) -> Int -> IO [P.Datom]
   , bHighestIn      :: P.Keyword -> [P.Value] -> Maybe (P.Value, P.Id) -> Int -> IO [P.Datom]
+  , bIndexPage      :: P.IndexSource -> Maybe P.IndexCursor -> Int -> IO P.IndexPage
   , bQueryMany      :: [(Text, [P.Input], [P.ResultColumn])] -> IO [[[P.Value]]]
   , bQueryCellsMany :: [(Text, [P.Input], [P.ResultColumn])] -> IO [[[P.Cell]]]
   , bHistory        :: P.Id -> IO [P.Event]
@@ -54,7 +55,7 @@ data Backend = Backend
 realBackend :: P.Hosi -> Backend
 realBackend h = Backend
   { bWrite = P.writeIf h, bWriteMany = P.writeMany h, bSeal = P.seal h, bBackup = P.backup h
-  , bGetEntities = P.getEntities h, bHighest = P.highest h, bHighestIn = P.highestIn h, bQueryMany = P.queryMany h, bQueryCellsMany = P.queryCellsMany h
+  , bGetEntities = P.getEntities h, bHighest = P.highest h, bHighestIn = P.highestIn h, bIndexPage = P.indexPage h, bQueryMany = P.queryMany h, bQueryCellsMany = P.queryCellsMany h
   , bHistory = P.history h, bHistoryTrace = P.historyTrace h
   , bVerify = P.verify h, bStats = P.stats h, bRebuildKhana = P.rebuildKhana h
   , bErase = P.erase h, bClean = P.clean h, bFreeze = P.freeze h
@@ -67,7 +68,7 @@ realBackend h = Backend
 -- (the reserved @ping@ and @abi@ are the dispatcher's, and still answer).
 unattached :: Backend
 unattached = Backend
-  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bQueryMany = no1
+  { bWrite = \_ _ -> no0, bWriteMany = no1, bSeal = no0, bBackup = no1, bGetEntities = no1, bHighest = \_ _ _ -> no0, bHighestIn = \_ _ _ _ -> no0, bIndexPage = \_ _ _ -> no0, bQueryMany = no1
   , bQueryCellsMany = no1, bHistory = no1, bHistoryTrace = no1
   , bVerify = no0, bStats = no0, bRebuildKhana = no0
   , bErase = no1, bClean = no1, bFreeze = no1
@@ -88,6 +89,7 @@ handlers b =
   , ("get-entities",     run decIds      (bGetEntities b)    toEdn)
   , ("highest",          run decHighest  (\(a, c, n) -> bHighest b a c n) encPlaces)
   , ("highest-in",       run decHighestIn (\(a, ks, c, n) -> bHighestIn b a ks c n) encKeyedPlaces)
+  , ("index-page",       run decIndexPage (\(s, c, n) -> bIndexPage b s c n) encIndexPage)
   , ("query-many",       run decQueries  (\qs -> readable qs >> bQueryMany b qs)      toEdn)
   , ("query-cells-many", run decQueries  (\qs -> readable qs >> bQueryCellsMany b qs) toEdn)
   , ("history",          run decId       (bHistory b)        toEdn)

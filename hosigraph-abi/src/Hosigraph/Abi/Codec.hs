@@ -9,11 +9,11 @@
 -- Description : Between EDN and hosigraph's public 0.3 types.  No numeric entity id crosses this module.
 module Hosigraph.Abi.Codec
   ( -- * The arguments of each operation
-    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn, decMigrationPlan
+    decWrite, decBatches, decIds, decId, decDir, decQueries, decHighest, decHighestIn, decIndexPage, decMigrationPlan
   , decErasures, decCleanOptions, decFreezeOptions
     -- * The answers that are not one instance
   , encWriteResult, encTrace, errorKind, conflictMessage
-  , encEraseReport, encCleanReport, encFreezeReport, encPlaces, encKeyedPlaces
+  , encEraseReport, encCleanReport, encFreezeReport, encPlaces, encKeyedPlaces, encIndexPage
   ) where
 
 import qualified Data.Map.Strict as M
@@ -220,10 +220,12 @@ decHighest :: Edn -> Either Text (Keyword, Maybe (P.Value, P.Id), Int)
 decHighest e = do
   a <- fromEdn (field "attr" e)
   n <- fromEdn (field "limit" e)
-  after <- case field "after" e of
-    ENil -> Right Nothing
-    p    -> (\v i -> Just (v, i)) <$> fromEdn (field "val" p) <*> fromEdn (field "id" p)
-  Right (a, after, n)
+  after <- decIndexCursor (field "after" e)
+  pure (a, (\c -> (P.cursorValue c, P.cursorId c)) <$> after, n)
+
+decIndexCursor :: Edn -> Either Text (Maybe P.IndexCursor)
+decIndexCursor ENil = Right Nothing
+decIndexCursor p = Just <$> (P.IndexCursor <$> fromEdn (field "val" p) <*> fromEdn (field "id" p))
 
 -- | The tuple attribute, the keys, where to start (as for @highest@) and how many.
 decHighestIn :: Edn -> Either Text (Keyword, [P.Value], Maybe (P.Value, P.Id), Int)
@@ -231,6 +233,16 @@ decHighestIn e = do
   (a, after, n) <- decHighest e
   ks <- fromEdn (field "keys" e)
   Right (a, ks, after, n)
+
+decIndexPage :: Edn -> Either Text (P.IndexSource, Maybe P.IndexCursor, Int)
+decIndexPage e = do
+  source <- case field "source" e of
+    EVec [EKw "attribute", a] -> P.ByAttribute <$> fromEdn a
+    EVec [EKw "keys", a, ks] -> P.ByKeys <$> fromEdn a <*> fromEdn ks
+    _ -> Left "not an index source"
+  after <- decIndexCursor (field "after" e)
+  limit <- fromEdn (field "limit" e)
+  pure (source, after, limit)
 
 decFreezeOptions :: Edn -> Either Text P.FreezeOptions
 decFreezeOptions e = do
@@ -262,6 +274,15 @@ encPlaces ds = EVec [ EMap [(EKw "val", toEdn (P.dV d)), (EKw "id", toEdn (P.dE 
 encKeyedPlaces :: [P.Datom] -> Edn
 encKeyedPlaces ds =
   EVec [ EMap [(EKw "key", toEdn k), (EKw "val", toEdn o), (EKw "id", toEdn (P.dE d))] | d <- ds, P.VTuple [Just k, Just o] <- [P.dV d] ]
+
+encIndexPage :: P.IndexPage -> Edn
+encIndexPage p = EMap
+  [ (EKw "entries", EVec (map encEntry (P.pageEntries p)))
+  , (EKw "next", maybe ENil (\c -> EMap (place (P.cursorValue c) (P.cursorId c))) (P.pageNext p))
+  ]
+  where
+    place v i = [(EKw "val", toEdn v), (EKw "id", toEdn i)]
+    encEntry e = EMap (maybe [] (\k -> [(EKw "key", toEdn k)]) (P.entryKey e) ++ place (P.entryValue e) (P.entryId e))
 
 instance ToEdn P.Kind where
   toEdn = EKw . T.pack . kindName

@@ -152,6 +152,11 @@ fake logRef = Backend
   , bHighest = \a c n -> note ("highest " ++ show a ++ " " ++ show c ++ " " ++ show n) >> pure [Datom (IdStr "u1002") a (VInt 75), Datom (IdStr "u1001") a (VInt 75)]
   , bHighestIn = \a ks c n -> note ("highest-in " ++ show a ++ " " ++ show ks ++ " " ++ show c ++ " " ++ show n)
       >> pure [Datom (IdStr "u1002") a (VTuple [Just (VStr "b"), Just (VInt 75)]), Datom (IdStr "u1001") a (VTuple [Just (VStr "a"), Just (VInt 75)])]
+  , bIndexPage = \s c n -> note ("index-page " ++ show (s, c, n)) >>
+      pure (case s of
+        ByKeys _ _ | Nothing <- c -> IndexPage [IndexEntry (IdStr "u1002") (VInt 75) (Just (VStr "b"))] (Just (IndexCursor (VInt 75) (IdStr "u1002")))
+        ByKeys _ _ -> IndexPage [IndexEntry (IdStr "u1001") (VInt 75) (Just (VStr "b"))] Nothing
+        ByAttribute _ -> IndexPage [IndexEntry (IdStr "u1001") (VInt 75) Nothing] Nothing)
   , bQueryMany = \qs -> note ("query-many " ++ show qs) >> pure [[[VStr "Frege", VInt 70]], []]
   , bQueryCellsMany = \qs -> note ("query-cells-many " ++ show qs) >> pure
       [ [ [ CVal (VStr "Frege"), CPull (PEntity [(Keyword "person/name", PScalar (VStr "Frege")), (Keyword "person/tag", PMany [PScalar (VStr "a"), PScalar (VStr "b")])]) ] ] ]
@@ -449,6 +454,20 @@ opTests =
       let d = dispatchOver (fake ref) { bHighestIn = \_ _ _ _ -> throwIO (BadArgument "highestIn: x is not a tuple of two attributes, (key, order)") }
       m <- askErr d "{:op :highest-in :args {:attr :note/at :keys [1] :limit 2}}" StApp "bad-argument"
       check ("the message: " ++ T.unpack m) ("not a tuple" `T.isInfixOf` m))
+
+  , ("op index-page: scan both sources and pass the returned cursor directly", withLog $ \ref d -> do
+      askOk d "{:op :index-page :args {:source [:keys :note/by+at [\"b\"]] :limit 1}}"
+        "{:entries [{:key \"b\" :val 75 :id \"u1002\"}] :next {:val 75 :id \"u1002\"}}"
+      askOk d "{:op :index-page :args {:source [:keys :note/by+at [\"b\"]] :limit 1 :after {:val 75 :id \"u1002\"}}}"
+        "{:entries [{:key \"b\" :val 75 :id \"u1001\"}] :next nil}"
+      askOk d "{:op :index-page :args {:source [:attribute :note/at] :limit 1}}"
+        "{:entries [{:val 75 :id \"u1001\"}] :next nil}"
+      void (askErr d "{:op :index-page :args {:source [:keys :note/by+at] :limit 1}}" StProtocol "bad-args")
+      void (askErr d "{:op :index-page :args {:source [:attribute :note/at] :limit 1 :after {:val 75}}}" StProtocol "bad-args")
+      let requests = [(ByKeys "note/by+at" [VStr "b"], Nothing, 1 :: Int),
+                      (ByKeys "note/by+at" [VStr "b"], Just (IndexCursor (VInt 75) (IdStr "u1002")), 1),
+                      (ByAttribute "note/at", Nothing, 1)]
+      checkEq "the valid requests reach the backend" (map (("index-page " ++) . show) requests) =<< readIORef ref)
 
   , ("op query-many: texts and inputs, in order", withLog $ \ref d -> do
       askOk d "{:op :query-many :args {:queries [{:q \"[:find ?n ?a :in $ ?x :where [?e :person/name ?n]]\" :inputs [[:scalar \"Frege\"] [:coll [1 2]]] :columns [[:attr :person/name] [:attr :person/age]]} {:q \"[:find ?e :where [?e :a 1]]\" :columns [[:entity]]}]}}"
@@ -856,6 +875,20 @@ jsonTests =
         (answers plain "query-many" ("{:ok [[[" <> lit <> "]]]}"))
       checkEq "a pulled tree" ("{\"ok\":[[[[\"pull\",{\"a/u\":" <> wrapped <> "}]]]]}")
         (answers plain "query-cells-many" ("{:ok [[[[:pull {:a/u " <> lit <> "}]]]]}")))
+
+  , ("json: index-page round trips cursors by the type of the indexed attribute", do
+      let opts = JsonOptions True (M.fromList
+            [ ("note/score", attr TDouble), ("note/by", ref), ("note/at", attr TLong)
+            , ("note/by+at", tuple ["note/by", "note/at"]) ])
+      readsAs opts
+        "{\"op\":\"index-page\",\"args\":{\"source\":[\"attribute\",\"note/score\"],\"limit\":2,\"after\":{\"val\":3,\"id\":\"u9007199254740994\"}}}"
+        "{:op :index-page :args {:source [:attribute :note/score] :limit 2 :after {:val 3.0 :id \"u9007199254740994\"}}}"
+      readsAs opts
+        "{\"op\":\"index-page\",\"args\":{\"source\":[\"keys\",\"note/by+at\",[\"9007199254740993\"]],\"limit\":2,\"after\":{\"val\":\"9007199254740995\",\"id\":\"u9007199254740994\"}}}"
+        "{:op :index-page :args {:source [:keys :note/by+at [9007199254740993]] :limit 2 :after {:val 9007199254740995 :id \"u9007199254740994\"}}}"
+      checkEq "keyed JSON response with a string cursor"
+        "{\"ok\":{\"entries\":[{\"key\":\"9007199254740993\",\"val\":\"9007199254740995\",\"id\":\"u9007199254740994\"}],\"next\":{\"val\":\"9007199254740995\",\"id\":\"u9007199254740994\"}}}"
+        (answers opts "index-page" "{:ok {:entries [{:key 9007199254740993 :val 9007199254740995 :id \"u9007199254740994\"}] :next {:val 9007199254740995 :id \"u9007199254740994\"}}}"))
 
   , ("json: ids past 2^53 are strings when asked, and only then", do
       let big = "{:ok {:temps [[1 58047583928451072] [2 9007199254740991]] :first-seq 1 :last-seq 1 :sealed false}}"

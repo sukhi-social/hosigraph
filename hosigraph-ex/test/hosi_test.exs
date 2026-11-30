@@ -51,6 +51,19 @@ defmodule HosiTest do
     assert {:error, {:app, :"bad-argument", _}} = Hosi.highest_in(db, :"note/by+at", ["a"], 20, after: %{key: "a", val: 1, id: "u2"})
   end
 
+  test "read helpers send the argument shapes the library expects", %{db: db} do
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.index_page(db, {:attribute, :"note/at"}, 20)
+
+    assert {:error, {:app, :"bad-argument", _}} =
+             Hosi.index_page(db, {:keys, :"note/by+at", ["a"]}, 20, after: %{val: 1, id: "u2"})
+
+    assert {:error, {:protocol, _, _}} =
+             Hosi.index_page(db, {:keys, :"note/by+at", "a"}, 20)
+
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.query(db, "[:find ?e :where [?e :note/at ?at]]")
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.query_cells(db, "[:find (pull ?e [:note/at]) :where [?e :note/at ?at]]")
+  end
+
   test "write takes when: conditions; a condition that is not the shape is :protocol, one that is reaches the library", %{db: db} do
     # (no database here: a request of the right shape is refused as :app, and that is how we know it got there)
     assert {:error, {:protocol, _, _}} = Hosi.write(db, [[:create, "u1", :a, 2]], when: [[:equals, "u1", :a, 2]])

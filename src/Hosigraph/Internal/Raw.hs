@@ -81,6 +81,7 @@ module Hosigraph.Internal.Raw
   , historyTrace, LookupTrace(..), Probe(..), probeSays
     -- ** The newest n, from the end of an index
   , highest, highestIn
+  , IndexSource(..), IndexCursor(..), IndexEntry(..), IndexPage(..), indexPage
     -- ** A copy of an open world
   , BackupDone(..), backup
     -- ** The numbers
@@ -1039,8 +1040,8 @@ queryCells h txt inputs = do
 -- @(v, e)@ (the fact @(e, v)@ itself is not in the answer), so the cursor for the next page is the value and the id of
 -- the last fact of this one.  Ask for the entities of the answer with 'getEntities'.
 --
--- Unlike @:limit@ of a query, which finds every row and sorts them before it cuts, this walks the attribute's index
--- from its end and reads about @n@ facts, so what it costs does not grow with the number of facts there are.  It is a
+-- This directly walks the attribute's index from its end and reads about @n@ facts without asking the
+-- query planner to choose a scan. It is a
 -- walk and not a search: it cannot be given a filter (not a month); for the facts of some keys (the followed) see
 -- 'highestIn'; for any other, ask for more than you need and filter, or use a query over a window.
 --
@@ -1119,6 +1120,58 @@ highestIn h a keys cur n = do
       Just ps
         | asType ps == TAny -> refuse (show p ++ ", a part of " ++ show a ++ ", has no type (TAny): Datalevin keeps it in an order that is of no use")
         | otherwise         -> pure ps
+
+-- | The attribute to walk, or a derived @(key, order)@ tuple and the selected keys.
+-- For 'ByKeys' the order component must be a long.
+data IndexSource
+  = ByAttribute Keyword
+  | ByKeys Keyword [Value]
+  deriving (Eq, Show)
+
+-- | An exclusive position in decreasing order of value, then entity id.
+data IndexCursor = IndexCursor
+  { cursorValue :: Value
+  , cursorId    :: HosiId
+  } deriving (Eq, Show)
+
+-- | A position in the index, with a key for a 'ByKeys' read.
+data IndexEntry = IndexEntry
+  { entryId    :: HosiId
+  , entryValue :: Value
+  , entryKey   :: Maybe Value
+  } deriving (Eq, Show)
+
+data IndexPage = IndexPage
+  { pageEntries :: [IndexEntry]
+  , pageNext    :: Maybe IndexCursor
+  } deriving (Eq, Show)
+
+-- | Read the highest entries from one index, or merge the highest entries of
+-- the selected keys. Give 'pageNext' to a later call with the same source.
+-- 'Nothing' in the returned cursor means the source was exhausted on this read.
+-- The page observes the current khana; a later page may see intervening writes.
+-- Each entry names a fact; an entity with several values may occur more than once.
+indexPage :: Hosi -> IndexSource -> Maybe IndexCursor -> Int -> IO IndexPage
+indexPage h source after limit
+  | limit < 1 || limit >= maxBound - 1 =
+      throwIO (BadArgument "indexPage: the limit must be positive and leave room for lookahead")
+  | otherwise = do
+      let place = (\c -> (cursorValue c, cursorId c)) <$> after
+          count = limit + 1
+      ds <- case source of
+        ByAttribute a -> highest h a place count
+        ByKeys a keys -> highestIn h a keys place count
+      let (shown, more) = splitAt limit ds
+          entries = map entry shown
+          next = if null more then Nothing
+                 else (\e -> IndexCursor (entryValue e) (entryId e)) <$> listToMaybe (reverse entries)
+      pure (IndexPage entries next)
+  where
+    entry d = case source of
+      ByAttribute _ -> IndexEntry (dE d) (dV d) Nothing
+      ByKeys _ _ -> case dV d of
+        VTuple [Just key, Just order] -> IndexEntry (dE d) order (Just key)
+        _ -> IndexEntry (dE d) (dV d) Nothing
 
 -- | Resolve values of a unique attribute to internal ids, in the order asked ('Nothing' where no entity
 -- has the value).  This is the small translation point between a host-owned name and the id the events use.

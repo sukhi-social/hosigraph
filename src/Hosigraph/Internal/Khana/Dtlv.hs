@@ -31,11 +31,12 @@ module Hosigraph.Internal.Khana.Dtlv
   , dtlvCompactTo
     -- * Text we send and read (pure; exposed for the tests)
   , ednStr, ednKw, ednVal, schemaEdn, tameEdn
+  , QueryFastPath(..), queryFastPath
   ) where
 
 import           Control.Exception
 import           Control.Monad
-import           Data.Char (isAlpha, isAlphaNum, ord)
+import           Data.Char (isAlpha, isAlphaNum, isAscii, isSpace, ord)
 import           Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (catMaybes)
@@ -316,10 +317,15 @@ entityOf e = do
 -- If any body fails the whole call fails.
 dtlvMulti :: Dtlv -> [Text] -> IO [Edn]
 dtlvMulti _ [] = pure []
-dtlvMulti d bodies = do
-  e <- readReply d ("(let [db @c] [" <> T.unwords bodies <> "])")
-  case e of
-    EVec xs | length xs == length bodies -> pure xs
+dtlvMulti d bodies =
+  batchResults (length bodies) =<< readReply d (batchBody bodies)
+
+batchBody :: [Text] -> Text
+batchBody bodies = "(let [db @c] [" <> T.unwords bodies <> "])"
+
+batchResults :: Int -> Edn -> IO [Edn]
+batchResults n e = case e of
+    EVec xs | length xs == n -> pure xs
     _ -> bad ("a batch answer of the wrong shape: " ++ T.unpack (T.take 200 (renderEdn e)))
 
 -- | Every fact in the database.
@@ -407,16 +413,27 @@ dtlvHighest d a cur n0 = do
 -- never by "the order value minus one", which loses the ties.
 dtlvHighestIn :: Dtlv -> Keyword -> [Value] -> Maybe (Value, EntityId) -> Int -> IO [Datom]
 dtlvHighestIn d a keys cur n0 = do
-  ks <- either bad (pure . T.unwords) (mapM ednVal keys)
   (hi, skipE) <- case cur of
     Nothing     -> pure ("9223372036854775807", "nil")
     Just (v, e) -> do
       vt <- either bad pure (ednVal v)
       pure (vt, T.pack (show e))
-  rows <- asRows =<< readReplyC d
-    (Just ("{:a " <> ednKw a <> " :n " <> T.pack (show n) <> " :hi " <> hi <> " :skip " <> skipE <> " :ks [" <> ks <> "]}"))
-    (T.unwords
-    [ "(let [db @c {:keys [a n ks]} data hi0 (:hi data) skip0 (:skip data)"
+  dat <- keyedSeekData a keys hi skipE (max 1 n0)
+  rows <- asRows =<< readReplyC d (Just dat) (keyedSeekBody "@c")
+  forM rows $ \r -> case r of
+    [EInt e, EKw k, v] -> Datom (fromInteger e) (Keyword k) <$> value v
+    _                  -> bad ("a datom row: " ++ show r)
+
+keyedSeekData :: Keyword -> [Value] -> Text -> Text -> Int -> IO Text
+keyedSeekData a keys hi skipE n = do
+  ks <- either bad (pure . T.unwords) (mapM ednVal keys)
+  pure ("{:a " <> ednKw a <> " :n " <> T.pack (show n) <> " :hi " <> hi <> " :skip " <> skipE <> " :ks [" <> ks <> "]}")
+
+-- | The shared merge used by explicit index reads and the keyed query fast path.
+-- Each row is [entity tuple-attribute [key order]].
+keyedSeekBody :: Text -> Text
+keyedSeekBody database = T.unwords
+    [ "(let [db " <> database <> " {:keys [a n ks]} data hi0 (:hi data) skip0 (:skip data)"
     , "desc (fn [x y] (compare [(nth y 0) (nth y 1)] [(nth x 0) (nth x 1)]))"
     , "head (fn [k hi skip-e]"
     , "(loop [m 2]"
@@ -430,11 +447,7 @@ dtlvHighestIn d a keys cur n0 = do
     , "(if (or (= (count out) n) (empty? pq))"
     , "out"
     , "(let [top (first pq) [o e k] top nx (head k o e) pq (disj pq top)]"
-    , "(recur (if nx (conj pq nx) pq) (conj out [e a [k o]]))))))" ])
-  forM rows $ \r -> case r of
-    [EInt e, EKw k, v] -> Datom (fromInteger e) (Keyword k) <$> value v
-    _                  -> bad ("a datom row: " ++ show r)
-  where n = max 1 n0
+    , "(recur (if nx (conj pq nx) pq) (conj out [e a [k o]]))))))" ]
 
 dtlvDatomCount :: Dtlv -> IO Integer
 dtlvDatomCount d = do
@@ -448,8 +461,8 @@ dtlvDatomCount d = do
 -- A map in a cell is a pull result.  'InRules' cannot be sent (see below).
 dtlvQueryCells :: Dtlv -> Text -> [Input] -> IO [[Cell]]
 dtlvQueryCells d txt0 inputs0 = do
-  (txt, inputs) <- wordsQuery d txt0 inputs0
-  (shape, dat, body) <- prepareQueryD (dataIsEvaluated d) txt inputs
+  (qf, inputs) <- wordsQuery d txt0 inputs0
+  PreparedQuery shape dat body _ <- prepareIndexQuery d "@c" (dataIsEvaluated d) qf inputs
   e     <- readReplyC d (Just dat) body
   rows  <- either (throwIO . DtlvError) pure (shapeRows shape e)
   forM rows (mapM cell)
@@ -461,11 +474,48 @@ dtlvQueryMany :: Dtlv -> [(Text, [Input])] -> IO [[[Cell]]]
 dtlvQueryMany _ [] = pure []
 dtlvQueryMany d qs0 = do
   qs <- mapM (uncurry (wordsQuery d)) qs0
-  prepared <- mapM (uncurry prepareQuery) qs
-  es <- dtlvMulti d (map snd prepared)
-  forM (zip (map fst prepared) es) $ \(shape, e) -> do
-    rows <- either (throwIO . DtlvError) pure (shapeRows shape e)
+  prepared <- mapM (uncurry (prepareIndexQuery d "db" True)) qs
+  es <- if all preparedIndexRead prepared
+    -- These bodies depend only on the kind and number of scans, not on the
+    -- query texts, keys or limits. Reuse the JVM compilation across pages.
+    then let args = "[" <> T.unwords (map preparedArgs prepared) <> "]"
+             bodies = zipWith bindData ["(nth data " <> T.pack (show i) <> ")" | i <- [0 :: Int ..]] prepared
+         in batchResults (length prepared) =<< readReplyC d (Just args) (batchBody bodies)
+    else dtlvMulti d [bindData (preparedArgs q) q | q <- prepared]
+  forM (zip prepared es) $ \(q, e) -> do
+    rows <- either (throwIO . DtlvError) pure (shapeRows (preparedShape q) e)
     forM rows (mapM cell)
+  where bindData dat q = "(let [data " <> dat <> "] " <> preparedBody q <> ")"
+
+data PreparedQuery = PreparedQuery
+  { preparedShape     :: FindShape
+  , preparedArgs      :: Text
+  , preparedBody      :: Text
+  , preparedIndexRead :: Bool
+  }
+
+-- | The shape of the answer, the arguments, and the code to run against @dbName@.
+-- A query the fast path recognizes is sent as an index read; any other falls back to
+-- 'prepareQuery'', which validates and binds the ordinary Datalog form. The batch
+-- supplies one shared database and gives each query its own data binding.
+prepareIndexQuery :: Dtlv -> Text -> Bool -> QueryForm -> [Input] -> IO PreparedQuery
+prepareIndexQuery d dbName evaluated qf@(QueryForm txt form) inputs = do
+  shape <- either (throwIO . DtlvError . ("query: " ++)) (pure . qShape) (readEdn txt >>= parseQuery)
+  parsed <- parsedEdn txt
+  case queryFastPath (dtlvSchema d) txt parsed inputs of
+    Just (ReverseAVE a n) ->
+      pure (PreparedQuery shape ("[" <> ednKw a <> " " <> T.pack (show n) <> "]")
+        ("(mapv (fn [x] [(:e x) (:v x)]) (rseek-datoms " <> dbName <> " :ave (nth data 0) nil nil (nth data 1)))") True)
+    Just (MergeAVE a keys n) -> do
+      dat <- keyedSeekData a keys "9223372036854775807" "nil" n
+      pure (PreparedQuery shape dat ("(mapv (fn [x] [(nth x 0) (second (nth x 2))]) " <> keyedSeekBody dbName <> ")") True)
+    Nothing -> do
+      args <- either (throwIO . DtlvError) pure (mapM (inputEdn evaluated) inputs)
+      -- Keep q in call position for the native interpreter. The JVM can cache the
+      -- body because the inputs travel separately from the query text.
+      pure (PreparedQuery shape ("[" <> T.unwords args <> "]") ("(let [db " <> dbName <> "] (q " <> form <> " db"
+        <> T.concat [" (nth data " <> T.pack (show i) <> ")" | i <- [0 .. length args - 1]] <> "))") False)
+  where parsedEdn = either (throwIO . DtlvError . ("query: " ++)) pure . readEdn
 
 -- | The shape of a query's answer, and the code that asks it (against the database named by the first argument).
 prepareQuery :: QueryForm -> [Input] -> IO (FindShape, Text)
@@ -488,6 +538,71 @@ prepareQueryD evaluated (QueryForm txt form) inputs = do
 -- The parser validates the EDN query; the backend evaluates the form to
 -- that query with any implicit limits computed against its snapshot, db.
 data QueryForm = QueryForm Text Text
+
+data QueryFastPath
+  = ReverseAVE Keyword Int
+  | MergeAVE Keyword [Value] Int
+  deriving (Eq, Show)
+
+-- | Recognize whole queries, so no predicate, projection, input, or result
+-- modifier can disappear. Only a small relation ordered exactly like AVE
+-- qualifies. Keep this on raw EDN: the query AST ignores some Datalevin options.
+queryFastPath :: Schema -> Text -> Edn -> [Input] -> Maybe QueryFastPath
+queryFastPath schema txt form inputs = do
+  EVec (EKw "find" : ESym entity : ESym order : rest) <- Just form
+  guard (entity /= order && all simpleVar [entity, order])
+  plan <- case (rest, inputs) of
+    (_, []) -> case rest of
+      EKw "in" : ESym "$" : xs -> global entity order xs
+      _ -> global entity order rest
+    (EKw "in" : ESym "$" : EVec [ESym key, ESym "..."] : EKw "where" : p1 : p2 : window, [InColl keys]) -> do
+      guard (simpleVar key && key /= entity && key /= order)
+      n <- smallWindow entity order window
+      guard (length (take 1025 keys) <= 1024)
+      (keyAttr, orderAttr) <- keyAndOrder entity key order p1 p2
+      guard (keyAttr /= orderAttr)
+      ks <- M.lookup keyAttr schema
+      os <- longAttr orderAttr
+      guard (asCard ks == One && asCard os == One && null (asTuple ks))
+      guard (asType ks `elem` [TString, TLong, TRef] && all (fitsKey (asType ks)) keys)
+      tupleAttr <- M.foldrWithKey
+        (\a s next -> if asTuple s == [keyAttr, orderAttr] then Just a else next) Nothing schema
+      pure (MergeAVE tupleAttr keys n)
+    _ -> Nothing
+  -- Only compare tokens for candidates. Clojure reads an octal limit 010,
+  -- Takka a decimal 10; this subset has no strings or reader forms.
+  guard (T.all (\c -> not (isSpace c) || c `elem` (" \n\r\t\f" :: String)) txt
+    && tokens txt == tokens (renderEdn form))
+  pure plan
+  where
+    global entity order (EKw "where" : p : window) = do
+      a <- patternAttr entity order p
+      n <- smallWindow entity order window
+      _ <- longAttr a
+      pure (ReverseAVE a n)
+    global _ _ _ = Nothing
+    simpleVar x = case T.uncons x of
+      Just ('?', s) -> not (T.null s) && T.all (\c -> isAscii c && (isAlphaNum c || c == '_' || c == '-')) s
+      _ -> False
+    tokens = T.words . T.concatMap (\c -> case c of
+      '[' -> " [ "; ']' -> " ] "; ',' -> " "; _ -> T.singleton c)
+    patternAttr entity v (EVec [ESym e, EKw a, ESym x])
+      | e == entity, x == v, let attr = Keyword a, ednKw attr == ":" <> a = Just attr
+    patternAttr _ _ _ = Nothing
+    keyAndOrder e k v p1 p2 = case (,) <$> patternAttr e k p1 <*> patternAttr e v p2 of
+      Just attrs -> Just attrs
+      Nothing -> (,) <$> patternAttr e k p2 <*> patternAttr e v p1
+    smallWindow e v [EKw "order-by", EVec [ESym a, EKw "desc", ESym b, EKw "desc"], EKw "limit", EInt n]
+      | a == v, b == e, 1 <= n, n <= 1024 = Just (fromInteger n)
+    smallWindow _ _ _ = Nothing
+    longAttr a = do
+      s <- M.lookup a schema
+      guard (asType s == TLong && null (asTuple s))
+      pure s
+    fitsKey TString (VStr _) = True
+    fitsKey TLong (VInt _) = True
+    fitsKey TRef (VInt n) = n >= 0
+    fitsKey _ _ = False
 
 -- | With 'Words': a query that calls @fulltext@ on an attribute that has them is sent as a call on its words attribute, for the
 -- words of the text it searches for.  The text is a string written in the query, or a scalar @:in@ input (which is then made

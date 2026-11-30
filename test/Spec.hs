@@ -52,7 +52,7 @@ import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAtt
 import           Takka.Types (Datom(..), parseUuid, uuidText)
 import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
-import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), Runner(..), closeDtlv, dtlvTransact, ednKw, ednStr, ednVal, openDtlv, schemaEdn, tameEdn)
+import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), Runner(..), QueryFastPath(..), closeDtlv, dtlvTransact, ednKw, ednStr, ednVal, openDtlv, queryFastPath, schemaEdn, tameEdn)
 import           Hosigraph.Internal.Manifest
 import           Hosigraph.Internal.Mphf
 import           Hosigraph.Internal.Probe (confirmSlot)
@@ -1174,6 +1174,34 @@ pureTests =
         (sha256Hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
       checkEq "10000 patterned bytes" "c3d5cea5e36f10537bb7aeb14e6740a973a9dd5b55c22347d465693f1ded4ced" (sha256Hex (B.pack [ fromIntegral (i * 7 `mod` 251 :: Int) | i <- [0 .. 9999] ])))
   , ("crc32: standard check value", checkEq "crc32 123456789" 0xCBF43926 (crc32 "123456789"))
+
+  , ("query fast path: only provably equivalent ordered windows qualify", do
+      let sch = M.fromList
+            [ ("note/by", attr TString), ("note/at", attr TLong)
+            , ("note/by+at", tuple ["note/by", "note/at"]), ("note/score", attr TDouble) ]
+          plan s t ins = either (const Nothing) (\form -> queryFastPath s t form ins) (readEdn t)
+          global = "[:find ?e ?v :where [?e :note/at ?v] :order-by [?v :desc ?e :desc] :limit 20]"
+          keyed = "[:find ?e ?v :in $ [?author ...] :where [?e :note/at ?v] [?e :note/by ?author] :order-by [?v :desc ?e :desc] :limit 20]"
+          replace x y = T.replace x y global
+          keys = [VStr "a", VStr "b"]
+      checkEq "global ordered seek" (Just (ReverseAVE "note/at" 20)) (plan sch global [])
+      checkEq "keyed tuple merge" (Just (MergeAVE "note/by+at" keys 20)) (plan sch keyed [InColl keys])
+      checkEq "no tuple, no merge" Nothing (plan (M.delete "note/by+at" sch) keyed [InColl keys])
+      checkEq "wrong input type" Nothing (plan sch keyed [InColl [VInt 1]])
+      checkEq "too many keys" Nothing (plan sch keyed [InColl (replicate 1025 (VStr "a"))])
+      checkEq "extra inputs still get validated by Datalevin" Nothing (plan sch global [InScalar (VInt 1)])
+      forM_ [ replace ":limit 20" ":limit 010"        -- Clojure reads this as eight
+            , replace ":limit 20" ":limit 1025"
+            , replace ":limit 20" ":limit 20 :offset 0"
+            , replace ":limit 20" ":limit 20 :with ?e"
+            , replace ":limit 20" ":limit 20 :keys e v"
+            , replace "?e :desc" "?e :asc"
+            , replace " :desc ?e :desc" " :desc"
+            , replace "?e ?v :where" "?v ?e :where"
+            , replace ":note/at" ":note/score"
+            , replace ":order-by" "[(> ?v 0)] :order-by"
+            , replace ":order-by" "; a comment\n :order-by"
+            ] $ \t -> checkEq ("fallback for " ++ T.unpack t) Nothing (plan sch t []))
 
   , ("backfill: reading newest first, in any steps, gives what folding oldest first gives, and no fact comes twice (QuickCheck)", prop 3000 $
       forAll genBackEvents $ \evs -> forAll (listOf (choose (1, 6))) $ \sizes ->
@@ -3861,6 +3889,38 @@ dtlvTests be =
       checkEq "...and the khana is still good" [] =<< verify h
       closeHosi h)
 
+  , ("dtlv: query fast path agrees with Datalog for global and keyed pages, alone and batched", withTmp $ \dir -> do
+      let sch = M.fromList
+            [ ("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"]) ]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        [old, a, b, other, timeOnly, _authorOnly] <- forM
+          [ [("note/by", VStr "alice"), ("note/at", VInt (-2))]
+          , [("note/by", VStr "alice"), ("note/at", VInt 10)]
+          , [("note/by", VStr "bøb"), ("note/at", VInt 10)]
+          , [("note/by", VStr "carol"), ("note/at", VInt 100)]
+          , [("note/at", VInt 200)]
+          , [("note/by", VStr "alice")]
+          ] $ \facts -> do
+            w <- write h [Create (Tmp 1) attrName (Lit v) | (attrName, v) <- facts]
+            pure (wrTemps w M.! 1)
+        let window = " :order-by [?at :desc ?e :desc] :limit 3]"
+            global = "[:find ?e ?at :where [?e :note/at ?at]" <> window
+            keyed = "[:find ?e ?at :in $ [?by ...] :where [?e :note/by ?by] [?e :note/at ?at]" <> window
+            ordinary q = T.dropEnd 1 q <> " :offset 0]"
+            authors = [InColl (map VStr ["alice", "missing", "bøb", "alice"])]
+            row i t = [VInt (fromIntegral i), VInt t]
+            allTop = [row timeOnly 200, row other 100, row b 10]
+            selected = [row b 10, row a 10, row old (-2)]
+        checkEq "global Datalog baseline" allTop =<< query h (ordinary global) []
+        checkEq "keyed Datalog baseline" selected =<< query h (ordinary keyed) authors
+        checkEq "global fast path" allTop =<< query h global []
+        checkEq "keyed fast path" selected =<< query h keyed authors
+        checkEq "empty key list" [] =<< query h keyed [InColl []]
+        checkEq "same batch preserves order of mixed plans" [selected, allTop, allTop]
+          =<< queryMany h [(keyed, authors), (ordinary global, []), (global, [])]
+        checkEq "only direct scans in one batch" [allTop, selected, []]
+          =<< queryMany h [(global, []), (keyed, authors), (keyed, [InColl []])])
+
   , ("dtlv: rules sent as EDN text answer a recursive rule next to other inputs, and a cycle ends", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       withHosiCfg ((backendCfg be) { hcClock = clock }) dir $ \h -> do
@@ -3901,6 +3961,30 @@ dtlvTests be =
         s2 <- try (query h "[:find [?a ...] :where [?e :person/age ?a] :limit 2]" []) :: IO (Either SomeException [[Value]])
         check "so is a collection find" (either (const True) (const False) s2)
         checkEq "...and the khana is still good" [] =<< verify h)
+
+  , ("dtlv: indexPage returns reusable cursors and stops at the end of an exact page", withTmp $ \dir -> do
+      let sch = M.fromList
+            [ ("note/by", attr TString), ("note/at", attr TLong)
+            , ("note/by+at", tuple ["note/by", "note/at"]) ]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        [old, tied, newest, other] <- forM [("alice", 5), ("bob", 10), ("alice", 10), ("carol", 20)] $ \(author, time) -> do
+          w <- write h [Create (Tmp 1) "note/by" (Lit (VStr author)), Create (Tmp 1) "note/at" (Lit (VInt time))]
+          pure (wrTemps w M.! 1)
+        let global = ByAttribute "note/at"
+            keyed = ByKeys "note/by+at" (map VStr ["alice", "bob", "alice", "unknown"])
+        first <- indexPage h global Nothing 2
+        checkEq "global first page" (IndexPage [IndexEntry other (VInt 20) Nothing, IndexEntry newest (VInt 10) Nothing]
+          (Just (IndexCursor (VInt 10) newest))) first
+        checkEq "global exact last page" (IndexPage [IndexEntry tied (VInt 10) Nothing, IndexEntry old (VInt 5) Nothing] Nothing)
+          =<< indexPage h global (pageNext first) 2
+        selected <- indexPage h keyed Nothing 1
+        checkEq "keyed first page excludes Carol" (IndexPage [IndexEntry newest (VInt 10) (Just (VStr "alice"))]
+          (Just (IndexCursor (VInt 10) newest))) selected
+        checkEq "keyed last page keeps the tie" (IndexPage [IndexEntry tied (VInt 10) (Just (VStr "bob")),
+          IndexEntry old (VInt 5) (Just (VStr "alice"))] Nothing) =<< indexPage h keyed (pageNext selected) 2
+        checkEq "empty keys" (IndexPage [] Nothing) =<< indexPage h (ByKeys "note/by+at" []) Nothing 2
+        result <- try (indexPage h global Nothing 0) :: IO (Either HosiError IndexPage)
+        check "invalid limit" (case result of Left (BadArgument _) -> True; _ -> False))
 
   , ("dtlv: highest walks one attribute from its top: the largest first, ties by id, a page after a page; what it cannot walk is refused", withTmp $ \dir -> do
       (_, clock) <- newClock nov11

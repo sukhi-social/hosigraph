@@ -16,6 +16,7 @@ module Hosigraph
     -- * Reading
   , getEntity, getEntities, getEntitiesBy, entityExists
   , Datom(..), highest, highestIn
+  , IndexSource(..), IndexCursor(..), IndexEntry(..), IndexPage(..), indexPage
     -- * Querying
   , Input(..), ResultColumn(..), Pulled(..), Cell(..), query, queryMany, queryCells, queryCellsMany
     -- * Reading the past
@@ -367,18 +368,22 @@ convertDatoms h ds = do
   let backs = M.union subjects backs0
   pure [ Datom (subjects M.! T.dE d) (T.dA d) (convertValue schema (T.dA d) backs (T.dV d)) | d <- ds ]
 
+-- | The index position of a cursor.  The value's own references have to resolve, or the position is not
+-- a fact of the index; the entity it names is only the tie-break inside equal values, so a cursor whose
+-- entity is gone still resumes, from the start of the value's run (rows already seen may repeat, none is lost).
 rawCursor :: M.Map Id Raw.HosiId -> Maybe (Value, Id) -> Either String (Maybe (T.Value, Raw.HosiId))
 rawCursor _ Nothing = Right Nothing
-rawCursor resolved (Just (v, i)) = case M.lookup i resolved of
-  Nothing -> Left "the cursor entity does not exist"
-  Just n -> (\rv -> Just (rv, n)) <$> rawInputValue resolved v
+rawCursor resolved (Just (v, i)) = do
+  rv <- rawInputValue resolved v
+  let e = maybe maxBound id (M.lookup i resolved)
+  Right (Just (rv, e))
 
 -- | Walk an attribute in descending order, with a public-id cursor.
 highest :: Hosi -> Keyword -> Maybe (Value, Id) -> Int -> IO [Datom]
 highest h a cur n = do
   let refs = maybe [] (refsInValue . fst) cur
       cursorId = maybe [] (\(_, i) -> [i]) cur
-  found <- requireIds h (refs ++ cursorId)
+  found <- resolveIds h (refs ++ cursorId)
   rawCur <- either (throwIO . Raw.BadArgument) pure (rawCursor found cur)
   ds <- Raw.highest (hRaw h) a rawCur n
   convertDatoms h ds
@@ -389,11 +394,87 @@ highestIn :: Hosi -> Keyword -> [Value] -> Maybe (Value, Id) -> Int -> IO [Datom
 highestIn h a keys cur n = do
   let refs = concatMap refsInValue keys ++ maybe [] (refsInValue . fst) cur
       cursorId = maybe [] (\(_, i) -> [i]) cur
-  found <- requireIds h (refs ++ cursorId)
+  found <- resolveIds h (refs ++ cursorId)
   rawKeys <- either (throwIO . Raw.BadArgument) pure (mapM (rawInputValue found) keys)
   rawCur <- either (throwIO . Raw.BadArgument) pure (rawCursor found cur)
   ds <- Raw.highestIn (hRaw h) a rawKeys rawCur n
   convertDatoms h ds
+
+-- | The attribute to walk, or a derived @(key, order)@ tuple and the selected keys.
+-- For 'ByKeys' the order component must be a long.
+data IndexSource
+  = ByAttribute Keyword
+  | ByKeys Keyword [Value]
+  deriving (Eq, Show)
+
+-- | An exclusive position in decreasing order of value, then entity id.
+data IndexCursor = IndexCursor
+  { cursorValue :: Value
+  , cursorId    :: Id
+  } deriving (Eq, Show)
+
+-- | A position in the index, with a key for a 'ByKeys' read.
+data IndexEntry = IndexEntry
+  { entryId    :: Id
+  , entryValue :: Value
+  , entryKey   :: Maybe Value
+  } deriving (Eq, Show)
+
+data IndexPage = IndexPage
+  { pageEntries :: [IndexEntry]
+  , pageNext    :: Maybe IndexCursor
+  } deriving (Eq, Show)
+
+-- | Read the highest entries from one index, or merge the highest entries of
+-- the selected keys. Give 'pageNext' to a later call with the same source.
+-- 'Nothing' in the returned cursor means the source was exhausted on this read.
+-- The page observes the current khana; a later page may see intervening writes.
+-- Each entry names a fact; an entity with several values may occur more than once.
+indexPage :: Hosi -> IndexSource -> Maybe IndexCursor -> Int -> IO IndexPage
+indexPage h source after limit
+  | limit < 1 || limit >= maxBound - 1 =
+      throwIO (Raw.BadArgument "indexPage: the limit must be positive and leave room for lookahead")
+  | otherwise = do
+      let keyIds = concatMap refsInValue sourceKeys
+          curIds = maybe [] (\c -> refsInValue (cursorValue c) ++ [cursorId c]) after
+      found <- resolveIds h (keyIds ++ curIds)
+      rawCur <- either (throwIO . Raw.BadArgument) pure
+                (rawCursor found ((\c -> (cursorValue c, cursorId c)) <$> after))
+      rawKeys <- either (throwIO . Raw.BadArgument) pure (mapM (rawInputValue found) sourceKeys)
+      let count = limit + 1
+      ds <- case source of
+        ByAttribute a   -> Raw.highest (hRaw h) a rawCur count
+        ByKeys a _      -> Raw.highestIn (hRaw h) a rawKeys rawCur count
+      let (shown, more) = splitAt limit ds
+      subjects <- requireBackIds h (nub (map T.dE shown))
+      let schema = Raw.hSchema (hRaw h)
+          refs   = nub (concat [ collectRefs schema (T.dA d) (T.dV d) | d <- shown ])
+      backRefs <- reverseIds h refs
+      let backs = M.union subjects backRefs
+          entries = map (entry schema backs) shown
+          next = if null more then Nothing
+                 else indexCursor subjects <$> listToMaybe (reverse shown)
+      pure (IndexPage entries next)
+  where
+    sourceKeys = case source of
+      ByKeys _ keys -> keys
+      _ -> []
+    -- the cursor carries the value as it sits in the index (a 'VInt' for a reference target),
+    -- so an unresolved target still anchors the next page; 'entryValue' is the converted one shown
+    indexCursor subjects d = IndexCursor (publicValueOf (orderValue d)) (subjects M.! T.dE d)
+    orderValue d = case source of
+      ByAttribute _ -> T.dV d
+      ByKeys _ _ -> case T.dV d of
+        T.VTuple [_, Just order] -> order
+        _                        -> T.dV d
+    entry schema backs d = case source of
+      ByAttribute _ -> IndexEntry (subjects' d) (convertValue schema (T.dA d) backs (T.dV d)) Nothing
+      ByKeys a _ -> case T.dV d of
+        T.VTuple [k, Just o] | [kp, op] <- tupleParts schema a ->
+          IndexEntry (subjects' d) (convertValue schema op backs o) (convertValue schema kp backs <$> k)
+        _ -> IndexEntry (subjects' d) (convertValue schema (T.dA d) backs (T.dV d)) Nothing
+      where subjects' dd = backs M.! T.dE dd
+    tupleParts schema a = maybe [] asTuple (M.lookup a schema)
 
 -- | Chunk metadata public callers may need after a seal.  Numeric entity-id ranges are deliberately
 -- omitted: they are internal addressing information, not public identity.
