@@ -45,9 +45,11 @@ data Event = Event
   , evVal  :: !Value
   } deriving (Eq, Show)
 
--- | How a caller names an entity: an existing id, or a placeholder (@Tmp 1@) that
--- hosigraph replaces with a fresh id when the batch is written.
-data Ref = Id !HosiId | Tmp !Int deriving (Eq, Show)
+-- | How a caller names an entity: an existing internal id, a placeholder (@Tmp 1@) that
+-- hosigraph replaces with a fresh internal id when the batch is written, or the value of
+-- a unique attribute (@Lookup@).  A lookup is resolved against the khana by "Hosigraph"
+-- before the batch reaches the events; "Hosigraph.Events" itself refuses it.
+data Ref = Id !HosiId | Tmp !Int | Lookup !Keyword !Value deriving (Eq, Show)
 
 -- | A value: a literal, or a reference to another entity.
 data Val = Lit !Value | RefTo !Ref deriving (Eq, Show)

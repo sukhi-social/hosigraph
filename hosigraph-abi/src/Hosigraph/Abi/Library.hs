@@ -22,7 +22,7 @@ import           Setu.Dispatch (Dispatch, Failure(..), newDispatch)
 import           Setu.Ticket (Status(..))
 import           Setu.Validate (renderTyError, validate)
 import           Takka.Edn (Edn(..), readEdn)
-import           Takka.Types (AttrSchema(..), Cardinality(..), Unique(..))
+import           Takka.Types (AttrSchema(..), Cardinality(..), Unique(..), ValueType(..))
 
 -- | What @open@ asked for, once read.
 data OpenArgs = OpenArgs
@@ -113,6 +113,15 @@ config c = do
     EVec [EKw "dtlv-repl", EStr exe]       -> Right (KhanaDtlvRepl (T.unpack exe))
     EVec [EKw "jvm", EStr java, EStr jar]  -> Right (KhanaDatalevinJvm (T.unpack java) (T.unpack jar))
     _                                      -> Left "bad :khana"
+  primary <- case field "primary-key" c of
+    ENil -> Right Nothing
+    p -> do
+      a <- case field "attr" p of EKw a -> Right (Keyword a); _ -> Left "bad :primary-key :attr"
+      t <- case field "type" p of
+        EKw "string" -> Right TString
+        EKw "uuid"   -> Right TUuid
+        _            -> Left "bad :primary-key :type"
+      Right (Just (PrimaryKey a t))
   pure defaultConfig
     { hcSealEvents  = int "seal-events" (hcSealEvents defaultConfig)
     , hcSealAgeMs   = case field "seal-age-ms" c of { EInt n -> Just n; _ -> hcSealAgeMs defaultConfig }
@@ -122,6 +131,7 @@ config c = do
     , hcSync        = case field "sync" c of { EBool b -> b; _ -> hcSync defaultConfig }
     , hcKhanaBackend = khana
     , hcReaderCacheBytes = int "reader-cache-bytes" (hcReaderCacheBytes defaultConfig)
+    , hcPrimaryKey = primary
     }
   where
     int k d = case field k c of { EInt n -> fromInteger n; _ -> d }

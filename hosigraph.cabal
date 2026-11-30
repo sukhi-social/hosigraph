@@ -42,6 +42,9 @@ library
   hs-source-dirs:   src
   exposed-modules:
     Hosigraph
+    Hosigraph.Internal.Raw
+    Hosigraph.Migration
+    Hosigraph.Lru
     Hosigraph.Backfill
     Hosigraph.Bin
     Hosigraph.BinaryFuse
@@ -90,6 +93,13 @@ executable hosigraph-demo
   main-is:          Main.hs
   build-depends:    base, hosigraph, takka, containers, directory, filepath, text, bytestring
   ghc-options:      -threaded -rtsopts
+
+executable hosigraph-bench-primary-id
+  import:           shared
+  hs-source-dirs:   scripts
+  main-is:          bench-primary-id.hs
+  build-depends:    base, hosigraph, containers, directory, filepath, text
+  ghc-options:      -threaded -rtsopts -O1
 
 test-suite spec
   import:           shared

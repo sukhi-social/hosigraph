@@ -17,8 +17,10 @@
 --           @nil@ for a missing part, is a tuple (what a @:tuple@ attribute holds: read, and asked for,
 --           never written).  A query that compares with an attribute of type @:uuid@ must say that its
 --           value is a UUID, in the text or in an input: a string is not read as one there.
--- [ref]     an entity: @1234@ (one that exists), or @[:tmp 1]@ (one this batch makes; the answer
---           of @write@ says which id it got).
+-- [ref]     an entity: @1234@ (an internal id of one that exists), @[:tmp 1]@ (one this batch makes;
+--           the answer of @write@ says which internal id it got), or @[:lookup :attr value]@ (the entity
+--           whose unique attribute @:attr@ has this value; with a primary key, how a public id is used
+--           without seeing the internal id).
 -- [val]     what an event holds: a value, or @[:ref ref]@ (the id of another entity).
 -- [op]      @[:create ref :attr val]@ or @[:delete ref :attr val]@.
 -- [entity]  @{:person/name ["Frege"] :person/age [70]}@: attribute to every value it has now.
@@ -39,6 +41,11 @@
 -- (one resident native @dtlv repl@).  They open the same
 -- files.  Only the JVM has fulltext through this door (the native khanas have it with a tokenizer, 'Hosigraph.hcTokenizer', which
 -- is not an option here).
+--
+-- @:primary-key@ in @:config@ declares the host-owned primary id, say
+-- @{:attr :hosi/id :type :string}@ (or @:uuid@).  The attribute is unique; a new entity is given its
+-- host-chosen value in the batch that makes it, and that value cannot be changed or deleted.  Numeric
+-- entity ids stay internal; use @[:lookup :hosi/id value]@ and the lookup operations at the door.
 --
 -- Without @:dir@ (@{}@) nothing is opened: the connection answers @:ping@ and @:abi@ and refuses
 -- every other operation (@HOSI_ERR_APP@, kind @:bad-argument@).  A host can use it to check that
@@ -77,8 +84,8 @@ api = Api
           (TMap [Field "dir" TStr])
           tyBackupReport
       , Op "get-entities"
-          "What the khana (now) holds about each entity, all from the same instant, in the order asked."
-          (TMap [Field "ids" (TVec TInt)])
+          "What the khana (now) holds about each entity, all from the same instant, in the order asked. Each id may be a lookup, [:lookup attr value], so a public primary id can be used without seeing the internal one."
+          (TMap [Field "ids" (TVec tyExistingRef)])
           (TVec tyEntity)
       , Op "query-many"
           "Datalog queries against now, all from the same instant, in the order asked. Each answer is rows of values."
@@ -98,11 +105,11 @@ api = Api
           (TVec tyKeyedPlace)
       , Op "history"
           "Every event about one entity, oldest first, from the chunks and the tail."
-          (TMap [Field "id" TInt])
+          (TMap [Field "id" tyExistingRef])
           (TVec tyEvent)
       , Op "history-trace"
           "Like history, with what the lookup did: which chunks were skipped, and what each one asked answered."
-          (TMap [Field "id" TInt])
+          (TMap [Field "id" tyExistingRef])
           (TMap [Field "events" (TVec tyEvent), Field "trace" tyTrace])
       , Op "verify"
           "Check everything checkable. An empty vector means all is well; otherwise each string is a problem."
@@ -144,9 +151,13 @@ tyValue = TUnion (tyScalars ++ [TVec (TOpt (TUnion tyScalars))])
 tyScalars :: [Ty]
 tyScalars = [TInt, TDouble, TStr, TBool, TKw, TUuid]
 
+-- | An existing entity: its internal id, or a lookup by a unique attribute.
+tyExistingRef :: Ty
+tyExistingRef = TUnion [TInt, TTag [Variant "lookup" [TKw, tyValue]]]
+
 -- | An existing entity, or one the batch makes.
 tyRef :: Ty
-tyRef = TUnion [TInt, TTag [Variant "tmp" [TInt]]]
+tyRef = TUnion [TInt, TTag [Variant "tmp" [TInt], Variant "lookup" [TKw, tyValue]]]
 
 -- | What an event holds: a value, or the id of another entity.
 tyVal :: Ty
@@ -282,4 +293,5 @@ openTy = TMap
       , Field "cold-after-ms"     (TOpt TInt)
       , Field "sync"              (TOpt TBool)
       , Field "reader-cache-bytes" (TOpt TInt)
+      , Field "primary-key"       (TOpt (TMap [Field "attr" TKw, Field "type" (TEnum ["string", "uuid"])]))
       , Field "khana" (TOpt (TTag [Variant "dtlv" [TStr], Variant "dtlv-repl" [TStr], Variant "jvm" [TStr, TStr]])) ]

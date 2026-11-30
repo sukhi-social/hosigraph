@@ -42,7 +42,7 @@ module Hosigraph.Khana
   , khanaFoldedAndCount
     -- * Erasing
   , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
-  , khanaEntity, khanaEntities, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
+  , khanaEntity, khanaEntities, khanaLookupValues, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
   ) where
 
 import           Control.Exception (SomeException, try, throwIO, finally)
@@ -390,6 +390,13 @@ khanaEntity k i = case k of
 khanaEntities :: Khana -> [EntityId] -> IO [M.Map Keyword [Value]]
 khanaEntities k is = case k of
   DtlvKhana d     -> dtlvEntities d is
+
+-- | The entities that hold each of these values for one attribute, as a map from value to entity id.
+-- The caller chooses an attribute whose schema is unique; without that the map would hide all but one holder.
+khanaLookupValues :: Khana -> Keyword -> [Value] -> IO (M.Map Value EntityId)
+khanaLookupValues _ _ [] = pure M.empty
+khanaLookupValues k a vs = case k of
+  DtlvKhana d -> dtlvLookupValues d a vs
 
 -- | The facts of one attribute from the high end of its order, as 'dtlvHighest' gives them.
 khanaHighest :: Khana -> Keyword -> Maybe (Value, EntityId) -> Int -> IO [Datom]

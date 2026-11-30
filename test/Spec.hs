@@ -16,7 +16,7 @@ import           Data.IORef
 import           Data.Int (Int64)
 import           Data.List (sort, sortOn, nub, isInfixOf, isPrefixOf, intercalate)
 import qualified Data.Map.Strict as M
-import           Data.Maybe (isJust)
+import           Data.Maybe (catMaybes, isJust)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -36,6 +36,9 @@ import           Test.QuickCheck
 import           Test.QuickCheck.Monadic (assert, monadicIO, run)
 
 import           Hosigraph
+import qualified Hosigraph.Migration as Migration
+import qualified Hosigraph.Internal.Raw as Raw (Hosi (..))
+import           Hosigraph.Lru
 import           Hosigraph.Backfill
 import           Hosigraph.Bin
 import           Hosigraph.BinaryFuse
@@ -2458,6 +2461,92 @@ hosiTests be =
       problems <- verify h2
       checkEq "verify is clean" [] problems
       closeHosi h2)
+
+  , ("host primary ids resolve lookups through the khana index and stay immutable", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      withHosiCfg cfg dir $ \h -> do
+        r <- write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
+                     , Create (Tmp 1) "person/name" (Lit (VStr "Frege"))
+                     , Create (Tmp 1) "person/age" (Lit (VInt 70))
+                     , Create (Tmp 2) "person/public-id" (Lit (VStr "u_peirce"))
+                     , Create (Tmp 2) "person/name" (Lit (VStr "Peirce")) ]
+        let frege = wrTemps r M.! 1; peirce = wrTemps r M.! 2
+        checkEq "public ids resolve in order, misses included" [Just frege, Nothing, Just peirce]
+          =<< lookupPrimaryIds h [VStr "u_frege", VStr "u_missing", VStr "u_peirce"]
+        _ <- write h [Create (Lookup "person/public-id" (VStr "u_frege")) "person/age" (Lit (VInt 71))]
+        checkEq "lookup-ref write landed" (Just [VInt 71]) =<< ageOf h frege
+        got <- getEntitiesByPrimaryId h [VStr "u_peirce", VStr "u_missing"]
+        case got of
+          [Just peirceNow, Nothing] -> checkEq "read by public id" (Just [VStr "Peirce"]) (M.lookup "person/name" peirceNow)
+          _                         -> check "read by public id shape" False
+        changed <- try (write h [Create (Id frege) "person/public-id" (Lit (VStr "u_other"))])
+        check "primary id cannot change" (case changed of Left (WriteRejected _) -> True; _ -> False)
+        missing <- try (write h [Create (Lookup "person/public-id" (VStr "u_missing")) "person/age" (Lit (VInt 1))])
+        check "missing lookup rejected" (case missing of Left (WriteRejected _) -> True; _ -> False)
+        duplicate <- try (write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
+                                  , Create (Tmp 1) "person/name" (Lit (VStr "Copy")) ])
+        check "duplicate public id rejected" (case duplicate of Left (WriteRejected _) -> True; _ -> False)
+        dependent <- writeMany h
+          [ [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_late"))
+            , Create (Tmp 1) "person/name" (Lit (VStr "Late")) ]
+          , [ Create (Lookup "person/public-id" (VStr "u_late")) "person/age" (Lit (VInt 33)) ] ]
+        check "writeMany lookup can use an earlier batch" (case dependent of [Right _, Right _] -> True; _ -> False)
+        late <- head . catMaybes <$> lookupPrimaryIds h [VStr "u_late"]
+        checkEq "dependent writeMany write landed" (Just [VInt 33]) =<< ageOf h late
+        _ <- erase h [EraseIds [frege]]
+        checkEq "an erased public id does not stay resolved" [Nothing]
+          =<< lookupPrimaryIds h [VStr "u_frege"]
+        checkEq "verify clean" [] =<< verify h)
+
+  , ("primary id cache: when it is full, what was used longest ago goes, whatever the ids sort like", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString)
+                                , hcPrimaryIdCacheEntries = Just 3 }
+          pid n = VStr (T.pack ("u" ++ show (n :: Int)))
+          kept h = lruKeys <$> readIORef (Raw.hPrimaryIds h)
+      withHosiCfg cfg dir $ \h -> do
+        forM_ [1 .. 5] $ \n -> write h [ Create (Tmp 1) "person/public-id" (Lit (pid n)) ]
+        checkEq "the newest writes are kept" [pid 3, pid 4, pid 5] =<< kept h
+        _ <- lookupPrimaryIds h [pid 3]
+        _ <- lookupPrimaryIds h [pid 1]
+        checkEq "a hit is kept, a miss comes in, the oldest goes" [pid 1, pid 3, pid 5] =<< kept h
+        found <- lookupPrimaryIds h (map pid [1 .. 5])
+        check "more ids than the cache holds are all still answered" (all isJust found)
+        checkEq "and the bound holds" 3 . length =<< kept h
+        _ <- erase h [EraseIds (catMaybes (take 1 found))]
+        checkEq "erase clears it" [] =<< kept h)
+
+  , ("primary id cache: a bound of 0 keeps nothing, no bound keeps everything", do
+      let pairs = [ (n, n * 10) | n <- [1 .. 5 :: Int] ]
+      checkEq "0" [] (lruKeys (insertLru pairs (emptyLru (Just 0))))
+      checkEq "no bound" [1 .. 5] (lruKeys (insertLru pairs (emptyLru Nothing)))
+      let (_, found) = lookupLru [2, 9] (insertLru pairs (emptyLru Nothing))
+      checkEq "a lookup answers only what is kept" (M.fromList [(2, 20)]) found)
+
+  , ("primary id migration counts and names legacy entities without exposing numeric ids", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      h0 <- openHosiWith (cfgWith clock) dir schema
+      _ <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Frege"))]
+      r2 <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Russell"))]
+      let oldNumeric = wrTemps r2 M.! 1
+      closeHosi h0
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      withHosiCfg cfg dir $ \h -> do
+        st0 <- Migration.migrationStatus h
+        checkEq "legacy entities lack public ids" (Migration.MigrationStatus 2 2) st0
+        st1 <- Migration.migrateMissingPrimaryIdsProvided h [VStr "u_custom"]
+        checkEq "provided migration migrates one prefix" (Migration.MigrationStatus 2 1) st1
+        st2 <- Migration.migrateMissingPrimaryIdsAsNumericStrings h
+        checkEq "numeric migration completes" (Migration.MigrationStatus 2 0) st2
+        custom <- getEntitiesByPrimaryId h [VStr "u_custom"]
+        case custom of
+          [Just entity] -> checkEq "provided id names the first entity" (Just [VStr "Frege"]) (M.lookup "person/name" entity)
+          _             -> check "provided migration readback shape" False
+        numeric <- getEntitiesByPrimaryId h [VStr (T.pack (show oldNumeric))]
+        case numeric of
+          [Just entity] -> checkEq "old numeric id remains the public id" (Just [VStr "Russell"]) (M.lookup "person/name" entity)
+          _             -> check "numeric migration readback shape" False)
 
   , ("unsealed writes survive a restart (they are in the tail)", withTmp $ \dir -> do
       (_, clock) <- newClock nov11

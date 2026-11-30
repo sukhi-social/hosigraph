@@ -7,11 +7,17 @@
 ### New
 
 * **UUIDs:** a value (`VUuid`), an attribute type (`TUuid`, `:uuid` through the C door), `#uuid "..."` in EDN and in queries, `{"type":"uuid","value":"..."}` in JSON, `{:uuid, "..."}` in Elixir. [The guide](docs/guide.md#uuids-tuuid).
+* **Host primary ids:** `hcPrimaryKey` makes a string or UUID attribute the public primary key of new entities; `[:lookup attr value]` names an entity in a write or through the C door without exposing the internal numeric id. Positive public-id→internal-id resolutions use Datalevin's AVE index and are cached in memory; `erase` invalidates them. [The guide](docs/guide.md#host-ids-the-primary-key).
+* **The id cache is bounded:** `hcPrimaryIdCacheEntries`, 100,000 entries by default; when it is full, the one used longest ago goes. `Nothing` is unbounded, `Just 0` turns it off.
+* **`Hosigraph.Migration`:** counts the live entities that have no primary id, and gives them generated ids, ids you provide (in creation order), or their old numbers as decimal strings.
+* **`Hosigraph.Internal.Raw`:** the numeric-id API under the name it will keep. `Hosigraph` re-exports it, with `Hosi` abstract. A host that needs numeric ids can move its imports now.
 * **`hosi` (Elixir): `write`, `write_many`, `erase` and `clean` take `timeout:`.** When it runs out the call exits, and the write goes on without the caller.
 
 ### Changed (visible to a host)
 
 * **`Value` has a constructor more, `VUuid`, `ValueType` one more, `TUuid`, and `Takka.Edn.Edn` one more, `EUuid`.** Keep a catch-all case.
+* **`HosiConfig` has two fields more,** `hcPrimaryKey` and `hcPrimaryIdCacheEntries`. Build it from `defaultConfig`.
+* **`writeMany` lets a batch name what an earlier batch made.** When a batch holds a lookup, or writes the primary key of an existing entity, the batches are written one after another: each pays its own sync.
 * **A typed attribute refuses a UUID**, and a `TUuid` attribute refuses everything else (`WriteRejected`, before anything is logged; a wrong condition of `writeIf` is a `BadArgument`).
 * `takka` is `0.2.0.0`.
 

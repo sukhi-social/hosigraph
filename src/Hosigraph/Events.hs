@@ -340,6 +340,8 @@ validate erased ops
   | null ops  = Left (BadArgument "write: no operations")
   | (a : _) <- [ a | op <- ops, (a, Lit (VTuple _)) <- [attrAndVal op] ]
               = Left (BadArgument ("write: " ++ show a ++ ": a tuple is made by the khana from its parts, and is not written"))
+  | (a : _) <- [ a | op <- ops, Lookup a _ <- refsOf op ]
+              = Left (BadArgument ("write: " ++ show a ++ ": a lookup ref has to be resolved by Hosigraph.write before the events are recorded"))
   | otherwise = case [ i | op <- ops, i <- idsOf op, i <= lastReservedId ] of
       (i : _) -> Left (BadArgument ("write: " ++ show i ++ " is not a valid entity id"))
       []      -> case [ i | op <- ops, Id i <- [subjectOf op], Erase.member i erased ] of
@@ -361,6 +363,7 @@ resolveBatch k s ops = do
   tmap <- M.fromList <$> forM temps (\n -> (,) n <$> nextId (xIds k) (ecClock (xCfg k)))
   let resolve (Id i)  = i
       resolve (Tmp n) = tmap M.! n
+      resolve (Lookup _ _) = error "resolveBatch: unresolved lookup ref (validate should have refused it)"
       value (Lit v)   = v
       value (RefTo r) = VInt (resolve r)
       evs = [ case op of
