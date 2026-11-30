@@ -9,7 +9,7 @@ module Hosigraph.Lru
   ( Lru, emptyLru, clearLru, lookupLru, insertLru, lruKeys
   ) where
 
-import           Data.List (foldl')
+import qualified Data.List as List
 import qualified Data.Map.Strict as M
 import           Data.Word (Word64)
 
@@ -35,7 +35,7 @@ lruKeys = M.keys . lruByKey
 
 -- | The values that are kept for these keys.  Each one found counts as used.
 lookupLru :: Ord k => [k] -> Lru k v -> (Lru k v, M.Map k v)
-lookupLru keys lru0 = foldl' one (lru0, M.empty) keys
+lookupLru keys lru0 = List.foldl' one (lru0, M.empty) keys
   where
     one (lru, found) k = case M.lookup k (lruByKey lru) of
       Nothing -> (lru, found)
@@ -48,9 +48,9 @@ lookupLru keys lru0 = foldl' one (lru0, M.empty) keys
 -- | Keep these, each as just used, then evict the oldest until the bound holds.
 insertLru :: Ord k => [(k, v)] -> Lru k v -> Lru k v
 insertLru pairs lru0 = case lruBound lru0 of
-  Nothing -> lru0 { lruByKey = foldl' (\m (k, v) -> M.insert k (Entry 0 v) m) (lruByKey lru0) pairs }
+  Nothing -> lru0 { lruByKey = List.foldl' (\m (k, v) -> M.insert k (Entry 0 v) m) (lruByKey lru0) pairs }
   Just n | n <= 0 -> lru0
-         | otherwise -> foldl' (one n) lru0 pairs
+         | otherwise -> List.foldl' (one n) lru0 pairs
   where
     one n lru (k, v) =
       let without = case M.lookup k (lruByKey lru) of
