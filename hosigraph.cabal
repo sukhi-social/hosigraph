@@ -35,7 +35,7 @@ extra-source-files:
 
 common shared
   default-language: GHC2021
-  ghc-options:      -Wall -Wno-name-shadowing
+  ghc-options:      -Wall -Wno-name-shadowing -O2
 
 library
   import:           shared

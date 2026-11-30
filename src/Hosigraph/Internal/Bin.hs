@@ -124,17 +124,39 @@ need n = Get $ \bs o ->
 getRaw :: Int -> Get B.ByteString
 getRaw n = need n >> Get (\bs o -> Right (B.take n (B.drop o bs), o + n))
 
+-- The small fixed-width reads index the bytes directly (no intermediate copy of n bytes
+-- and no fold over them: for the u64 of every event that was a copy and an 8-step loop).
+
 getU8 :: Get Word8
-getU8 = B.head <$> getRaw 1
+getU8 = Get $ \bs o ->
+  if o + 1 > B.length bs then Left "unexpected end of data (wanted 1 byte)"
+  else Right (BU.unsafeIndex bs o, o + 1)
 
 getU16 :: Get Word16
-getU16 = B.foldl' (\a b -> (a `shiftL` 8) .|. fromIntegral b) 0 <$> getRaw 2
+getU16 = Get $ \bs o ->
+  if o + 2 > B.length bs then Left "unexpected end of data (wanted 2 bytes)"
+  else Right ((fromIntegral (BU.unsafeIndex bs o) `shiftL` 8)
+              .|. fromIntegral (BU.unsafeIndex bs (o + 1)), o + 2)
 
 getU32 :: Get Word32
-getU32 = B.foldl' (\a b -> (a `shiftL` 8) .|. fromIntegral b) 0 <$> getRaw 4
+getU32 = Get $ \bs o ->
+  if o + 4 > B.length bs then Left "unexpected end of data (wanted 4 bytes)"
+  else Right ((fromIntegral (BU.unsafeIndex bs o) `shiftL` 24)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 1)) `shiftL` 16)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 2)) `shiftL` 8)
+              .|. fromIntegral (BU.unsafeIndex bs (o + 3)), o + 4)
 
 getU64 :: Get Word64
-getU64 = B.foldl' (\a b -> (a `shiftL` 8) .|. fromIntegral b) 0 <$> getRaw 8
+getU64 = Get $ \bs o ->
+  if o + 8 > B.length bs then Left "unexpected end of data (wanted 8 bytes)"
+  else Right ((fromIntegral (BU.unsafeIndex bs o) `shiftL` 56)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 1)) `shiftL` 48)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 2)) `shiftL` 40)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 3)) `shiftL` 32)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 4)) `shiftL` 24)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 5)) `shiftL` 16)
+              .|. (fromIntegral (BU.unsafeIndex bs (o + 6)) `shiftL` 8)
+              .|. fromIntegral (BU.unsafeIndex bs (o + 7)), o + 8)
 
 -- | u32 length, then the bytes.
 getBytes :: Get B.ByteString
