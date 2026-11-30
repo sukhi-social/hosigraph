@@ -44,6 +44,7 @@ library
     Hosigraph
     Hosigraph.Internal.Raw
     Hosigraph.Migration
+    Hosigraph.Lru
     Hosigraph.Backfill
     Hosigraph.Bin
     Hosigraph.BinaryFuse

@@ -37,6 +37,8 @@ import           Test.QuickCheck.Monadic (assert, monadicIO, run)
 
 import           Hosigraph
 import qualified Hosigraph.Migration as Migration
+import qualified Hosigraph.Internal.Raw as Raw (Hosi (..))
+import           Hosigraph.Lru
 import           Hosigraph.Backfill
 import           Hosigraph.Bin
 import           Hosigraph.BinaryFuse
@@ -2496,6 +2498,31 @@ hosiTests be =
         checkEq "an erased public id does not stay resolved" [Nothing]
           =<< lookupPrimaryIds h [VStr "u_frege"]
         checkEq "verify clean" [] =<< verify h)
+
+  , ("primary id cache: when it is full, what was used longest ago goes, whatever the ids sort like", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString)
+                                , hcPrimaryIdCacheEntries = Just 3 }
+          pid n = VStr (T.pack ("u" ++ show (n :: Int)))
+          kept h = lruKeys <$> readIORef (Raw.hPrimaryIds h)
+      withHosiCfg cfg dir $ \h -> do
+        forM_ [1 .. 5] $ \n -> write h [ Create (Tmp 1) "person/public-id" (Lit (pid n)) ]
+        checkEq "the newest writes are kept" [pid 3, pid 4, pid 5] =<< kept h
+        _ <- lookupPrimaryIds h [pid 3]
+        _ <- lookupPrimaryIds h [pid 1]
+        checkEq "a hit is kept, a miss comes in, the oldest goes" [pid 1, pid 3, pid 5] =<< kept h
+        found <- lookupPrimaryIds h (map pid [1 .. 5])
+        check "more ids than the cache holds are all still answered" (all isJust found)
+        checkEq "and the bound holds" 3 . length =<< kept h
+        _ <- erase h [EraseIds (catMaybes (take 1 found))]
+        checkEq "erase clears it" [] =<< kept h)
+
+  , ("primary id cache: a bound of 0 keeps nothing, no bound keeps everything", do
+      let pairs = [ (n, n * 10) | n <- [1 .. 5 :: Int] ]
+      checkEq "0" [] (lruKeys (insertLru pairs (emptyLru (Just 0))))
+      checkEq "no bound" [1 .. 5] (lruKeys (insertLru pairs (emptyLru Nothing)))
+      let (_, found) = lookupLru [2, 9] (insertLru pairs (emptyLru Nothing))
+      checkEq "a lookup answers only what is kept" (M.fromList [(2, 20)]) found)
 
   , ("primary id migration counts and names legacy entities without exposing numeric ids", withTmp $ \dir -> do
       (_, clock) <- newClock nov11

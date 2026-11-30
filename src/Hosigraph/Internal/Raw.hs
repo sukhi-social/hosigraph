@@ -111,6 +111,7 @@ import           Hosigraph.Events (Events, EventsConfig(..), EventsStats(..), Lo
 import qualified Hosigraph.Events as E
 import           Hosigraph.Id
 import           Hosigraph.Khana
+import           Hosigraph.Lru
 import           Hosigraph.Probe
 import           Hosigraph.Sync
 import           Takka.Syntax (Input(..), Cell(..))
@@ -149,8 +150,8 @@ data HosiConfig = HosiConfig
     --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
   , hcPrimaryIdCacheEntries :: Maybe Int
     -- ^ Positive primary-id resolutions kept in memory.  The default is a bounded cache of 100,000 entries;
-    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  Eviction is not LRU: the least keys in the
-    --   map's ordering are kept.  Correctness never depends on a hit; a miss is asked of the khana again.
+    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest
+    --   ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
   }
 
 defaultConfig :: HosiConfig
@@ -173,7 +174,7 @@ data Hosi = Hosi
   , hKhana  :: IORef Khana            -- ^ the instant (swapped when it is rebuilt)
   , hRuntime :: KhanaRuntime          -- ^ what every khana of this Hosi shares (the resident JVM or repl, if any)
   , hOwnsRuntime :: Bool              -- ^ False when the runtime was lent ('openHosiShared'): closing this Hosi leaves it running
-  , hPrimaryIds :: IORef (M.Map Value HosiId)  -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
+  , hPrimaryIds :: IORef (Lru Value HosiId)    -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
   }
 
 khanaDir :: Hosi -> FilePath
@@ -261,7 +262,7 @@ openHosiWithRuntime lent cfg dir schema0 = do
       letGo = if owns then closeKhanaRuntime rt else pure ()
   (do removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".new"))
       ref0 <- newIORef (error "khana not opened yet")
-      idCache <- newIORef M.empty
+      idCache <- newIORef (emptyLru (hcPrimaryIdCacheEntries cfg))
       let h = Hosi dir cfg schema ev ref0 rt owns idCache
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
@@ -448,26 +449,22 @@ failedConds h conds = do
 lookupValuesCached :: Hosi -> Khana -> Keyword -> [Value] -> IO (M.Map Value HosiId)
 lookupValuesCached h conn a vs0 = case hcPrimaryKey (hCfg h) of
   Just pk | pkAttr pk == a -> do
-    cached <- readIORef (hPrimaryIds h)
+    cached <- cachedPrimaryIds h vs
     let missing = [ v | v <- vs, v `M.notMember` cached ]
     found <- if null missing then pure M.empty else khanaLookupValues conn a missing
-    insertPrimaryIdCache h found
+    cachePrimaryIds h (M.toList found)
     pure (M.union found cached)
   _ -> khanaLookupValues conn a vs
   where vs = nub vs0
 
--- | Insert positive primary-id resolutions under the configured cache bound.  Eviction keeps the
--- least keys in 'Data.Map' ordering rather than tracking recency; the cache is an optimization only.
-insertPrimaryIdCache :: Hosi -> M.Map Value HosiId -> IO ()
-insertPrimaryIdCache h found
-  | M.null found = pure ()
-  | otherwise = atomicModifyIORef' (hPrimaryIds h) $ \old ->
-      let merged = M.union found old
-          bounded = case hcPrimaryIdCacheEntries (hCfg h) of
-            Nothing -> merged
-            Just n | n < 0 -> merged
-                   | otherwise -> M.take n merged
-      in (bounded, ())
+-- | What the cache holds of these; a hit counts as a use.
+cachedPrimaryIds :: Hosi -> [Value] -> IO (M.Map Value HosiId)
+cachedPrimaryIds h vs = atomicModifyIORef' (hPrimaryIds h) (lookupLru vs)
+
+-- | Keep positive primary-id resolutions, under the configured bound.
+cachePrimaryIds :: Hosi -> [(Value, HosiId)] -> IO ()
+cachePrimaryIds _ [] = pure ()
+cachePrimaryIds h found = atomicModifyIORef' (hPrimaryIds h) (\old -> (insertLru found old, ()))
 
 -- | Cache the primary ids that a committed batch assigned.  The batch was validated before it was
 -- logged, so a @Tmp@ here has exactly one primary id and 'rcTemps' has its internal id.
@@ -483,19 +480,19 @@ rememberPrimaryIds h ops rec = case hcPrimaryKey (hCfg h) of
             Id i  -> [(v, i)]
             Lookup _ _ -> []
           _ -> []
-    insertPrimaryIdCache h (M.fromList assigned)
+    cachePrimaryIds h assigned
 
 clearPrimaryIds :: Hosi -> IO ()
 clearPrimaryIds h = case hcPrimaryKey (hCfg h) of
   Nothing -> pure ()
-  Just _  -> atomicWriteIORef (hPrimaryIds h) M.empty
+  Just _  -> atomicModifyIORef' (hPrimaryIds h) (\old -> (clearLru old, ()))
 
--- | A public lookup of the primary-key cache.  Hits stay lock-free.  A miss takes the events lock,
+-- | A public lookup of the primary-key cache.  Hits do not take the events lock.  A miss takes the events lock,
 -- re-checks, and only then asks the khana: writes and erases already mutate the khana under that lock,
 -- so no stale pre-erase positive mapping can be inserted after 'erase' clears the cache.
 lookupPrimaryValuesPublic :: Hosi -> Keyword -> [Value] -> IO (M.Map Value HosiId)
 lookupPrimaryValuesPublic h a vs = do
-  cached <- readIORef (hPrimaryIds h)
+  cached <- cachedPrimaryIds h vs
   if all (\v -> M.member v cached) vs
     then pure cached
     else E.withEventsLock (hEvents h) $ do
