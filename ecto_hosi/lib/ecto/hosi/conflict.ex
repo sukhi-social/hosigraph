@@ -170,6 +170,9 @@ defmodule Ecto.Hosi.Conflict do
 
   def key(_view, _values, _on_conflict), do: nil
 
+  @doc "The parsed `(items, conds)` of a `{:unsafe_fragment, text}` conflict target."
+  def parse_fragment({:unsafe_fragment, text}), do: parse_fragment!(text)
+
   defp get(values, attr) do
     case List.keyfind(values, attr, 0) do
       {_, v} -> v

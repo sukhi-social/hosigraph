@@ -416,17 +416,44 @@ defmodule Ecto.Adapters.Hosi do
   # The constraint names a conflict target covers: a plain target is its own attributes (each a
   # unique column, or the members of a rule); a fragment is the derived rule that backs it.
   defp conflict_target_names(meta, view, {_, _, targets}) when is_list(targets) do
-    case Enum.find(meta.model.rules, &(Enum.sort(&1.attrs) == Enum.sort(targets))) do
+    case Enum.find(meta.model.rules, &plain_rule?(&1, targets)) do
       nil -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
       rule -> [rule.name]
     end
   end
 
-  defp conflict_target_names(meta, _view, {_, _, {:unsafe_fragment, _}}) do
-    for rule <- meta.model.rules, not rule.native, do: rule.name
+  defp conflict_target_names(meta, _view, {_, _, {:unsafe_fragment, _} = frag}) do
+    case fragment_rule(meta, frag) do
+      nil -> []
+      rule -> [rule.name]
+    end
   end
 
   defp conflict_target_names(_meta, _view, _), do: []
+
+  # The plain unique rules a plain conflict target may stand for: `hosi_unique [:a, :b]` itself,
+  # or a native tuple over the same members. An expression or partial rule (`lower`, `where`) is
+  # not a plain target, even when its members happen to spell the same attributes.
+  defp plain_rule?(rule, targets) do
+    rule.lower == [] and rule.where == [] and Enum.sort(rule.attrs) == Enum.sort(targets)
+  end
+
+  # The one derived rule a fragment conflict target stands for, resolved by its columns, its
+  # `lower(column)` members and its `WHERE` conditions — not every derived rule, so a violation of
+  # another derived rule is not mistaken for the conflict the target names.
+  defp fragment_rule(meta, frag) do
+    {items, conds} = Conflict.parse_fragment(frag)
+    plain = for {:plain, a} <- items, do: a
+    lower = for {:lower, a} <- items, do: a
+    cols = Enum.sort(plain ++ lower)
+
+    Enum.find(meta.model.rules, fn rule ->
+      not rule.native and
+        Enum.sort(rule.attrs) == cols and
+        Enum.sort(rule.lower) == Enum.sort(lower) and
+        Enum.sort(rule.where) == Enum.sort(conds)
+    end)
+  end
 
   # Whether `on_conflict: :nothing` may treat a write-time unique violation as "nothing to do".
   # The conflict target decides: without one, any unique violation is nothing to do (the contract
@@ -450,19 +477,20 @@ defmodule Ecto.Adapters.Hosi do
   # spells out, and that rule is kept under its own derived attribute. When the target matches no
   # unique rule, no violation can be its own, so the answer is empty and nothing is suppressed.
   defp conflict_target_attrs(meta, {_, _, targets}) when is_list(targets) do
-    case Enum.find(meta.model.rules, &(Enum.sort(&1.attrs) == Enum.sort(targets))) do
+    case Enum.find(meta.model.rules, &plain_rule?(&1, targets)) do
       nil -> targets
       rule -> [rule.attr]
     end
   end
 
-  defp conflict_target_attrs(meta, {_, _, {:unsafe_fragment, _}}) do
-    # A fragment target is always backed by a derived unique rule (the only way hosigraph keeps
-    # it); the rule is the one whose member and condition attributes the fragment spells out.
-    # Rather than re-parse the fragment, every derived (non-native) rule is a possible match here:
-    # suppressing a violation of any of them is what the target asked for, and a native tuple or a
-    # plain unique attribute is never what a fragment names.
-    for rule <- meta.model.rules, not rule.native, do: rule.attr
+  defp conflict_target_attrs(meta, {_, _, {:unsafe_fragment, _} = frag}) do
+    # A fragment target is backed by one derived unique rule (the only way hosigraph keeps it),
+    # resolved by its columns, transformations and conditions; its derived attribute is what a
+    # violation of that rule names. An unrelated derived rule's violation is not this conflict.
+    case fragment_rule(meta, frag) do
+      nil -> []
+      rule -> [rule.attr]
+    end
   end
 
   defp conflict_target_attrs(_meta, _), do: []

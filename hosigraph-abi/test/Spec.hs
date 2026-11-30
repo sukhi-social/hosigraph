@@ -555,12 +555,12 @@ failureTests :: [Test]
 failureTests =
   [ ("failure: what hosigraph refuses on purpose is HOSI_ERR_APP with its kind", do
       forM_ [ (WriteRejected "m1", "write-rejected"), (WriteUniqueViolation Nothing Nothing "m1a", "unique-violation"), (KhanaFailed "m1b", "khana-failed")
-            , (Corrupt "m2", "corrupt"), (BadArgument "m3", "bad-argument")
+            , (UncertainWrite "m1c", "uncertain-write"), (Corrupt "m2", "corrupt"), (BadArgument "m3", "bad-argument")
             , (WorldBusy "m4", "world-busy"), (BackendMissing "m5", "backend-missing"), (SchemaRefused "m6", "schema-refused") ] $ \(e, kind) -> do
         ref <- newIORef []
         let d = dispatchOver (fake ref) { bStats = throwIO e }
         m <- askErr d "{:op :stats}" StApp kind
-        check "the message is kept" (T.pack (drop 0 (case e of WriteRejected s -> s; WriteUniqueViolation _ _ s -> s; KhanaFailed s -> s; Corrupt s -> s; BadArgument s -> s; WorldBusy s -> s; BackendMissing s -> s; SchemaRefused s -> s)) == m))
+        check "the message is kept" (T.pack (drop 0 (case e of WriteRejected s -> s; WriteUniqueViolation _ _ s -> s; KhanaFailed s -> s; UncertainWrite s -> s; Corrupt s -> s; BadArgument s -> s; WorldBusy s -> s; BackendMissing s -> s; SchemaRefused s -> s)) == m))
 
   , ("failure: what takka refuses on purpose is HOSI_ERR_APP too", do
       forM_ [ (TxError "t", "tx-error"), (QueryError "q", "query-error"), (SchemaError "s", "schema-error"), (ParseError "p", "parse-error") ] $ \(e, kind) -> do

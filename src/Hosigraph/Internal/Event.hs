@@ -74,6 +74,7 @@ data HosiError
   = WriteRejected String      -- ^ the batch was refused; nothing was kept
   | WriteUniqueViolation (Maybe Keyword) (Maybe HosiId) String -- ^ a unique attribute already holds this value: the attribute and the holder when Datalevin named them; nothing was kept
   | KhanaFailed String        -- ^ the khana backend itself failed or stopped answering (not merely refused the data); nothing was kept
+  | UncertainWrite String     -- ^ the khana's answer was lost, so the batch may have committed: its events are kept and will replay, so it was not necessarily lost.  Do not resubmit blindly
   | Corrupt String            -- ^ a file does not match what its hash / format promises
   | BadArgument String        -- ^ the call itself is wrong (an empty batch, an id that is not an entity, a range that ends before it starts): change the call
   | WorldBusy String          -- ^ the world is open already, in this process or in another: close the other one, or try again later.  Nothing was touched

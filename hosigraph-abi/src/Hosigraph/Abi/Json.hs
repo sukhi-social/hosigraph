@@ -144,7 +144,9 @@ taggedWith rp vs tag rest unionTs = case [x | x <- vs, variantTag x == tag] of
         EVec <$> mapM (\(i, x) -> member (PI i : rp') ts x) (zip [0 ..] (V.toList xs))
       _ -> dec rp' t a
     member _ _ A.Null = Right ENil
-    member rp' ts x      = union rp' ts x
+    -- 'dec', not 'union': a member may still carry a @{"type":..,"value":..}@ wrapper, which 'dec'
+    -- reads before the union.
+    member rp' ts x      = dec rp' (TUnion ts) x
 
 union :: [Seg] -> [Ty] -> A.Value -> Either Text Edn
 union rp ts v = case attempt of
@@ -188,8 +190,8 @@ union rp ts v = case attempt of
     -- part type does describe (a scalar, an explicitly typed part) is read plainly.
     decMember rp' t x =
       case t of
-        TAny      -> union rp' ts x
-        TOpt TAny -> if x == A.Null then Right ENil else union rp' ts x
+        TAny      -> dec rp' (TUnion ts) x
+        TOpt TAny -> if x == A.Null then Right ENil else dec rp' (TUnion ts) x
         _         -> dec rp' t x
 
 -- "::x" is the string ":x"
