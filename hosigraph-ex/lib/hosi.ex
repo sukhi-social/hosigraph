@@ -183,12 +183,24 @@ defmodule Hosi do
     do:
       request(conn, :"index-page", %{source: [:keys, attr, keys], limit: limit, after: opts[:after]})
 
-  @doc "Run one Datalog query against the current facts and return its rows."
-  def query(conn, q, inputs \\ []), do: one_query(query_many(conn, [%{q: q, inputs: inputs}]))
+  @doc """
+  Run one Datalog query against the current facts and return its rows.
 
-  @doc "Run one Datalog query, allowing pull expressions in the result."
-  def query_cells(conn, q, inputs \\ []),
-    do: one_query(query_cells_many(conn, [%{q: q, inputs: inputs}]))
+  `opts[:columns]` is how each output column is read (`:raw`, `:entity`, `[:attr, attribute]`,
+  or `:pull`); a column beyond the list is `:raw`. The default `[]` reads every column as `:raw`.
+  """
+  def query(conn, q, inputs \\ [], opts \\ []),
+    do: one_query(query_many(conn, [%{q: q, inputs: inputs, columns: opts[:columns] || []}]))
+
+  @doc """
+  Run one Datalog query, allowing pull expressions in the result.
+
+  `opts[:columns]` is how each output column is read; declare a pull column as `:pull` so reference
+  conversion follows the pull pattern. A column beyond the list is `:raw`. The default `[]` reads
+  every column as `:raw`.
+  """
+  def query_cells(conn, q, inputs \\ [], opts \\ []),
+    do: one_query(query_cells_many(conn, [%{q: q, inputs: inputs, columns: opts[:columns] || []}]))
 
   @doc """
   Each query is `%{q: "[:find ...]", columns: columns}`, with `:inputs` optional. Inputs are

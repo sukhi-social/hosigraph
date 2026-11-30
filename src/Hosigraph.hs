@@ -368,18 +368,22 @@ convertDatoms h ds = do
   let backs = M.union subjects backs0
   pure [ Datom (subjects M.! T.dE d) (T.dA d) (convertValue schema (T.dA d) backs (T.dV d)) | d <- ds ]
 
+-- | The index position of a cursor.  The value's own references have to resolve, or the position is not
+-- a fact of the index; the entity it names is only the tie-break inside equal values, so a cursor whose
+-- entity is gone still resumes, from the start of the value's run (rows already seen may repeat, none is lost).
 rawCursor :: M.Map Id Raw.HosiId -> Maybe (Value, Id) -> Either String (Maybe (T.Value, Raw.HosiId))
 rawCursor _ Nothing = Right Nothing
-rawCursor resolved (Just (v, i)) = case M.lookup i resolved of
-  Nothing -> Left "the cursor entity does not exist"
-  Just n -> (\rv -> Just (rv, n)) <$> rawInputValue resolved v
+rawCursor resolved (Just (v, i)) = do
+  rv <- rawInputValue resolved v
+  let e = maybe maxBound id (M.lookup i resolved)
+  Right (Just (rv, e))
 
 -- | Walk an attribute in descending order, with a public-id cursor.
 highest :: Hosi -> Keyword -> Maybe (Value, Id) -> Int -> IO [Datom]
 highest h a cur n = do
   let refs = maybe [] (refsInValue . fst) cur
       cursorId = maybe [] (\(_, i) -> [i]) cur
-  found <- requireIds h (refs ++ cursorId)
+  found <- resolveIds h (refs ++ cursorId)
   rawCur <- either (throwIO . Raw.BadArgument) pure (rawCursor found cur)
   ds <- Raw.highest (hRaw h) a rawCur n
   convertDatoms h ds
@@ -390,7 +394,7 @@ highestIn :: Hosi -> Keyword -> [Value] -> Maybe (Value, Id) -> Int -> IO [Datom
 highestIn h a keys cur n = do
   let refs = concatMap refsInValue keys ++ maybe [] (refsInValue . fst) cur
       cursorId = maybe [] (\(_, i) -> [i]) cur
-  found <- requireIds h (refs ++ cursorId)
+  found <- resolveIds h (refs ++ cursorId)
   rawKeys <- either (throwIO . Raw.BadArgument) pure (mapM (rawInputValue found) keys)
   rawCur <- either (throwIO . Raw.BadArgument) pure (rawCursor found cur)
   ds <- Raw.highestIn (hRaw h) a rawKeys rawCur n
@@ -431,22 +435,46 @@ indexPage h source after limit
   | limit < 1 || limit >= maxBound - 1 =
       throwIO (Raw.BadArgument "indexPage: the limit must be positive and leave room for lookahead")
   | otherwise = do
-      let place = (\c -> (cursorValue c, cursorId c)) <$> after
-          count = limit + 1
+      let keyIds = concatMap refsInValue sourceKeys
+          curIds = maybe [] (\c -> refsInValue (cursorValue c) ++ [cursorId c]) after
+      found <- resolveIds h (keyIds ++ curIds)
+      rawCur <- either (throwIO . Raw.BadArgument) pure
+                (rawCursor found ((\c -> (cursorValue c, cursorId c)) <$> after))
+      rawKeys <- either (throwIO . Raw.BadArgument) pure (mapM (rawInputValue found) sourceKeys)
+      let count = limit + 1
       ds <- case source of
-        ByAttribute a -> highest h a place count
-        ByKeys a keys -> highestIn h a keys place count
+        ByAttribute a   -> Raw.highest (hRaw h) a rawCur count
+        ByKeys a _      -> Raw.highestIn (hRaw h) a rawKeys rawCur count
       let (shown, more) = splitAt limit ds
-          entries = map entry shown
+      subjects <- requireBackIds h (nub (map T.dE shown))
+      let schema = Raw.hSchema (hRaw h)
+          refs   = nub (concat [ collectRefs schema (T.dA d) (T.dV d) | d <- shown ])
+      backRefs <- reverseIds h refs
+      let backs = M.union subjects backRefs
+          entries = map (entry schema backs) shown
           next = if null more then Nothing
-                 else (\e -> IndexCursor (entryValue e) (entryId e)) <$> listToMaybe (reverse entries)
+                 else indexCursor subjects <$> listToMaybe (reverse shown)
       pure (IndexPage entries next)
   where
-    entry d = case source of
-      ByAttribute _ -> IndexEntry (dE d) (dV d) Nothing
-      ByKeys _ _ -> case dV d of
-        VTuple [Just key, Just order] -> IndexEntry (dE d) order (Just key)
-        _ -> IndexEntry (dE d) (dV d) Nothing
+    sourceKeys = case source of
+      ByKeys _ keys -> keys
+      _ -> []
+    -- the cursor carries the value as it sits in the index (a 'VInt' for a reference target),
+    -- so an unresolved target still anchors the next page; 'entryValue' is the converted one shown
+    indexCursor subjects d = IndexCursor (publicValueOf (orderValue d)) (subjects M.! T.dE d)
+    orderValue d = case source of
+      ByAttribute _ -> T.dV d
+      ByKeys _ _ -> case T.dV d of
+        T.VTuple [_, Just order] -> order
+        _                        -> T.dV d
+    entry schema backs d = case source of
+      ByAttribute _ -> IndexEntry (subjects' d) (convertValue schema (T.dA d) backs (T.dV d)) Nothing
+      ByKeys a _ -> case T.dV d of
+        T.VTuple [k, Just o] | [kp, op] <- tupleParts schema a ->
+          IndexEntry (subjects' d) (convertValue schema op backs o) (convertValue schema kp backs <$> k)
+        _ -> IndexEntry (subjects' d) (convertValue schema (T.dA d) backs (T.dV d)) Nothing
+      where subjects' dd = backs M.! T.dE dd
+    tupleParts schema a = maybe [] asTuple (M.lookup a schema)
 
 -- | Chunk metadata public callers may need after a seal.  Numeric entity-id ranges are deliberately
 -- omitted: they are internal addressing information, not public identity.

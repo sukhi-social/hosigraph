@@ -55,7 +55,7 @@ defmodule HosiTest do
     assert {:error, {:app, :"bad-argument", _}} = Hosi.index_page(db, {:attribute, :"note/at"}, 20)
 
     assert {:error, {:app, :"bad-argument", _}} =
-             Hosi.index_page(db, {:keys, :"note/by+at", ["a"]}, 20, after: %{val: 1, id: 2})
+             Hosi.index_page(db, {:keys, :"note/by+at", ["a"]}, 20, after: %{val: 1, id: "u2"})
 
     assert {:error, {:protocol, _, _}} =
              Hosi.index_page(db, {:keys, :"note/by+at", "a"}, 20)
