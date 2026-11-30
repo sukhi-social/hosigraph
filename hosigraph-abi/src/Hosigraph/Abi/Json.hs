@@ -127,11 +127,27 @@ lookupField :: Text -> [Field] -> Maybe Field
 lookupField n fs = case [f | f <- fs, fieldName f == n] of { (f : _) -> Just f; [] -> Nothing }
 
 tagged :: [Seg] -> [Variant] -> Text -> [A.Value] -> Either Text Edn
-tagged rp vs tag rest = case [x | x <- vs, variantTag x == tag] of
+tagged rp vs tag rest = taggedWith rp vs tag rest Nothing
+
+-- | 'tagged' that knows the union it came from: an argument whose shape is the open tuple
+-- (@TVec (TOpt TAny)@, the value's vector form) reads each member as a value, so a nested
+-- @["hosi/ref", id]@ inside a tuple or an escape envelope is still the reference.  Outside a
+-- union there is no value shape to recur into, and the members stay generic.
+taggedWith :: [Seg] -> [Variant] -> Text -> [A.Value] -> Maybe [Ty] -> Either Text Edn
+taggedWith rp vs tag rest unionTs = case [x | x <- vs, variantTag x == tag] of
   (x : _) | length (variantArgs x) == length rest ->
-    (\as -> EVec (EKw tag : as)) <$> mapM (\(i, t, a) -> dec (PI i : rp) t a) (zip3 [1 ..] (variantArgs x) rest)
+    (\as -> EVec (EKw tag : as)) <$> mapM (\(i, t, a) -> decArg (PI i : rp) t a) (zip3 [1 ..] (variantArgs x) rest)
   -- a tag nobody has, or the wrong number of arguments: read it plainly and let the shape check say what is wrong
   _ -> (\as -> EVec (EKw tag : as)) <$> mapM (generic rp) rest
+  where
+    decArg rp' t a = case (t, unionTs, a) of
+      (TVec (TOpt TAny), Just ts, A.Array xs) ->
+        EVec <$> mapM (\(i, x) -> member (PI i : rp') ts x) (zip [0 ..] (V.toList xs))
+      _ -> dec rp' t a
+    member _ _ A.Null = Right ENil
+    -- 'dec', not 'union': a member may still carry a @{"type":..,"value":..}@ wrapper, which 'dec'
+    -- reads before the union.
+    member rp' ts x      = dec rp' (TUnion ts) x
 
 union :: [Seg] -> [Ty] -> A.Value -> Either Text Edn
 union rp ts v = case attempt of
@@ -152,20 +168,32 @@ union rp ts v = case attempt of
         | hasKw     -> Right (EKw (bare s))
         | has TInt  -> integer rp v
       A.Array xs
+        -- the tagged decoder only when the string head names a variant that is declared here; an
+        -- ordinary tuple whose first part is a string (or a keyword written without its colon)
+        -- must not be read as a tag, and its members are values in their own right
         | (A.String tag : rest) <- V.toList xs
         , not (null variants)
-        , not hasVec || any ((== bare tag) . variantTag) variants ->
-            tagged rp variants (bare tag) rest
-        | (TVec t : _) <- [t | t@(TVec _) <- ts] -> dec rp t v
+        , any ((== bare tag) . variantTag) variants ->
+            taggedWith rp variants (bare tag) rest (Just ts)
+        | (TVec t : _) <- [t | t@(TVec _) <- ts] ->
+            EVec <$> mapM (\(i, x) -> decMember (PI i : rp) t x) (zip [0 ..] (V.toList xs))
       A.Object _
         | (t : _) <- [t | t <- ts, isMap t] -> dec rp t v
       _ -> bad rp ("expected " <> T.intercalate " or " (map shape ts) <> ", got " <> kind v)
     variants = concat [vs | TTag vs <- ts]
-    hasVec  = or [True | TVec _ <- ts]
     has t   = t `elem` ts
     hasStr  = has TStr
     hasKw   = has TKw
     isMap t = case t of { TMap _ -> True; TDict _ -> True; _ -> False }
+    -- Inside a tuple the members are values in their own right: a member whose part type does not
+    -- describe it (`TAny`, the open-ended tuple part) is read through this same union, so a nested
+    -- @["hosi/ref", id]@ becomes the reference, not an opaque string-headed vector.  A member the
+    -- part type does describe (a scalar, an explicitly typed part) is read plainly.
+    decMember rp' t x =
+      case t of
+        TAny      -> dec rp' (TUnion ts) x
+        TOpt TAny -> if x == A.Null then Right ENil else dec rp' (TUnion ts) x
+        _         -> dec rp' t x
 
 -- "::x" is the string ":x"
 unescape :: Text -> Text

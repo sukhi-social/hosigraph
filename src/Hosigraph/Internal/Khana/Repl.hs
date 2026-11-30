@@ -189,16 +189,20 @@ failure live e = do
 
 -- | A native repl with a database open does not necessarily exit when its input pipe closes.  Watch it from a tiny
 -- POSIX shell process: if this Haskell process disappears, the watcher ends the repl; if the repl exits normally,
--- the watcher exits too.  This is best-effort and uses only POSIX `sh`/`kill`; the database remains rebuildable either way.
+-- the watcher exits too.  The kill is a plain @SIGKILL@: a stopped repl keeps a @SIGTERM@ pending until it is continued,
+-- so the gentler signal could leave it behind.  This is best-effort and uses only POSIX `sh`/`kill`; the database
+-- remains rebuildable either way.  The watcher itself is reaped in a background thread, so its exit leaves no zombie.
 startWatchdog :: ProcessHandle -> IO ()
 startWatchdog ph = do
   child <- getPid ph
   parent <- getCurrentPid
   case child of
     Nothing -> pure ()
-    Just cpid -> void $ createProcess (proc "sh"
-      [ "-c", "while kill -0 \"$2\" 2>/dev/null; do if ! kill -0 \"$1\" 2>/dev/null; then kill \"$2\" 2>/dev/null; exit 0; fi; sleep 1; done"
-      , "hosi-dtlv-watchdog", show parent, show cpid ]) { std_in = NoStream, std_out = NoStream, std_err = NoStream }
+    Just cpid -> do
+      (_, _, _, wph) <- createProcess (proc "sh"
+        [ "-c", "while kill -0 \"$2\" 2>/dev/null; do if ! kill -0 \"$1\" 2>/dev/null; then kill -9 \"$2\" 2>/dev/null; exit 0; fi; sleep 1; done"
+        , "hosi-dtlv-watchdog", show parent, show cpid ]) { std_in = NoStream, std_out = NoStream, std_err = NoStream }
+      void $ forkIO (void (waitForProcess wph))
 
 start :: DtlvRepl -> IO Live
 start r = do

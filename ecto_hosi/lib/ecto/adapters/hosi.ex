@@ -383,14 +383,134 @@ defmodule Ecto.Adapters.Hosi do
             {:ok, returning_values(meta, view, id, returning)}
 
           {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-            if nothing?, do: {:ok, []}, else: {:invalid, rejected(meta, view, facts, msg)}
+            if nothing? and nothing_suppresses?(meta, view, facts, msg, on_conflict),
+              do: {:ok, []},
+              else: {:invalid, rejected(meta, view, facts, msg)}
 
           {:error, reason} ->
             raise Ecto.Hosi.Error, reason: reason
         end
 
       violations ->
-        if nothing?, do: {:ok, []}, else: {:invalid, violations}
+        if nothing? and violations_on_target?(meta, view, violations, on_conflict),
+          do: {:ok, []},
+          else: {:invalid, violations}
+    end
+  end
+
+  # Whether a set of pre-check unique violations is wholly on the conflict target, so
+  # `on_conflict: :nothing` may treat it as "nothing to do".  Without a target any unique
+  # violation may be skipped (the contract of `Conflict.targetless?/1`); with one, a violation on
+  # an attribute the target does not name means the row was refused for a reason the caller did
+  # not ask to ignore, and the error behavior is kept.
+  defp violations_on_target?(meta, view, violations, on_conflict) do
+    if Conflict.targetless?(on_conflict) do
+      true
+    else
+      named = for {:unique, name} <- violations, do: name
+      targets = conflict_target_names(meta, view, on_conflict)
+      named != [] and Enum.all?(named, &(&1 in targets))
+    end
+  end
+
+  # The constraint names a conflict target covers: a plain target is its own attributes (each a
+  # unique column, or the members of a rule); a fragment is the derived rule that backs it.
+  defp conflict_target_names(meta, view, {_, _, targets}) when is_list(targets) do
+    case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      # a multi-attribute target names a composite rule; when none exists over exactly those
+      # attributes a single member's violation is a different conflict, so nothing is suppressible
+      [] when length(targets) > 1 -> []
+      [] -> Enum.map(targets, &Model.unique_name(meta.model, view, &1))
+      rules -> Enum.map(rules, & &1.name)
+    end
+  end
+
+  defp conflict_target_names(meta, _view, {_, _, {:unsafe_fragment, _} = frag}) do
+    for rule <- fragment_rules(meta, frag), do: rule.name
+  end
+
+  defp conflict_target_names(_meta, _view, _), do: []
+
+  # The plain unique rules a plain conflict target may stand for: `hosi_unique [:a, :b]` itself,
+  # or a native tuple over the same members. An expression or partial rule (`lower`, `where`) is
+  # not a plain target, even when its members happen to spell the same attributes.
+  defp plain_rule?(rule, targets) do
+    rule.lower == [] and rule.where == [] and Enum.sort(rule.attrs) == Enum.sort(targets)
+  end
+
+  # The derived rules a fragment conflict target stands for, resolved by its columns, its
+  # `lower(column)` members and its `WHERE` conditions — two views may declare the same rule under
+  # different names, so every match is kept.  A native tuple matches only a plain fragment (it has no
+  # `lower` or `where` of its own), and an unrelated rule is never the conflict the target names.
+  defp fragment_rules(meta, frag) do
+    {items, conds} = Conflict.parse_fragment(frag)
+    plain = for {:plain, a} <- items, do: a
+    lower = for {:lower, a} <- items, do: a
+    cols = Enum.sort(plain ++ lower)
+
+    Enum.filter(meta.model.rules, fn rule ->
+      Enum.sort(rule.attrs) == cols and
+        Enum.sort(rule.lower) == Enum.sort(lower) and
+        Enum.sort(rule.where) == Enum.sort(conds)
+    end)
+  end
+
+  # Whether `on_conflict: :nothing` may treat a write-time unique violation as "nothing to do".
+  # The conflict target decides: without one, any unique violation is nothing to do (the contract
+  # of `Conflict.targetless?/1`); with one, only a violation of the rule the target names may be
+  # suppressed, since a collision on another unique attribute means the row was not written for a
+  # reason the caller did not ask to ignore. The message does not say which rule fired, so the
+  # check is at the rule level: the violated attribute is the one the message names, and it is the
+  # target's rule when the target covers exactly that attribute.
+  defp nothing_suppresses?(meta, view, facts, msg, on_conflict) do
+    if Conflict.targetless?(on_conflict) do
+      true
+    else
+      target_attrs = conflict_target_attrs(meta, on_conflict)
+      violated_attrs(msg, meta, view, facts) != [] and
+        Enum.all?(violated_attrs(msg, meta, view, facts), &(&1 in target_attrs))
+    end
+  end
+
+  # The attributes a conflict target names, in the form `violated_attrs/4` uses: a plain target is
+  # its own attributes; an expression or partial index is the rule whose members the fragment
+  # spells out, and that rule is kept under its own derived attribute. When the target matches no
+  # unique rule, no violation can be its own, so the answer is empty and nothing is suppressed.
+  defp conflict_target_attrs(meta, {_, _, targets}) when is_list(targets) do
+    case Enum.filter(meta.model.rules, &plain_rule?(&1, targets)) do
+      # same composite rule as the name check: without one a member's violation is not the target
+      [] when length(targets) > 1 -> []
+      [] -> targets
+      rules -> Enum.map(rules, & &1.attr)
+    end
+  end
+
+  defp conflict_target_attrs(meta, {_, _, {:unsafe_fragment, _} = frag}) do
+    # A fragment target is backed by the derived unique rule(s) it resolves to by columns,
+    # transformations and conditions; their derived attributes are what a violation of them names.
+    # An unrelated rule's violation is not this conflict.
+    for rule <- fragment_rules(meta, frag), do: rule.attr
+  end
+
+  defp conflict_target_attrs(_meta, _), do: []
+
+  # The unique attributes the refusal message names, limited to those this write could break.
+  defp violated_attrs(msg, meta, _view, facts) do
+    uniques =
+      for(
+        {attr, _} <- Enum.sort(facts),
+        match?(%{unique: true}, meta.model.attrs[attr]),
+        do: attr
+      ) ++
+        for(rule <- native_rules(meta, facts), do: rule.attr)
+
+    uniques = Enum.uniq(uniques)
+    named = Enum.filter(uniques, &mentions?(msg, &1))
+
+    case {named, uniques} do
+      {[_ | _], _} -> named
+      {[], [one]} -> [one]
+      _ -> []
     end
   end
 
@@ -682,6 +802,9 @@ defmodule Ecto.Adapters.Hosi do
     {id_pair, locks} = Enum.split_with(filters, fn {f, _} -> f == :id end)
 
     case id_pair do
+      # An id `PublicId.valid?/1` refuses (0, 1, a negative) is not rejected: it names no record,
+      # so the update or delete is stale. Passing it on lets the empty read below end in
+      # `{:error, :stale}` rather than raising where `PublicId.wire/1` would.
       [{:id, id}] when is_integer(id) ->
         {id, locks}
 
@@ -838,8 +961,26 @@ defmodule Ecto.Adapters.Hosi do
     end
   end
 
-  # does the message name this attribute, as `:email` or `:"user/email"`?
+  # Does the message name this attribute?  The refusal echoes the refused value, so where the
+  # message is a Datom (`#datalevin/Datom [<entity> :<attr> <value>]`) only its attribute token
+  # counts; a value that happens to spell another attribute's name is not a violation of it.  A
+  # refusal that is not a Datom falls back to naming `:email` or `:"user/email"` anywhere.
   defp mentions?(message, attr) do
-    Regex.match?(~r/:"?#{Regex.escape(Atom.to_string(attr))}(?![\w\/\-\.+])/, message)
+    case datom_attr(message) do
+      nil ->
+        Regex.match?(~r/:"?#{Regex.escape(Atom.to_string(attr))}(?![\w\/\-\.+])/, message)
+
+      tok ->
+        tok == Atom.to_string(attr)
+    end
+  end
+
+  # the attribute token of `Cannot add #datalevin/Datom [<entity> :<attr> <value>] ...`, without the
+  # colon, or nil when the message is not that shape
+  defp datom_attr(message) do
+    case Regex.run(~r/#datalevin\/Datom \[\S+ :([^\s\]]+)/, message) do
+      [_, tok] -> tok
+      _ -> nil
+    end
   end
 end

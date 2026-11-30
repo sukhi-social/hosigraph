@@ -178,6 +178,7 @@ data Hosi = Hosi
   , hRuntime :: KhanaRuntime          -- ^ what every khana of this Hosi shares (the resident JVM or repl, if any)
   , hOwnsRuntime :: Bool              -- ^ False when the runtime was lent ('openHosiShared'): closing this Hosi leaves it running
   , hNeedsRecovery :: IORef Bool     -- ^ a failed exchange may have committed facts that we rolled back in the log
+  , hUncertainSeqs :: IORef (S.Set Word64) -- ^ seqs of batches kept after a lost reply: never acknowledged, so a rebuild may still cut them if the khana refuses them
   , hPrimaryIds :: IORef (Lru Value HosiId)    -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
   }
 
@@ -268,7 +269,8 @@ openHosiWithRuntime lent cfg dir schema0 = do
       ref0 <- newIORef (error "khana not opened yet")
       idCache <- newIORef (emptyLru (hcPrimaryIdCacheEntries cfg))
       recovery <- newIORef False
-      let h = Hosi dir cfg schema ev ref0 rt owns recovery idCache
+      uncertain <- newIORef S.empty
+      let h = Hosi dir cfg schema ev ref0 rt owns recovery uncertain idCache
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
       writeIORef ref0 conn
@@ -413,6 +415,10 @@ data WriteReport = WriteReport
 --    the wrong type for an attribute, a unique value taken twice, ...);
 -- 3. if step 2 refused, 'E.rollback' cuts the batch back out of the tail and we throw
 --    'WriteRejected': the log never keeps a batch the khana cannot take.  Otherwise 'E.commit'.
+--    A refusal is one the khana reported (a bad value, a taken unique); a transport failure is
+--    /not/ a refusal.  It may still have committed, so its events stay in the log (step 1 already
+--    made them durable) and the khana is rebuilt from them at the next read ('markRecovery'):
+--    committed facts are never left without the events that replay them.
 --
 -- A crash between 1 and 2 is repaired at the next 'openHosi' (the batch is folded then,
 -- or dropped if the khana refuses it).  Nothing was acknowledged, so either is fair.
@@ -650,6 +656,13 @@ writeErrorFromException ex
   where
     msg = displayException ex
 
+-- | The error a retained-or-refused write reports.  An uncertain write kept its events, so it is
+-- not a refusal: 'UncertainWrite' says so.  A certain refusal reports what the khana said.
+writeErrorFor :: SomeException -> HosiError
+writeErrorFor ex
+  | uncertainWrite ex = UncertainWrite (displayException ex)
+  | otherwise         = writeErrorFromException ex
+
 backendFailure :: String -> Bool
 backendFailure msg = any (`isInfixOf` msg)
   [ "stopped answering", "no answer within", "cannot start", "end of output before the prompt", "could not open the pipes", "an answer we did not expect" ]
@@ -680,12 +693,29 @@ writeLocked h ops0 = do
   case applied of
     Left (ex :: SomeException) -> do
       markRecovery h ex
-      E.rollback ev rec
-      throwIO (writeErrorFromException ex)
+      if uncertainWrite ex
+        then do
+          -- A transport failure is not a refusal: the khana may have committed the batch before its
+          -- answer was lost.  The events are already durable, and they are the truth a recovery
+          -- folds from, so they stay in the log; the next read rebuilds the khana to agree with
+          -- them.  (If they were cut instead, committed facts would have no retained events, and
+          -- the rebuilt khana would silently diverge.)  The batch was never acknowledged, so its
+          -- seqs are remembered: if a rebuild finds the khana still refuses it, it was never the
+          -- caller's fact and may be cut, not kept as corruption.
+          E.commit ev rec
+          rememberPrimaryIds h ops rec
+          modifyIORef' (hUncertainSeqs h) (S.union (S.fromList (map evSeq (rcEvents rec))))
+          throwIO (UncertainWrite (displayException ex))
+        else do
+          E.rollback ev rec
+          throwIO (writeErrorFromException ex)
     Right () -> do
       E.commit ev rec
       rememberPrimaryIds h ops rec
-  due <- E.sealDue ev
+  -- a batch kept after a lost reply must be folded or cut while it is still in the tail, so do not
+  -- seal while one waits for recovery (here there is none: 'ensureKhanaLocked' resolved it already)
+  uncertain <- readIORef (hUncertainSeqs h)
+  due <- if S.null uncertain then E.sealDue ev else pure False
   when due (void (E.sealNow ev))
   pure (reportOf rec due)
   where ev = hEvents h
@@ -697,10 +727,16 @@ markRecovery :: Hosi -> SomeException -> IO ()
 markRecovery h ex = when (uncertainWrite ex) (writeIORef (hNeedsRecovery h) True)
 
 uncertainWrite :: SomeException -> Bool
-uncertainWrite ex = backendFailure (displayException ex) ||
+uncertainWrite ex =
+  -- A unique violation is a refusal, not a transport failure: the batch was not applied, so nothing is
+  -- uncertain.  Check it before the substring scan, because the message echoes the refused value, which
+  -- can itself carry a phrase 'backendFailure' looks for.
+  maybe (backendFailure msg) (\_ -> False) (uniqueViolationOf msg) ||
   case fromException ex :: Maybe SomeAsyncException of
     Just _ -> True
     Nothing -> False
+  where
+    msg = displayException ex
 
 ensureKhanaLocked :: Hosi -> IO ()
 ensureKhanaLocked h = do
@@ -765,15 +801,28 @@ writeManyBatched h opss = do
           forM_ (zip checked recs) $ \x -> case x of
             (Right ops, Right r) -> rememberPrimaryIds h ops r
             _                    -> pure ()
-          due <- E.sealDue ev
+          uncertain <- readIORef (hUncertainSeqs h)
+          due <- if S.null uncertain then E.sealDue ev else pure False
           when due (void (E.sealNow ev))
           let lastGood = last good
           pure [ fmap (\r -> reportOf r (due && sameRec r lastGood)) x | x <- recs ]
         Left (ex :: SomeException) -> do
           markRecovery h ex
-          E.rollback ev (head good)                       -- cuts out every recorded batch
+          if uncertainWrite ex
+            then do
+              -- As in 'writeLocked': the transaction may have committed before its answer was lost,
+              -- so the recorded batches stay in the log and the next read rebuilds the khana to
+              -- agree.  (The transaction applies all of them or none.)  None was acknowledged, so
+              -- their seqs are remembered: a rebuild that still refuses one may cut it, not corrupt.
+              mapM_ (E.commit ev) good
+              forM_ (zip checked recs) $ \x -> case x of
+                (Right ops, Right r) -> rememberPrimaryIds h ops r
+                _                    -> pure ()
+              modifyIORef' (hUncertainSeqs h)
+                (S.union (S.fromList [ evSeq e | r <- good, e <- rcEvents r ]))
+            else E.rollback ev (head good)                -- cuts out every recorded batch
           if uncertainWrite ex || length good == 1
-            then pure [ either Left (const (Left (writeErrorFromException ex))) x | x <- recs ]
+            then pure [ either Left (const (Left (writeErrorFor ex))) x | x <- recs ]
             else forM (zip preparedOps recs) $ \(ops, x) -> case x of
                      Left e  -> pure (Left e)
                      Right _ -> try (writeLocked h ops)
@@ -815,14 +864,23 @@ typeProblem sch a v = case asType <$> M.lookup a sch of
 
 -- | Freeze the tail into hot chunks: one chunk per (kind, creation month of the entity).
 -- Returns 'Nothing' if the tail is empty.
+--
+-- Recovery runs first: a batch kept after a lost reply must be folded or cut while it is still in
+-- the tail, and a sealed one is neither.
 seal :: Hosi -> IO (Maybe SealReport)
-seal = E.seal . hEvents
+seal h = E.withEventsLock (hEvents h) $ do
+  ensureKhanaLocked h
+  E.sealNow (hEvents h)
 
 -- | Copy this open world into @dir@, so that 'openHosi' on @dir@ gives it as it was at one moment.  Only the events
 -- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
 -- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Internal.Events.backupEvents'.
 backup :: Hosi -> FilePath -> IO BackupDone
-backup h dir = E.backupEvents (hEvents h) (dir </> "events")
+backup h dir = do
+  -- reconcile pending writes first: a batch kept after a lost reply must be folded or cut before it
+  -- is copied, or a restore that folds it onto a refusing khana cannot open the copy
+  E.withEventsLock (hEvents h) (ensureKhanaLocked h)
+  E.backupEvents (hEvents h) (dir </> "events")
 
 -- ---------------------------------------------------------------------------
 -- Erasing
@@ -1264,10 +1322,29 @@ rebuildKhanaLocked h = do
     then installFreshKhana h fresh
     else do
       -- The schema is the one this khana has been folded under since open, so a batch it takes now is one it took
-      -- when it was written.  If it refuses one anyway, something is wrong, and an acknowledged write is not ours to cut.
-      removePathForcibly fresh
-      throwIO (Corrupt ("the khana refuses " ++ show (length refused) ++ " logged batch(es) that were acknowledged; "
-                        ++ "the log was not cut and the khana is as it was"))
+      -- when it was written.  If it refuses an acknowledged batch anyway, something is wrong, and an acknowledged
+      -- write is not ours to cut.  But a batch kept after a lost reply was never acknowledged: if it still refuses
+      -- now, it was never the caller's fact, so it is cut from the log rather than kept as corruption.
+      uncertain <- readIORef (hUncertainSeqs h)
+      let refusedSeqs = S.fromList [ evSeq e | b <- refused, e <- b ]
+      if S.isSubsetOf refusedSeqs uncertain && not (S.null refusedSeqs)
+        then do
+          -- Every refused batch was kept after a lost reply, so none of it was acknowledged and the
+          -- fresh khana (which did not fold it) is the consistent one.  Cut those batches out of the
+          -- tail and install the fresh khana; a may-have-committed fact that the khana itself refused
+          -- is not one we can both keep and keep replaying.
+          batches <- E.tailBatches ev
+          -- drop the cached primary ids before the cut: an interruption after it would leave the tail
+          -- already shortened but the cache still holding ids for entities that were never written
+          clearPrimaryIds h
+          E.resetTailTo ev [ b | b <- batches, b `notElem` refused ]
+          writeIORef (hUncertainSeqs h) (S.difference uncertain refusedSeqs)
+          installFreshKhana h fresh
+        else do
+          removePathForcibly fresh
+          throwIO (Corrupt ("the khana refuses " ++ show (length refused) ++ " logged batch(es) that were acknowledged; "
+                            ++ "the log was not cut and the khana is as it was"))
+  where ev = hEvents h
 
 -- | Make the khana a compacted copy of itself, stamped as clean at erase number @gen@.  For a caller that holds the events
 -- lock (so nothing is written to the khana meanwhile).  The copy is made in the 'freshDir', opened to be stamped and to be
@@ -1297,6 +1374,7 @@ installFreshKhana h fresh = do
   conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
   writeIORef (hKhana h) conn
   writeIORef (hNeedsRecovery h) False
+  writeIORef (hUncertainSeqs h) S.empty
 
 -- | Move the khana built in @fresh@ to the live place, over whatever is there.  Nothing may have the old one open.  (A crash
 -- between the removal and the move leaves no khana, and the next open makes one from the events.)

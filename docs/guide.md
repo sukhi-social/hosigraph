@@ -817,12 +817,12 @@ so a freeze **also finishes the Erase** on that unit (the records of the chunks 
 `erase`, `clean` and `freeze` are operations of the door (`hosi.h` did not change; see "From other languages"):
 
 ```
-{:op :erase :args {:erasures [[:ids [1001 1002]]                           ; these entities
-                              [:range 5000 9000]                           ; every id from the first to the last
+{:op :erase :args {:erasures [[:ids ["acct-1" "acct-2"]]                      ; these entities, by their public ids
+                              [:span "post-5000" "post-9000"]             ; every id from the first to the last, in creation order
                               [:between 1767225600000 1769904000000]       ; created in [from, to): ms since 1970-01-01T00:00Z
-                              [:owned-by [:post/author :media/owner] [77]] ; ...and with a window:
-                              [:owned-by-between [:post/author] [77] 1767225600000 1769904000000]]}}
-  => {:ok {:generation 3 :dropped [...] :recorded [...] :retracted 12 :owned [1001 1002]}}
+                              [:owned-by [:post/author :media/owner] ["acct-77"]] ; ...and with a window:
+                              [:owned-by-between [:post/author] ["acct-77"] 1767225600000 1769904000000]]}}
+  => {:ok {:generation 3 :dropped [...] :recorded [...] :retracted 12 :owned ["acct-1" "acct-2"]}}
 {:op :clean}                          ; or {:op :clean :args {:max-chunks 5}}
   => {:ok {:rewritten [{:chunk "…" :into "…"}] :skipped [] :records-left 0 :khana-cleaned true :khana-rebuilt false}}
 {:op :freeze}                         ; or {:op :freeze :args {:max-units 2}}

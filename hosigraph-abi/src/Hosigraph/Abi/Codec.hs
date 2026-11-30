@@ -367,6 +367,7 @@ errorKind e = case e of
   P.WriteRejected m -> ("write-rejected", m)
   P.WriteUniqueViolation _ _ m -> ("unique-violation", m)
   P.KhanaFailed m   -> ("khana-failed", m)
+  P.UncertainWrite m -> ("uncertain-write", m)
   P.Corrupt m       -> ("corrupt", m)
   P.BadArgument m   -> ("bad-argument", m)
   P.WorldBusy m     -> ("world-busy", m)
