@@ -8,6 +8,10 @@
 -- can move its imports before a later release makes 'Hosigraph' the host-public-id API.
 -- New code should prefer host primary keys and lookup references rather than treating numeric ids
 -- as application ids.
+--
+-- What differs: 'Hosi' is abstract here.  Its fields are only in "Hosigraph.Internal.Raw", and are
+-- not promised.
 module Hosigraph (module Hosigraph.Internal.Raw) where
 
-import Hosigraph.Internal.Raw
+import Hosigraph.Internal.Raw hiding (Hosi (..))
+import Hosigraph.Internal.Raw (Hosi)
