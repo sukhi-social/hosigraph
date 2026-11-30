@@ -1277,11 +1277,11 @@ rebuildKhanaLocked h = do
           -- tail and install the fresh khana; a may-have-committed fact that the khana itself refused
           -- is not one we can both keep and keep replaying.
           batches <- E.tailBatches ev
+          -- drop the cached primary ids before the cut: an interruption after it would leave the tail
+          -- already shortened but the cache still holding ids for entities that were never written
+          clearPrimaryIds h
           E.resetTailTo ev [ b | b <- batches, b `notElem` refused ]
           writeIORef (hUncertainSeqs h) (S.difference uncertain refusedSeqs)
-          -- the cut batches' cached primary ids name entities that are not written; drop them so a
-          -- later lookup resolves the public id against the rebuilt khana instead of a removed id
-          clearPrimaryIds h
           installFreshKhana h fresh
         else do
           removePathForcibly fresh

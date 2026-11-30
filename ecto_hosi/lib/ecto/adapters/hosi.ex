@@ -973,7 +973,7 @@ defmodule Ecto.Adapters.Hosi do
   # the attribute token of `Cannot add #datalevin/Datom [<entity> :<attr> <value>] ...`, without the
   # colon, or nil when the message is not that shape
   defp datom_attr(message) do
-    case Regex.run(~r/#datalevin\/Datom \[\S+ :([\w\/\-\.+]+)/, message) do
+    case Regex.run(~r/#datalevin\/Datom \[\S+ :([^\s\]]+)/, message) do
       [_, tok] -> tok
       _ -> nil
     end
