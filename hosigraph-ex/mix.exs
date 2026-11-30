@@ -3,7 +3,7 @@ Code.require_file("support/hosi_build.ex", __DIR__)
 defmodule Hosi.MixProject do
   use Mix.Project
 
-  @version "0.3.0-rc.2"
+  @version "0.3.0-rc.3"
 
   def project do
     [

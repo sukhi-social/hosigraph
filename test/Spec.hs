@@ -29,8 +29,9 @@ import           System.Environment (getArgs, getExecutablePath, lookupEnv)
 import qualified System.IO as SysIO
 import           System.Exit
 import           System.FilePath ((</>))
+import           System.Info (os)
 import           System.IO
-import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess)
+import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess, readProcessWithExitCode)
 import           System.Timeout (timeout)
 import           Test.QuickCheck
 import           Test.QuickCheck.Monadic (assert, monadicIO, run)
@@ -49,7 +50,8 @@ import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pul
 import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
 import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
-import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, stopDtlvRepl)
+import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
+import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
 import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), Runner(..), closeDtlv, dtlvTransact, ednKw, ednStr, ednVal, openDtlv, schemaEdn, tameEdn)
 import           Hosigraph.Internal.Manifest
 import           Hosigraph.Internal.Mphf
@@ -133,7 +135,7 @@ runTests = do
   -- HOSIGRAPH_TEST_ONLY=text runs only the tests whose name has that text in it (for trying one thing; a full run is the one that counts)
   only <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_ONLY"
   let wanted (name, _) = maybe True (`isInfixOf` name) only
-  results <- forM (filter wanted (pureTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)) $ \(name, act) -> do
+  results <- forM (filter wanted (pureTests ++ backendDeadlineTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)) $ \(name, act) -> do
     r <- try act
     case r of
       Right () -> putStrLn ("  ok    " ++ name) >> pure True
@@ -141,6 +143,54 @@ runTests = do
   let failed = length (filter not results)
   putStrLn (show (length results - failed) ++ " passed, " ++ show failed ++ " failed")
   when (failed > 0) exitFailure
+
+-- Use a real pipe and a stopped child without requiring either Datalevin
+-- interpreter or making CI wait five minutes. A fresh child answers on retry.
+backendDeadlineTests :: [Test]
+backendDeadlineTests
+  | os == "mingw32" = []
+  | otherwise =
+      [ ("backend deadline: " ++ name ++ ", " ++ show size ++ " bytes", withTmp $ \dir -> do
+          let exe = dir </> "backend"
+              pidFile = exe ++ ".pid"
+              signal sig pid = readProcessWithExitCode "kill" [sig, pid] ""
+              cleanup = do
+                exists <- doesFileExist pidFile
+                when exists $ do
+                  pid <- head . words <$> readFile pidFile
+                  void (signal "-KILL" pid)
+          writeFile exe $ unlines $
+            ["#!/bin/sh"] ++
+            (if repl
+              then ["printf 'user> '", "IFS= read -r setup || exit 1", "printf ':ready\\nuser> '"]
+              else ["printf '{:ready true}\\n'"]) ++
+            [ "if [ ! -f \"$0.pid\" ]; then"
+            , "  printf '%s\\n' \"$$\" > \"$0.pid\""
+            , "  kill -STOP \"$$\""
+            , "fi"
+            , "while IFS= read -r request; do"
+            , if repl then "  printf 'ok\\nuser> '" else "  printf 'ok\\n'"
+            , "  case \"$request\" in *:quit*) exit 0 ;; esac"
+            , "done"
+            ]
+          perms <- getPermissions exe
+          setPermissions exe perms { executable = True }
+          let exercise request = do
+                answer <- try (request (T.replicate size "x")) :: IO (Either SomeException T.Text)
+                check "stopped backend hit the request deadline"
+                  (either (isInfixOf "no answer within the request deadline" . show) (const False) answer)
+                pid <- head . words <$> readFile pidFile
+                (status, _, _) <- signal "-0" pid
+                check "stopped child was reaped" (status /= ExitSuccess)
+                checkEq "next request uses a fresh child" "ok" =<< request "retry"
+          (do finished <- timeout 8000000 $
+                if repl
+                  then bracket (newDtlvReplWithDeadline 500000 exe) stopDtlvRepl (exercise . replRequest)
+                  else bracket (newSidecarWithDeadline 500000 exe "unused") stopSidecar (exercise . sidecarRequest)
+              check "backend exercise finished" (isJust finished)) `onException` cleanup)
+      | (name, repl) <- [("repl", True), ("JVM sidecar", False)]
+      , size <- [8, 2 * 1024 * 1024]
+      ]
 
 nonEmpty :: String -> Maybe String
 nonEmpty x = if null x then Nothing else Just x
@@ -4805,6 +4855,23 @@ wordsTests be =
       checkEq "the fillers did not enter the earlier answer" dogNight =<< search h "dog night"
       checkEq "verify" [] =<< verify h
       closeHosi h)
+
+  , ("words: a search of several words among 20,000 notes on a small heap", withTmp $ \dir -> do
+      (tk, _) <- toyTokenizer "toy/1" True
+      let cfg = (backendCfg be) { hcTokenizer = Just tk }
+          sch = M.singleton "note/body" (fulltext (attr TString))
+          notes = 20000 :: Int
+          matching = 41 :: Int
+          text n | n <= matching = "the dog at night "
+                 | otherwise = "the dog at noon "
+      bracket (openHosiWith cfg dir sch) closeHosi $ \h -> do
+        forM_ [1, 501 .. notes] $ \start -> void $ write h
+          [Create (Tmp n) "note/body" (Lit (VStr (text n <> T.pack (show n))))
+          | n <- [start .. min notes (start + 499)]]
+        rows <- query h "[:find ?v :in $ ?q :where [(fulltext $ :note/body ?q {:display :refs}) [[_ _ ?v]]]]"
+                  [InScalar (VStr "the dog at night")]
+        checkEq "all matching notes and only those notes"
+          (sort [[VStr (text n <> T.pack (show n))] | n <- [1 .. matching]]) (sort rows))
 
   , ("words: a tokenizer that throws rejects the write (nothing is written) and fails the query; the world goes on", withTmp $ \dir -> do
       (_, clock) <- newClock nov11

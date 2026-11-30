@@ -1,6 +1,18 @@
 # Changelog
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d308a5caf8b994651a9b4e90d8ea2665a87a8c20988460be5e1001d902c4880c -->
+
+## 0.3.0-rc.3 (not released)
+
+* Legacy replay can be enabled at open through Haskell, the ABI, or Ecto. This is for recovering a copy of an older world under its original schema; new writes still enforce types.
+* Multi-word searches continue past stop words, preserve explicit options, and size the candidate queue from indexed facts when no cutoff is supplied. Unique write errors carry the conflicting holder in Haskell when Datalevin reports it.
+* Resident backend deadlines cover writing and reading the request. A timed-out backend is reaped before the next request starts a replacement. Elixir caller wait timeouts remain separate.
+
 ## 0.3.0-rc.2 (not released)
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 **A breaking API release.** The event format is unchanged: events still carry hosigraph's internal time-sortable numeric ids. What changes is which identity the ordinary API exposes.
 

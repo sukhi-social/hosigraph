@@ -134,7 +134,7 @@ dtlvTransact d ops0 = do
   forM_ ops0 $ \op -> forM_ (wrongType (dtlvSchema d) op) $ \msg ->
     case (dtlvReplay d, legacyCoercion (dtlvSchema d) op) of
       (Just True, True) -> pure ()
-      (Just False, True) -> throwIO (SchemaRefused (msg ++ ". For a pre-rc.2 world, back it up and reopen a copy with its original schema and hcLegacyReplay = True."))
+      (Just False, True) -> throwIO (SchemaRefused (msg ++ ". For a pre-rc.2 world, back it up and reopen a copy with its original schema and legacy replay enabled (Haskell: hcLegacyReplay = True; ABI: :config {:legacy-replay true})."))
       _ -> throwIO (DtlvError msg)
   ops   <- wordsOps d ops0
   forms <- either (throwIO . DtlvError) pure (mapM opEdn ops)

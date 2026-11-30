@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE CPP #-}
-module Hosigraph.Internal.Khana.Process (killBackend, requestDeadline) where
+module Hosigraph.Internal.Khana.Process (killBackend, requestDeadline, defaultRequestMicros) where
 
 import Control.Exception (throwIO)
 import Control.Monad (void)
@@ -24,6 +24,13 @@ killBackend ph = do
 #endif
   void (waitForProcess ph)
 
-requestDeadline :: IO a -> IO a
-requestDeadline action = timeout (5 * 60 * 1000000) action >>=
-  maybe (throwIO (userError "no answer within five minutes")) pure
+defaultRequestMicros :: Int
+defaultRequestMicros = 5 * 60 * 1000000
+
+requestDeadline :: Int -> IO a -> IO a
+requestDeadline micros action = timeout micros action >>=
+  maybe (throwIO (userError message)) pure
+  where
+    message
+      | micros == defaultRequestMicros = "no answer within five minutes"
+      | otherwise = "no answer within the request deadline"

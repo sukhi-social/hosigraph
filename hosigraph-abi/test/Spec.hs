@@ -617,7 +617,7 @@ openTests =
       Left e  -> throwIO (userError (T.unpack e)))
 
   , ("open: the whole argument is read", case parseOpen
-        "{:dir \"/var/lib/hosi\" :schema {:person/name {:type :string :unique :identity} :person/friend {:type :ref :card :many} :x {} :f/pair {:unique :identity :tuple [:f/a :f/b]}} :config {:khana [:jvm \"java\" \"/opt/d.jar\"] :sync false :seal-events 50 :seal-age-ms 1000 :block-events 8 :reader-cache-bytes 1024 :primary-key {:attr :person/public-id :type :string} :cold-after-ms 86400000 :cold-block-events 64}}" of
+        "{:dir \"/var/lib/hosi\" :schema {:person/name {:type :string :unique :identity} :person/friend {:type :ref :card :many} :x {} :f/pair {:unique :identity :tuple [:f/a :f/b]}} :config {:khana [:jvm \"java\" \"/opt/d.jar\"] :sync false :legacy-replay true :seal-events 50 :seal-age-ms 1000 :block-events 8 :reader-cache-bytes 1024 :primary-key {:attr :person/public-id :type :string} :cold-after-ms 86400000 :cold-block-events 64}}" of
       Left e  -> throwIO (userError (T.unpack e))
       Right a -> do
         checkEq "dir" (Just "/var/lib/hosi") (oaDir a)
@@ -625,6 +625,7 @@ openTests =
         let c = oaConfig a
         checkEq "khana" (KhanaDatalevinJvm "java" "/opt/d.jar") (hcKhanaBackend c)
         checkEq "sync" False (hcSync c)
+        checkEq "legacy replay is enabled explicitly" True (hcLegacyReplay c)
         checkEq "seal-events" 50 (hcSealEvents c)
         checkEq "seal-age-ms" (Just 1000) (hcSealAgeMs c)
         checkEq "block-events" 8 (hcBlockEvents c)
@@ -639,11 +640,16 @@ openTests =
         let c = oaConfig a; dc = defaultConfig
         checkEq "khana" (KhanaDtlvRepl "/bin/dtlv") (hcKhanaBackend c)
         checkEq "sync" (hcSync dc) (hcSync c)
+        checkEq "legacy replay defaults off" False (hcLegacyReplay c)
         checkEq "seal-events" (hcSealEvents dc) (hcSealEvents c)
         checkEq "block-events" (hcBlockEvents dc) (hcBlockEvents c)
         checkEq "cold-after-ms: nothing is cold unless asked" Nothing (hcColdAfterMs c)
         checkEq "cold-block-events" (hcColdBlockEvents dc) (hcColdBlockEvents c)
         checkEq "schema" M.empty (oaSchema a))
+
+  , ("open: legacy replay requires a boolean", case parseOpen "{:dir \"d\" :config {:legacy-replay :yes :primary-key {:attr :id :type :string}}}" of
+      Left e -> check "the error names the option" ("legacy-replay" `T.isInfixOf` e)
+      Right _ -> throwIO (userError "accepted a non-boolean legacy replay option"))
 
   , ("open: the ways to run the khana are read, and each means what it says", do
       let khana txt = either (Left . T.unpack) (Right . hcKhanaBackend . oaConfig) (parseOpen ("{:dir \"d\" :config {:primary-key {:attr :id :type :string} :khana " <> txt <> "}}"))
@@ -976,6 +982,31 @@ realTests khana =
           ReplyErr k _ -> check ("the kind of a broken query: " ++ T.unpack k) (k `elem` ["parse-error", "query-error"])
           ReplyOk v    -> throwIO (userError ("a broken query was answered: " ++ show v)))
         `finally` release)
+
+  -- Events backed up from 8d2ff3e using Datalevin 1.2.10, with one
+  -- sealed entity (all three coercions) and one still in the tail.
+  , ("real: legacy replay recovers a pre-rc.2 world through the ABI", withNewEntity $ \dir -> do
+      copyTree ("test" </> "fixtures" </> "legacy-rc2") dir
+      let files = map (dir </>) ["events" </> "manifest", "events" </> "tail.log"]
+          open opt = "{:dir " <> T.pack (show dir) <>
+            " :schema {:legacy/id {:type :string :unique :value} :legacy/d {:type :double} :legacy/l {:type :long} :legacy/k {:type :keyword}}" <>
+            " :config {:primary-key {:attr :legacy/id :type :string} :khana " <> khana <> opt <> "}}"
+      original <- mapM BS.readFile files
+      strict <- libConnect library (open "")
+      case strict of
+        Left (Failure StApp "schema-refused" why) -> check "ABI recovery hint" ("legacy-replay" `T.isInfixOf` why)
+        Left failure -> throwIO (userError (show failure))
+        Right (_, release) -> release >> throwIO (userError "strict open should refuse the sealed legacy events")
+      bracket (libConnect library (open " :legacy-replay true") >>= either (throwIO . userError . show) pure) snd $ \(d, _) -> do
+        askOk d "{:op :verify}" "[]"
+        askOk d "{:op :rebuild-khana}" "nil"
+        askOk d "{:op :verify}" "[]"
+        askOk d "{:op :query-many :args {:queries [{:q \"[:find ?s :where [?e :legacy/id \\\"sealed\\\"] [?e :legacy/d ?s]]\" :columns [[:attr :legacy/d]]} {:q \"[:find ?s :where [?e :legacy/id \\\"tail\\\"] [?e :legacy/d ?s]]\" :columns [[:attr :legacy/d]]}]}}" "[[[2.0]] [[4.0]]]"
+        (st, refusal) <- ask d "{:op :write :args {:ops [[:create \"sealed\" :legacy/k \"bare\"]]}}"
+        case (st, refusal) of
+          (StApp, ReplyErr "write-rejected" _) -> pure ()
+          other -> throwIO (userError ("new write was not refused: " ++ show other))
+      checkEq "recovery and refusal leave manifest and tail bytes unchanged" original =<< mapM BS.readFile files)
 
   , ("real: pre-0.3 worlds migrate through the door, with provided ids then numeric preservation", withNewEntity $ \dir -> do
       copyTree (".." </> "test" </> "fixtures" </> "world-0.1.0") dir

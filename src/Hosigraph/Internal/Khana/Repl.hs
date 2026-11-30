@@ -28,7 +28,7 @@
 -- Nothing here knows about khanas or facts.
 module Hosigraph.Internal.Khana.Repl
   ( DtlvRepl, DtlvReplError(..)
-  , newDtlvRepl, replRequest, replRequestIfRunning, stopDtlvRepl
+  , newDtlvRepl, newDtlvReplWithDeadline, replRequest, replRequestIfRunning, stopDtlvRepl
   ) where
 
 import           Control.Concurrent (forkIO, threadDelay)
@@ -44,7 +44,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
 import           System.IO
 import           System.Process
-import           Hosigraph.Internal.Khana.Process (killBackend, requestDeadline)
+import           Hosigraph.Internal.Khana.Process (defaultRequestMicros, killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 -- | The repl could not be started, died, or stopped answering.
@@ -57,11 +57,13 @@ instance Exception DtlvReplError
 -- | The @dtlv@ executable, and the process made from it, if one is running.
 data DtlvRepl = DtlvRepl
   { drExe   :: FilePath
+  , drDeadline :: Int
   , drState :: MVar (Maybe Live)
   }
 
 data Live = Live
   { lProc :: ProcessHandle
+  , lDeadline :: Int
   , lIn   :: Handle
   , lOut  :: Handle
   , lErr  :: IORef [Text]       -- ^ the lines the repl wrote to standard error since the request began (newest first)
@@ -69,7 +71,11 @@ data Live = Live
 
 -- | Nothing is started yet: the repl comes up with the first request.
 newDtlvRepl :: FilePath -> IO DtlvRepl
-newDtlvRepl exe = DtlvRepl exe <$> newMVar Nothing
+newDtlvRepl exe = newDtlvReplWithDeadline defaultRequestMicros exe
+
+-- | Internal constructor with a request deadline in microseconds.
+newDtlvReplWithDeadline :: Int -> FilePath -> IO DtlvRepl
+newDtlvReplWithDeadline micros exe = DtlvRepl exe micros <$> newMVar Nothing
 
 startupSeconds :: Int
 startupSeconds = 60
@@ -133,7 +139,7 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
 exchange :: Live -> Text -> IO Text
 exchange live form = do
   writeIORef (lErr live) []
-  out <- requestDeadline $ do
+  out <- requestDeadline (lDeadline live) $ do
     B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
     hFlush (lIn live)
     readToPrompt (lOut live)
@@ -206,7 +212,7 @@ start r = do
   _ <- forkIO $ (forever $ do
          l <- BC.hGetLine herr
          modifyIORef' errRef (take 200 . (TE.decodeUtf8With TE.lenientDecode l :))) `catch` \(_ :: SomeException) -> pure ()
-  let live = Live ph hin hout errRef
+  let live = Live ph (drDeadline r) hin hout errRef
   hello <- try (timeout (startupSeconds * 1000000) (readToPrompt hout >> exchange live setup))
   case hello of
     Right (Just reply) | T.strip reply == ":ready" -> pure live

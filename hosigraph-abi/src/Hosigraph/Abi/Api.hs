@@ -313,6 +313,7 @@ openTy = TMap
       , Field "cold-block-events" (TOpt TInt)
       , Field "cold-after-ms"     (TOpt TInt)
       , Field "sync"              (TOpt TBool)
+      , Field "legacy-replay"     (TOpt TBool)
       , Field "reader-cache-bytes" (TOpt TInt)
       , Field "primary-key"       (TOpt (TMap [Field "attr" TKw, Field "type" (TEnum ["string", "uuid"])]))
       , Field "khana" (TOpt (TTag [Variant "dtlv" [TStr], Variant "dtlv-repl" [TStr], Variant "jvm" [TStr, TStr]])) ]

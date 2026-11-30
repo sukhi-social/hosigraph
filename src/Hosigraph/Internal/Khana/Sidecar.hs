@@ -28,7 +28,7 @@
 -- Nothing here knows about khanas or facts.
 module Hosigraph.Internal.Khana.Sidecar
   ( Sidecar, SidecarError(..)
-  , newSidecar, sidecarRequest, sidecarRequestIfRunning, stopSidecar
+  , newSidecar, newSidecarWithDeadline, sidecarRequest, sidecarRequestIfRunning, stopSidecar
   , sidecarSource
   ) where
 
@@ -42,7 +42,7 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import           System.IO
 import           System.Process
-import           Hosigraph.Internal.Khana.Process (killBackend, requestDeadline)
+import           Hosigraph.Internal.Khana.Process (defaultRequestMicros, killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 import           Takka.Edn (Edn(..), readEdn)
@@ -59,11 +59,13 @@ instance Exception SidecarError
 data Sidecar = Sidecar
   { scJava  :: FilePath
   , scJar   :: FilePath
+  , scDeadline :: Int
   , scState :: MVar (Maybe Live)
   }
 
 data Live = Live
   { lProc :: ProcessHandle
+  , lDeadline :: Int
   , lIn   :: Handle
   , lOut  :: Handle
   , lErr  :: IORef [Text]       -- ^ the last few lines the JVM wrote to standard error (newest first)
@@ -71,7 +73,11 @@ data Live = Live
 
 -- | Nothing is started yet: the JVM comes up with the first request.
 newSidecar :: FilePath -> FilePath -> IO Sidecar
-newSidecar java jar = Sidecar java jar <$> newMVar Nothing
+newSidecar java jar = newSidecarWithDeadline defaultRequestMicros java jar
+
+-- | Internal constructor with a request deadline in microseconds.
+newSidecarWithDeadline :: Int -> FilePath -> FilePath -> IO Sidecar
+newSidecarWithDeadline micros java jar = Sidecar java jar micros <$> newMVar Nothing
 
 jvmFlags :: [String]
 jvmFlags =
@@ -127,7 +133,7 @@ stopSidecar sc = modifyMVar_ (scState sc) $ \st -> do
   pure Nothing
 
 exchange :: Live -> Text -> IO Text
-exchange live line = requestDeadline $ do
+exchange live line = requestDeadline (lDeadline live) $ do
   TIO.hPutStrLn (lIn live) line                  -- Text all the way: a big transaction is never turned into a String
   hFlush (lIn live)
   TIO.hGetLine (lOut live)
@@ -157,7 +163,7 @@ start sc = do
   _ <- forkIO $ (forever $ do
          l <- hGetLine herr
          modifyIORef' errRef (take 30 . (T.pack l :))) `catch` \(_ :: SomeException) -> pure ()
-  let live = Live ph hin hout errRef
+  let live = Live ph (scDeadline sc) hin hout errRef
   hello <- try (timeout (startupSeconds * 1000000) (waitReady hout (20 :: Int)))
   case hello of
     Right (Just Nothing)  -> pure live

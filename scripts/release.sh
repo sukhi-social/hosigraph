@@ -8,7 +8,7 @@
 #   scripts/release.sh --tag           ... and make the tag v<version> here, on HEAD
 #   scripts/release.sh --push          ... and push the tag (implies --tag; HEAD has to be on origin/main)
 #   scripts/release.sh [options] 0.2.0 the version is then checked against the cabal file's
-#   scripts/release.sh [options] 0.3.0-rc.2 a release candidate of that version
+#   scripts/release.sh [options] 0.3.0-rc.3 a release candidate of that version
 #
 # The package version is the one in hosigraph.cabal: 0.2.0.0 is tagged v0.2.0, and 0.2.0.1 is v0.2.0.1.
 # Cabal versions are numeric, so a release candidate is named only in its tag and changelog: pass it
@@ -131,6 +131,9 @@ if [ "$do_test" = 1 ]; then
   echo "--> build"
   cabal build --enable-tests hosigraph takka setu \
     hosigraph-abi:lib:hosigraph-abi hosigraph-abi:exe:hosigraph-abi-gen hosigraph-abi:test:spec
+  echo "--> multi-word search on a small JVM heap"
+  JAVA_TOOL_OPTIONS=-Xmx512m HOSIGRAPH_TEST_ONLY="words: a search of several words" \
+    cabal test hosigraph:spec --test-show-details=direct
   echo "--> test"
   cabal test hosigraph:spec setu:spec hosigraph-abi:spec --test-show-details=direct
   echo "--> are the generated files up to date?"

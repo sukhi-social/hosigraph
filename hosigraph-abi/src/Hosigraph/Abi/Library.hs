@@ -125,6 +125,10 @@ config c = do
         EKw "uuid"   -> Right TUuid
         _            -> Left "bad :primary-key :type"
       Right (Just (P.PrimaryKey a t))
+  legacy <- case field "legacy-replay" c of
+    ENil    -> Right (P.hcLegacyReplay P.defaultConfig)
+    EBool b -> Right b
+    _       -> Left "bad :legacy-replay"
   pure P.defaultConfig
     { P.hcSealEvents  = int "seal-events" (P.hcSealEvents P.defaultConfig)
     , P.hcSealAgeMs   = case field "seal-age-ms" c of { EInt n -> Just n; _ -> P.hcSealAgeMs P.defaultConfig }
@@ -134,6 +138,7 @@ config c = do
     , P.hcSync        = case field "sync" c of { EBool b -> b; _ -> P.hcSync P.defaultConfig }
     , P.hcKhanaBackend = khana
     , P.hcReaderCacheBytes = int "reader-cache-bytes" (P.hcReaderCacheBytes P.defaultConfig)
+    , P.hcLegacyReplay = legacy
     , P.hcPrimaryKey = primary
     }
   where

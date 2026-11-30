@@ -39,8 +39,13 @@ A reader who knows SQL has no map from "I would make this table, this index, thi
 * **How strongly to say "embedded".** The khana needs a program outside the process. The README and the guide say it plainly: embedded, and it brings Datalevin along **(a)**.
   The other way **(b)** is to wait for a khana inside the process; then the release moves far away, and nothing in the repository starts that work.
   If the first users are sukhi and tacchaka-matrix, (a) probably promises enough; that is a guess, not something asked.
-* **The release.** This tree is the `0.3.0-rc.2` candidate. Nothing is tagged, uploaded or pushed as a tag. The versions now: `hosigraph` and `hosigraph-abi` 0.3.0.0 (Cabal versions are numeric, so the release-candidate marker is in the tag and changelog, not the package version);
-  `takka` 0.2.0.0; `setu` 0.0.1.0; `hosigraph-ex` and `ecto_hosi` 0.3.0-rc.2.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:317d6e8b810614d7170ac7d68341eff9d345561280e4a8d0dff70beb8f958924 -->
+
+* **The release.** This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0 (the candidate suffix is in the tag and changelog), `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0-rc.3. See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
+
+<!-- /coderabbit-ai-generated:v1 -->
 * **The C door.** `libhosi` was seen working on macOS only, and has its own version. Does the library's promise cover it, or not yet?
 * **Which attributes mean "owned by" in sukhi.** They are an argument of each `EraseOwnedBy`, so hosigraph needs no setting; a separate S3 object for each owner, and a dictionary for the cold data, are proposed in the S3 plan and not built.
 
