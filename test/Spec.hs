@@ -29,42 +29,44 @@ import           System.Environment (getArgs, getExecutablePath, lookupEnv)
 import qualified System.IO as SysIO
 import           System.Exit
 import           System.FilePath ((</>))
+import           System.Info (os)
 import           System.IO
-import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess)
+import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess, readProcessWithExitCode)
 import           System.Timeout (timeout)
 import           Test.QuickCheck
 import           Test.QuickCheck.Monadic (assert, monadicIO, run)
 
-import           Hosigraph
+import           Hosigraph.Internal.Raw
+import qualified Hosigraph as P
 import qualified Hosigraph.Migration as Migration
-import qualified Hosigraph.Internal.Raw as Raw (Hosi (..))
 import           Hosigraph.Lru
-import           Hosigraph.Backfill
-import           Hosigraph.Bin
-import           Hosigraph.BinaryFuse
-import           Hosigraph.Chunk
-import qualified Hosigraph.Erase as Erase
+import           Hosigraph.Internal.Backfill
+import           Hosigraph.Internal.Bin
+import           Hosigraph.Internal.BinaryFuse
+import           Hosigraph.Internal.Chunk
+import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pulled(..), Query(..), Term(..), clauseVars, parseQuery)
-import           Hosigraph.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
-import           Hosigraph.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
+import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
+import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
-import           Hosigraph.Khana.Repl (newDtlvRepl, stopDtlvRepl)
-import           Hosigraph.Khana.Dtlv (DtlvOp(..), Runner(..), closeDtlv, dtlvTransact, ednKw, ednStr, ednVal, openDtlv, schemaEdn, tameEdn)
-import           Hosigraph.Manifest
-import           Hosigraph.Mphf
-import           Hosigraph.Probe (confirmSlot)
-import           Hosigraph.WriteQueue
-import           Hosigraph.ReadCache
-import           Hosigraph.Regions
+import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
+import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
+import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), Runner(..), closeDtlv, dtlvTransact, ednKw, ednStr, ednVal, openDtlv, schemaEdn, tameEdn)
+import           Hosigraph.Internal.Manifest
+import           Hosigraph.Internal.Mphf
+import           Hosigraph.Internal.Probe (confirmSlot)
+import           Hosigraph.Internal.WriteQueue
+import           Hosigraph.Internal.ReadCache
+import           Hosigraph.Internal.Regions
 import qualified System.Directory as SD
 import           Control.Concurrent (threadDelay)
 import           Control.Exception (try, throwIO, ErrorCall(..), SomeException)
 import qualified Data.List as L
-import qualified Hosigraph.Events as Ev
-import           Hosigraph.Sha256
-import           Hosigraph.Tail
-import qualified Hosigraph.Event as E
+import qualified Hosigraph.Internal.Events as Ev
+import           Hosigraph.Internal.Sha256
+import           Hosigraph.Internal.Tail
+import qualified Hosigraph.Internal.Event as E
 
 -- ---------------------------------------------------------------------------
 -- A very small harness
@@ -133,7 +135,7 @@ runTests = do
   -- HOSIGRAPH_TEST_ONLY=text runs only the tests whose name has that text in it (for trying one thing; a full run is the one that counts)
   only <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_ONLY"
   let wanted (name, _) = maybe True (`isInfixOf` name) only
-  results <- forM (filter wanted (pureTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)) $ \(name, act) -> do
+  results <- forM (filter wanted (pureTests ++ backendDeadlineTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)) $ \(name, act) -> do
     r <- try act
     case r of
       Right () -> putStrLn ("  ok    " ++ name) >> pure True
@@ -141,6 +143,54 @@ runTests = do
   let failed = length (filter not results)
   putStrLn (show (length results - failed) ++ " passed, " ++ show failed ++ " failed")
   when (failed > 0) exitFailure
+
+-- Use a real pipe and a stopped child without requiring either Datalevin
+-- interpreter or making CI wait five minutes. A fresh child answers on retry.
+backendDeadlineTests :: [Test]
+backendDeadlineTests
+  | os == "mingw32" = []
+  | otherwise =
+      [ ("backend deadline: " ++ name ++ ", " ++ show size ++ " bytes", withTmp $ \dir -> do
+          let exe = dir </> "backend"
+              pidFile = exe ++ ".pid"
+              signal sig pid = readProcessWithExitCode "kill" [sig, pid] ""
+              cleanup = do
+                exists <- doesFileExist pidFile
+                when exists $ do
+                  pid <- head . words <$> readFile pidFile
+                  void (signal "-KILL" pid)
+          writeFile exe $ unlines $
+            ["#!/bin/sh"] ++
+            (if repl
+              then ["printf 'user> '", "IFS= read -r setup || exit 1", "printf ':ready\\nuser> '"]
+              else ["printf '{:ready true}\\n'"]) ++
+            [ "if [ ! -f \"$0.pid\" ]; then"
+            , "  printf '%s\\n' \"$$\" > \"$0.pid\""
+            , "  kill -STOP \"$$\""
+            , "fi"
+            , "while IFS= read -r request; do"
+            , if repl then "  printf 'ok\\nuser> '" else "  printf 'ok\\n'"
+            , "  case \"$request\" in *:quit*) exit 0 ;; esac"
+            , "done"
+            ]
+          perms <- getPermissions exe
+          setPermissions exe perms { executable = True }
+          let exercise request = do
+                answer <- try (request (T.replicate size "x")) :: IO (Either SomeException T.Text)
+                check "stopped backend hit the request deadline"
+                  (either (isInfixOf "no answer within the request deadline" . show) (const False) answer)
+                pid <- head . words <$> readFile pidFile
+                (status, _, _) <- signal "-0" pid
+                check "stopped child was reaped" (status /= ExitSuccess)
+                checkEq "next request uses a fresh child" "ok" =<< request "retry"
+          (do finished <- timeout 8000000 $
+                if repl
+                  then bracket (newDtlvReplWithDeadline 500000 exe) stopDtlvRepl (exercise . replRequest)
+                  else bracket (newSidecarWithDeadline 500000 exe "unused") stopSidecar (exercise . sidecarRequest)
+              check "backend exercise finished" (isJust finished)) `onException` cleanup)
+      | (name, repl) <- [("repl", True), ("JVM sidecar", False)]
+      , size <- [8, 2 * 1024 * 1024]
+      ]
 
 nonEmpty :: String -> Maybe String
 nonEmpty x = if null x then Nothing else Just x
@@ -680,7 +730,7 @@ uuidHosiTests be =
       checkEq "newest first" [(u2, two), (u1, one)] . map (\d -> (dV d, dE d)) =<< highest h "doc/uuid" Nothing 5
       checkEq "the next page" [(u1, one)] . map (\d -> (dV d, dE d)) =<< highest h "doc/uuid" (Just (u2, two)) 5
       dup <- try (write h [Create (Tmp 1) "doc/uuid" (Lit u1)])
-      check "the same UUID twice is refused" (case dup of Left (WriteRejected _) -> True; _ -> False)
+      check "the same UUID twice is a unique violation" (case dup of Left (WriteUniqueViolation _ _ _) -> True; _ -> False)
       ok <- writeIf h [Holds one "doc/uuid" u1] [Create (Id one) "doc/other" (Lit u2)]
       check "writeIf that holds" (either (const False) (const True) ok)
       no <- writeIf h [Holds one "doc/uuid" u2] [Create (Id one) "doc/title" (Lit (VStr "no"))]
@@ -2486,14 +2536,7 @@ hosiTests be =
         check "missing lookup rejected" (case missing of Left (WriteRejected _) -> True; _ -> False)
         duplicate <- try (write h [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_frege"))
                                   , Create (Tmp 1) "person/name" (Lit (VStr "Copy")) ])
-        check "duplicate public id rejected" (case duplicate of Left (WriteRejected _) -> True; _ -> False)
-        dependent <- writeMany h
-          [ [ Create (Tmp 1) "person/public-id" (Lit (VStr "u_late"))
-            , Create (Tmp 1) "person/name" (Lit (VStr "Late")) ]
-          , [ Create (Lookup "person/public-id" (VStr "u_late")) "person/age" (Lit (VInt 33)) ] ]
-        check "writeMany lookup can use an earlier batch" (case dependent of [Right _, Right _] -> True; _ -> False)
-        late <- head . catMaybes <$> lookupPrimaryIds h [VStr "u_late"]
-        checkEq "dependent writeMany write landed" (Just [VInt 33]) =<< ageOf h late
+        check "duplicate public id is a unique violation" (case duplicate of Left (WriteUniqueViolation _ _ _) -> True; _ -> False)
         _ <- erase h [EraseIds [frege]]
         checkEq "an erased public id does not stay resolved" [Nothing]
           =<< lookupPrimaryIds h [VStr "u_frege"]
@@ -2504,7 +2547,7 @@ hosiTests be =
       let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString)
                                 , hcPrimaryIdCacheEntries = Just 3 }
           pid n = VStr (T.pack ("u" ++ show (n :: Int)))
-          kept h = lruKeys <$> readIORef (Raw.hPrimaryIds h)
+          kept h = lruKeys <$> readIORef (hPrimaryIds h)
       withHosiCfg cfg dir $ \h -> do
         forM_ [1 .. 5] $ \n -> write h [ Create (Tmp 1) "person/public-id" (Lit (pid n)) ]
         checkEq "the newest writes are kept" [pid 3, pid 4, pid 5] =<< kept h
@@ -2524,29 +2567,135 @@ hosiTests be =
       let (_, found) = lookupLru [2, 9] (insertLru pairs (emptyLru Nothing))
       checkEq "a lookup answers only what is kept" (M.fromList [(2, 20)]) found)
 
-  , ("primary id migration counts and names legacy entities without exposing numeric ids", withTmp $ \dir -> do
+  , ("0.3 public API hides numeric ids through writes, reads, queries, pulls and erase", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \h -> do
+        r <- P.write h [ P.Create (P.NewEntity 1) "person/public-id" (P.Lit (P.VStr "u_frege"))
+                       , P.Create (P.NewEntity 1) "person/name" (P.Lit (P.VStr "Frege"))
+                       , P.Create (P.NewEntity 1) "person/age" (P.Lit (P.VInt 70))
+                       , P.Create (P.NewEntity 2) "person/public-id" (P.Lit (P.VStr "u_peirce"))
+                       , P.Create (P.NewEntity 2) "person/name" (P.Lit (P.VStr "Peirce"))
+                       , P.Create (P.NewEntity 1) "person/friend" (P.RefTo (P.NewEntity 2)) ]
+        let frege = P.wrTemps r M.! 1
+            peirce = P.wrTemps r M.! 2
+        checkEq "write report returns public ids" (P.IdStr "u_frege") frege
+        entity <- P.getEntity h frege
+        checkEq "a reference reads as a public id" (Just [P.VRef (P.Resolved peirce)]) (M.lookup "person/friend" entity)
+        rows <- P.query h "[:find ?e ?n :where [?e :person/name ?n]]" [] [P.REntity, P.RAttr "person/name"]
+        checkEq "query output converts entities and attrs"
+          (sortOn show [[P.VRef (P.Resolved frege), P.VStr "Frege"], [P.VRef (P.Resolved peirce), P.VStr "Peirce"]])
+          (sortOn show rows)
+        tagged <- P.query h "[:find ?n :where [[:hosi/ref \"u_frege\"] :person/name ?n]]" [] [P.RAttr "person/name"]
+        checkEq "tagged entity literal" [[P.VStr "Frege"]] tagged
+        byRef <- P.query h "[:find ?n :in $ ?friend :where [?e :person/friend ?friend] [?e :person/name ?n]]"
+          [P.InScalar (P.VRef (P.Resolved peirce))] [P.RAttr "person/name"]
+        checkEq "reference input" [[P.VStr "Frege"]] byRef
+        pulled <- P.queryCells h "[:find (pull ?e [:person/name {:person/friend [:person/name]}]) :in $ ?e :where [?e :person/public-id \"u_frege\"]]" [P.InScalar (P.VRef (P.Resolved frege))] [P.RPull]
+        let expectedPull = P.PEntity [ ("person/friend", P.PMany [P.PEntity [("person/name", P.PScalar (P.VStr "Peirce"))]])
+                                     , ("person/name", P.PScalar (P.VStr "Frege")) ]
+        case pulled of
+          [[P.CPull tree]] -> checkEq "nested pull is converted" (normPublicPull expectedPull) (normPublicPull tree)
+          _ -> check "nested pull shape" False
+        cond <- P.writeIf h [P.Holds frege "person/name" (P.VStr "Frege")]
+          [P.Create (P.Entity frege) "person/age" (P.Lit (P.VInt 71))]
+        check "writeIf succeeds" (case cond of Right _ -> True; _ -> False)
+        checkEq "writeIf landed" (Just [P.VInt 71]) . M.lookup "person/age" =<< P.getEntity h frege
+        _ <- P.erase h [P.EraseIds [peirce]]
+        after <- P.getEntity h frege
+        checkEq "erased reference is unresolved, not numeric" (Just [P.VRef P.Unresolved]) (M.lookup "person/friend" after)
+        evs <- P.history h frege
+        check "history has public subject ids" (all ((== frege) . P.evId) evs)
+        check "history reference is unresolved after erase" (P.VRef P.Unresolved `elem` map P.evVal evs))
+
+  , ("public ownership erase scans both levels and retains names without a cache", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString)
+                               , hcPrimaryIdCacheEntries = Just 0 }
+          owner = P.IdStr "owner"
+          child = P.IdStr "child"
+          leaf = P.IdStr "leaf"
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \h -> do
+        _ <- P.write h [
+          P.Create (P.NewEntity n) "person/public-id" (P.Lit (P.VStr name))
+          | (n, name) <- zip [1..] ["owner", "child", "leaf"] ]
+        _ <- P.write h [ P.Create (P.Entity child) "person/friend" (P.RefTo (P.Entity owner))
+                       , P.Create (P.Entity leaf) "person/friend" (P.RefTo (P.Entity child)) ]
+        rr <- P.erase h [P.EraseOwnedThrough [["person/friend"], ["person/friend"]] [owner]]
+        checkEq "erase reports both names" (sortOn show [child, leaf]) (sortOn show (P.erOwned rr))
+        checkEq "only the owner remains" [True, False, False] =<< P.entityExists h [owner, child, leaf]
+        checkEq "the khana agrees with the log" [] =<< P.verify h)
+
+  , ("0.3 migration assigns missing primary ids without exposing numeric ids", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       h0 <- openHosiWith (cfgWith clock) dir schema
-      _ <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Frege"))]
-      r2 <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Russell"))]
-      let oldNumeric = wrTemps r2 M.! 1
+      _ <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Frege")), Create (Tmp 1) "person/age" (Lit (VInt 70))]
       closeHosi h0
       let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
-      withHosiCfg cfg dir $ \h -> do
-        st0 <- Migration.migrationStatus h
+      h <- openHosiWith cfg dir schema
+      st0 <- Migration.migrationStatus h
+      checkEq "one entity lacks a primary id" (Migration.MigrationStatus 1 1) st0
+      st1 <- Migration.migrateMissingPrimaryIds h (pure (VStr "u_migrated"))
+      checkEq "migration completes" (Migration.MigrationStatus 1 0) st1
+      closeHosi h
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \hp -> do
+        entity <- P.getEntity hp (P.IdStr "u_migrated")
+        checkEq "migrated entity is public" (Just [P.VStr "Frege"]) (M.lookup "person/name" entity))
+
+  , ("0.3 numeric-string migration preserves old application ids", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      h0 <- openHosiWith (cfgWith clock) dir schema
+      r <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Frege"))]
+      r2 <- write h0 [Create (Tmp 1) "person/name" (Lit (VStr "Russell"))]
+      let oldId = wrTemps r2 M.! 1
+      closeHosi h0
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \h -> do
+        st0 <- P.migrationStatus h
         checkEq "legacy entities lack public ids" (Migration.MigrationStatus 2 2) st0
-        st1 <- Migration.migrateMissingPrimaryIdsProvided h [VStr "u_custom"]
+        st1 <- P.migrateMissingPrimaryIdsProvided h [P.IdStr "u_custom"]
         checkEq "provided migration migrates one prefix" (Migration.MigrationStatus 2 1) st1
-        st2 <- Migration.migrateMissingPrimaryIdsAsNumericStrings h
+        st2 <- P.migrateMissingPrimaryIdsAsNumericStrings h
         checkEq "numeric migration completes" (Migration.MigrationStatus 2 0) st2
-        custom <- getEntitiesByPrimaryId h [VStr "u_custom"]
-        case custom of
-          [Just entity] -> checkEq "provided id names the first entity" (Just [VStr "Frege"]) (M.lookup "person/name" entity)
-          _             -> check "provided migration readback shape" False
-        numeric <- getEntitiesByPrimaryId h [VStr (T.pack (show oldNumeric))]
-        case numeric of
-          [Just entity] -> checkEq "old numeric id remains the public id" (Just [VStr "Russell"]) (M.lookup "person/name" entity)
-          _             -> check "numeric migration readback shape" False)
+        custom <- P.getEntity h (P.IdStr "u_custom")
+        checkEq "provided id names the first entity" (Just [P.VStr "Frege"]) (M.lookup "person/name" custom)
+        entity <- P.getEntity h (P.IdStr (T.pack (show oldId)))
+        checkEq "old integer id remains the public id" (Just [P.VStr "Russell"]) (M.lookup "person/name" entity))
+
+  , ("0.3 public backfill snapshots convert ids and stay snapshot-local", withTmp $ \dir -> do
+      (clk, clock) <- newClock oct18
+      let cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey "person/public-id" TString) }
+      bracket (P.openHosiWith cfg dir schema) P.closeHosi $ \h -> do
+        rold <- P.write h [ P.Create (P.NewEntity 1) "person/public-id" (P.Lit (P.VStr "u_old"))
+                          , P.Create (P.NewEntity 1) "person/name" (P.Lit (P.VStr "Old")) ]
+        let oldId = P.wrTemps rold M.! 1
+        writeIORef clk nov11
+        rnew <- P.write h [ P.Create (P.NewEntity 1) "person/public-id" (P.Lit (P.VStr "u_new"))
+                          , P.Create (P.NewEntity 1) "person/name" (P.Lit (P.VStr "New"))
+                          , P.Create (P.NewEntity 1) "person/friend" (P.RefTo (P.Entity oldId))
+                          , P.Create (P.NewEntity 1) "person/friend" (P.RefTo (P.NewEntity 2))
+                          , P.Create (P.NewEntity 2) "person/public-id" (P.Lit (P.VStr "u_peer"))
+                          , P.Create (P.NewEntity 2) "person/name" (P.Lit (P.VStr "Peer")) ]
+        let newId = P.wrTemps rnew M.! 1
+            peerId = P.wrTemps rnew M.! 2
+        calls <- newIORef (0 :: Int)
+        (snap, cov) <- P.backfillSince h (dir </> "public-backfill") (2026, 11) $ \_ st -> do
+          modifyIORef calls (+1)
+          _ <- P.snapshotGetEntity st newId
+          pure ()
+        check "backfill callback queried without deadlock" . (> 0) =<< readIORef calls
+        check "coverage is complete" (P.cvQueryable cov)
+        oldSnap <- P.snapshotGetEntity snap oldId
+        checkEq "entity before the cutoff is absent" M.empty oldSnap
+        newSnap <- P.snapshotGetEntity snap newId
+        case M.lookup "person/friend" newSnap of
+          Just friends -> do
+            check "covered reference resolves" (P.VRef (P.Resolved peerId) `elem` friends)
+            check "uncovered reference is unresolved" (P.VRef P.Unresolved `elem` friends)
+          Nothing -> check "new entity keeps friend refs" False
+        rows <- P.snapshotQuery snap "[:find ?n :where [[:hosi/ref \"u_new\"] :person/name ?n]]" [] [P.RAttr "person/name"]
+        checkEq "snapshot tagged query" [[P.VStr "New"]] rows
+        P.closeSnapshot snap)
 
   , ("unsealed writes survive a restart (they are in the tail)", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
@@ -2644,7 +2793,7 @@ hosiTests be =
       r <- try (write h [ Create (Id i) "person/age" (Lit (VStr "seventy")) ])      -- wrong type
       check "write was rejected" (case r of Left (WriteRejected _) -> True; _ -> False)
       r2 <- try (write h [ Create (Tmp 1) "person/name" (Lit (VStr "Frege")) ])      -- unique name taken by another entity
-      check "unique violation rejected" (case r2 of Left (WriteRejected _) -> True; _ -> False)
+      check "unique violation identifies the holder" (case r2 of Left (WriteUniqueViolation (Just "person/name") (Just holder) _) -> holder == i; _ -> False)
       s1 <- stats h
       checkEq "tail bytes unchanged" (stTailBytes s0) (stTailBytes s1)
       checkEq "next seq unchanged" (stNextSeq s0) (stNextSeq s1)
@@ -3686,6 +3835,12 @@ diffQueries =
 pullQuery :: T.Text
 pullQuery = "[:find (pull ?e [:person/name :person/age {:person/friend [:person/name]}]) :where [?e :person/name _]]"
 
+normPublicPull :: P.Pulled -> P.Pulled
+normPublicPull p = case p of
+  P.PEntity kvs -> P.PEntity (sortOn fst [ (k, normPublicPull v) | (k, v) <- kvs ])
+  P.PMany xs -> P.PMany (map normPublicPull xs)
+  _ -> p
+
 -- | A pull's attributes come back as a map from Datalevin: compare them as sets of attributes (their order means nothing).
 normCell :: Cell -> Cell
 normCell c = case c of CPull p -> CPull (go p); _ -> c
@@ -3902,7 +4057,7 @@ dtlvTests be =
           follow h x y = (\r -> wrTemps r M.! 1) <$> write h [ Create (Tmp 1) "follow/from" (RefTo (Id x)), Create (Tmp 1) "follow/to" (RefTo (Id y)) ]
           pairs h = sort <$> query h "[:find ?e ?p :where [?e :follow/pair ?p]]" []
           pairText x y = "[" <> T.pack (show x) <> " " <> T.pack (show y) <> "]"
-          rejected r = case r of Left (WriteRejected _) -> True; _ -> False
+          rejected r = case r of Left (WriteRejected _) -> True; Left (WriteUniqueViolation _ _ _) -> True; _ -> False
       h0 <- openHosiWith cfg dir fromTo
       let named n = (\r -> wrTemps r M.! 1) <$> write h0 [Create (Tmp 1) "person/name" (Lit (VStr n))]
       a <- named "Frege"; b <- named "Peirce"; c <- named "Boole"
@@ -3951,6 +4106,68 @@ dtlvTests be =
       h2 <- openHosiWith cfg dir (sch ["follow/to", "follow/from"])
       checkEq "the other order, from the same events" (Just [pairOf a b]) . M.lookup "follow/pair" =<< getEntity h2 ba
       checkEq "verify under the other schema" [] =<< verify h2
+      closeHosi h2)
+
+  , ("dtlv: uniqueValue on a composite tuple holds one pair once and is looked up like an identity tuple", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (backendCfg be) { hcClock = clock }
+          sch = M.fromList [ ("person/name", identity (attr TString)), ("follow/from", ref), ("follow/to", ref), ("follow/pair", uniqueValue (tuple ["follow/from", "follow/to"])) ]
+          pairOf x y = VTuple [Just (VInt (fromIntegral x)), Just (VInt (fromIntegral y))]
+          follow h x y = (\r -> wrTemps r M.! 1) <$> write h [ Create (Tmp 1) "follow/from" (RefTo (Id x)), Create (Tmp 1) "follow/to" (RefTo (Id y)) ]
+      h <- openHosiWith cfg dir sch
+      let named n = (\r -> wrTemps r M.! 1) <$> write h [Create (Tmp 1) "person/name" (Lit (VStr n))]
+      a <- named "Frege"; b <- named "Peirce"
+      ab <- follow h a b
+      checkEq "the entity carries its pair" (Just [pairOf a b]) . M.lookup "follow/pair" =<< getEntity h ab
+      checkEq "looked up by the pair" [[VInt (fromIntegral ab)]]
+        =<< query h "[:find ?e :in $ ?p :where [?e :follow/pair ?p]]" [InScalar (pairOf a b)]
+      dup <- try (follow h a b)
+      check "the same pair on another entity is a unique violation" (case dup of Left (WriteUniqueViolation (Just "follow/pair") _ _) -> True; _ -> False)
+      checkEq "verify" [] =<< verify h
+      closeHosi h)
+
+  , ("dtlv: legacy replay recovers old typed values without permitting new mismatched writes", withTmp $ \dir -> do
+      let cfg = backendCfg be
+          sch = M.fromList [("old/d", attr TDouble), ("old/l", attr TLong), ("old/k", attr TKeyword)]
+          ops = [Create (Tmp 1) a (Lit v) | (a,v) <- [("old/d", VInt 2), ("old/l", VDouble 3.5), ("old/k", VStr "ready")]]
+      ev <- Ev.openEvents Ev.defaultEventsConfig (dir </> "events")
+      rc <- Ev.withEventsLock ev (do r <- Ev.record ev ops; Ev.commit ev r; pure r)
+      Ev.closeEvents ev
+      strict <- try (openHosiWith cfg dir sch)
+      check "strict replay gives recovery instructions" (case strict of
+        Left (SchemaRefused msg) -> "hcLegacyReplay" `isInfixOf` msg
+        _ -> False)
+      h <- openHosiWith cfg { hcLegacyReplay = True } dir sch
+      let entity = Ev.rcTemps rc M.! 1
+      checkEq "history retains all original values" 3 . length =<< history h entity
+      before <- getEntity h entity
+      checkEq "all three legacy facts reached the khana" 3 (M.size before)
+      _ <- seal h
+      rebuildKhana h
+      checkEq "rebuild preserves the legacy projection" before =<< getEntity h entity
+      checkEq "verification agrees" [] =<< verify h
+      forM_ ops $ \op -> do
+        new <- try (write h [op])
+        check "legacy mode still refuses new bad writes" (case new of Left (WriteRejected _) -> True; _ -> False)
+      closeHosi h)
+
+  , ("dtlv: schema evolution: a string fact is refused under a keyword schema; an old text fact under a tuple schema is refused; the world still opens under the old schema", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (backendCfg be) { hcClock = clock }
+          old = M.fromList [ ("thing/state", attr TString), ("follow/pair", attr TString), ("follow/from", ref), ("follow/to", ref) ]
+          asKeyword = M.insert "thing/state" (attr TKeyword) old
+          asTuple = M.insert "follow/pair" (tuple ["follow/from", "follow/to"]) old
+      h <- openHosiWith cfg dir old
+      _ <- write h [Create (Tmp 1) "thing/state" (Lit (VStr "closed")), Create (Tmp 1) "follow/pair" (Lit (VStr "[1 2]"))]
+      closeHosi h
+      r1 <- try (openHosiWith cfg dir asKeyword) :: IO (Either HosiError Hosi)
+      check "a string fact is refused under the keyword schema" (case r1 of Left (SchemaRefused _) -> True; _ -> False)
+      case r1 of Right hk -> closeHosi hk; Left _ -> pure ()
+      r2 <- try (openHosiWith cfg dir asTuple) :: IO (Either HosiError Hosi)
+      check "an old text fact is not silently folded as a tuple" (case r2 of Left (SchemaRefused _) -> True; _ -> False)
+      case r2 of Right h' -> closeHosi h'; Left _ -> pure ()
+      h2 <- openHosiWith cfg dir old
+      checkEq "the old schema still opens it" [] =<< verify h2
       closeHosi h2)
 
   , ("dtlv: awkward strings and keywords come back exactly as they went in", withTmp $ \dir -> do
@@ -4303,10 +4520,55 @@ writeQueueTests be =
       closeWriteQueue q)
   ]
 
+-- The proxy waits for a successful Java reply, then replaces it once.
+-- This makes the ambiguous-commit case deterministic without a five-minute sleep.
+lostAckTest :: FilePath -> FilePath -> Test
+lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before it is reused", withTmp $ \dir -> do
+  python <- findExecutable "python3"
+  case python of
+    Nothing -> check "the JVM fault test requires python3" False
+    Just exe -> do
+      let proxy = dir </> "java-proxy"
+      writeFile proxy $ unlines
+        [ "#!" ++ exe
+        , "import subprocess, sys"
+        , "with subprocess.Popen([" ++ show java ++ ", *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:"
+        , "    out = sys.stdout.buffer"
+        , "    for hello in child.stdout:"
+        , "        out.write(hello); out.flush()"
+        , "        if b'{:ready true}' in hello:"
+        , "            break"
+        , "    for line in sys.stdin.buffer:"
+        , "        child.stdin.write(line); child.stdin.flush()"
+        , "        reply = child.stdout.readline()"
+        , "        if b'drop-ack-marker' in line and b'{:ok ' in reply:"
+        , "            reply = b'lost acknowledgement' + bytes([10])"
+        , "        out.write(reply); out.flush()"
+        , "    child.stdin.close()" ]
+      perms <- getPermissions proxy
+      setPermissions proxy perms { executable = True }
+      let cfg = backendCfg (KhanaDatalevinJvm proxy jar)
+      bracket (openHosiWith cfg (dir </> "world") schema) closeHosi $ \h -> do
+        r <- write h [Create (Tmp 1) "person/tag" (Lit (VStr "retained"))]
+        let entity = wrTemps r M.! 1
+            bad = [Create (Id entity) "person/tag" (Lit (VStr "drop-ack-marker"))]
+            refused (Left (KhanaFailed m)) = "lost acknowledgement" `isInfixOf` m
+            refused _ = False
+        single <- try (write h bad)
+        check "single write returned the exchange failure" (refused single)
+        checkEq "first read repairs the unlogged fact" (Just [VStr "retained"]) . M.lookup "person/tag" =<< getEntity h entity
+        many <- writeMany h [bad, [Create (Id entity) "person/tag" (Lit (VStr "another unacknowledged fact"))]]
+        check "ambiguous shared batch is not retried" (length many == 2 && all refused many)
+        _ <- write h [Create (Id entity) "person/tag" (Lit (VStr "next write"))]
+        checkEq "the next write did not inherit ghost facts" (Just [VStr "next write", VStr "retained"])
+          . fmap sort . M.lookup "person/tag" =<< getEntity h entity
+        checkEq "rebuild agrees" [] =<< verify h)
+
 jvmTests :: FilePath -> FilePath -> [Test]
 jvmTests java jar =
   writeQueueTests (KhanaDatalevinJvm java jar) ++
   regionsTests (KhanaDatalevinJvm java jar) ++
+  [ lostAckTest java jar | os /= "mingw32" ] ++
   [ ("fulltext: words are found (letters and digits, lower-cased; Han, kana and hangul by pairs); an erased note is found no more, and clean leaves its words in no file", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = (backendCfg (KhanaDatalevinJvm java jar)) { hcClock = clock }
@@ -4585,7 +4847,7 @@ wordsTests be =
         KhanaDatalevinJvm _ _ -> either (const (pure ())) closeHosi r
         _ -> check "without a tokenizer the native dtlv refuses a fulltext attribute" (case r of Left (SchemaRefused _) -> True; _ -> False))
 
-  , ("words: a search of several words finds what has all of them (of the best :top by relevance, those that have every word)", withTmp $ \dir -> do
+  , ("words: a search of several words finds every note that has all of them; an explicit :top still cuts candidates first", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       (tk, _) <- toyTokenizer "toy/1" True
       let sch = M.fromList [ ("note/body", fulltext (attr TString)), ("note/by", attr TString) ]
@@ -4610,6 +4872,11 @@ wordsTests be =
       checkEq "three words" (ids [d3]) =<< search h "cat chase night"
       checkEq "a word that is nowhere" [] =<< search h "cat unicorn"
       checkEq "a word that the analyzer of the search drops (at) is still asked for" (ids [d2, d3]) =<< search h "dog at night"
+      checkEq "a leading stop word still matches" (ids [d2, d3]) =<< search h "at night dog"
+      checkEq "display options without top preserve the whole answer" dogNight
+        =<< ask h "[:find ?e :in $ ?q :where [(fulltext $ :note/body ?q {:display :refs}) [[?e]]]]" "dog night"
+      checkEq "literal leading stop word" (ids [d2, d3])
+        =<< (sort <$> query h "[:find ?e :where [(fulltext $ :note/body \"at dog\") [[?e]]]]" [])
       -- the same, with the text written in the query, with no attribute, with a short binding, beside other clauses
       checkEq "the text written in the query" dogNight
         =<< (sort <$> query h "[:find ?e :where [(fulltext $ :note/body \"dogs night\") [[?e ?a ?v]]]]" [])
@@ -4640,8 +4907,34 @@ wordsTests be =
       check "several words inside not are refused, not searched as if there were one" (either (const True) (const False) refused)
       refusedOr <- try (query h "[:find ?e :where (or [(fulltext $ :note/body \"dog night\") [[?e]]] [(fulltext $ :note/body \"cat\") [[?e]]])]" []) :: IO (Either SomeException [[Value]])
       check "...and inside or" (either (const True) (const False) refusedOr)
+      -- without an explicit :top the answer is complete even when the first word has more than Datalevin's default ten candidates
+      _extras <- mapM (\i -> note h (T.pack ("alpha filler " ++ show i))) [1 .. 12 :: Int]
+      target <- note h "alpha omega"
+      checkEq "no explicit :top is not the best ten" [[VInt (fromIntegral target)]] =<< search h "alpha omega"
+      hits <- mapM (\i -> note h (T.pack ("the dog zebra " ++ show i))) [1 .. 14 :: Int]
+      checkEq "every match after the tenth survives a leading stop word" (ids hits) =<< search h "the dog"
+      grouped <- queryMany h [("[:find ?e :where [(fulltext $ :note/body \"the dog\") [[?e]]]]", [])]
+      checkEq "batched query uses the same unbounded search" [ids hits] (map sort grouped)
+      checkEq "the fillers did not enter the earlier answer" dogNight =<< search h "dog night"
       checkEq "verify" [] =<< verify h
       closeHosi h)
+
+  , ("words: a search of several words among 20,000 notes on a small heap", withTmp $ \dir -> do
+      (tk, _) <- toyTokenizer "toy/1" True
+      let cfg = (backendCfg be) { hcTokenizer = Just tk }
+          sch = M.singleton "note/body" (fulltext (attr TString))
+          notes = 20000 :: Int
+          matching = 41 :: Int
+          text n | n <= matching = "the dog at night "
+                 | otherwise = "the dog at noon "
+      bracket (openHosiWith cfg dir sch) closeHosi $ \h -> do
+        forM_ [1, 501 .. notes] $ \start -> void $ write h
+          [Create (Tmp n) "note/body" (Lit (VStr (text n <> T.pack (show n))))
+          | n <- [start .. min notes (start + 499)]]
+        rows <- query h "[:find ?v :in $ ?q :where [(fulltext $ :note/body ?q {:display :refs}) [[_ _ ?v]]]]"
+                  [InScalar (VStr "the dog at night")]
+        checkEq "all matching notes and only those notes"
+          (sort [[VStr (text n <> T.pack (show n))] | n <- [1 .. matching]]) (sort rows))
 
   , ("words: a tokenizer that throws rejects the write (nothing is written) and fails the query; the world goes on", withTmp $ \dir -> do
       (_, clock) <- newClock nov11

@@ -153,7 +153,7 @@ class Gated:
             # waits for the gate (at most a minute, in case nobody ever opens it), then fails
             f.write(f'#!/bin/sh\ni=0\nwhile [ ! -e "{self.gate}" ] && [ $i -lt 3000 ]; do sleep 0.02; i=$((i+1)); done\nexit 1\n')
         os.chmod(self.exe, os.stat(self.exe).st_mode | stat.S_IXUSR)
-        self.uri = ('{:dir "%s" :config {:khana [:dtlv-repl "%s"]}}' % (os.path.join(self.dir, "db"), self.exe)).encode()
+        self.uri = ('{:dir "%s" :config {:primary-key {:attr :test/id :type :string} :khana [:dtlv-repl "%s"]}}' % (os.path.join(self.dir, "db"), self.exe)).encode()
 
     def open(self):
         c = call(LIB.hosi_open, self.uri, None)
@@ -328,15 +328,27 @@ def t_many_threads_submit():
     rec, c = Rec(), unattached()
     threads, per = 8, 2000
 
+    errors = []
+
     def work(t):
-        for k in range(per):
-            i = 1_000_000 + t * per + k
-            expect_eq(submit(c, rec, i, PING), 0, "submit")
-        call(LIB.hosi_thread_done)
+        try:
+            for k in range(per):
+                i = 1_000_000 + t * per + k
+                deadline = time.monotonic() + 5
+                status = submit(c, rec, i, PING)
+                while status == -errno.EBUSY and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                    status = submit(c, rec, i, PING)
+                expect_eq(status, 0, "submit")
+        except Exception as e:  # noqa: BLE001
+            errors.append(repr(e))
+        finally:
+            call(LIB.hosi_thread_done)
 
     ts = [threading.Thread(target=work, args=(t,)) for t in range(threads)]
     [t.start() for t in ts]
     [t.join() for t in ts]
+    expect(not errors, errors[:3])
     ids = [1_000_000 + n for n in range(threads * per)]
     rec.once(ids, settle=0.3)
     expect(all(rec.status(i) == OK for i in ids), "not all ok")

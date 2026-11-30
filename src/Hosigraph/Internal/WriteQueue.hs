@@ -15,7 +15,7 @@
 --
 -- Each write is still its own batch in the events: it is atomic and has its own 'WriteReport' (its own temp ids),
 -- exactly as with 'writeMany'; the order of the events is the order the room took them in.
-module Hosigraph.WriteQueue
+module Hosigraph.Internal.WriteQueue
   ( WriteQueue
   , QueueConfig(..)
   , defaultQueueConfig
@@ -33,7 +33,7 @@ import           Control.Concurrent.MVar
 import           Control.Exception (SomeException, finally, try)
 import           Control.Monad
 
-import           Hosigraph
+import           Hosigraph.Internal.Raw
 
 data QueueConfig = QueueConfig
   { qcMaxPending :: Int   -- ^ how many writes may wait in the room (default 10000); the next is answered 'Busy'

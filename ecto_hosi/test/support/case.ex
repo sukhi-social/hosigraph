@@ -44,9 +44,32 @@ defmodule Ecto.Hosi.Case do
   @doc "A write that goes past the adapter, as another program (or `Hosi.write`) would make it."
   def direct_write(ops) do
     backend = Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi]
+    model = Ecto.Adapter.lookup_meta(Ecto.Hosi.Test.Repo.get_dynamic_repo()).model
+
+    ops =
+      if backend == Hosi do
+        Enum.map(ops, fn
+          [kind, id, attr, value] when kind in [:create, :delete] and is_integer(id) ->
+            [kind, Integer.to_string(id), attr, direct_value(model, attr, value)]
+
+          other ->
+            other
+        end)
+      else
+        ops
+      end
+
     {:ok, report} = backend.write(conn(), ops, [])
     report
   end
+
+  defp direct_value(model, attr, id) when is_integer(id) do
+    if match?(%{type: :ref}, model.attrs[attr]),
+      do: [:ref, Integer.to_string(id)],
+      else: id
+  end
+
+  defp direct_value(_model, _attr, value), do: value
 
   @doc "All facts, as `%{{id, attr} => values}`: from the stand-in, or from a real hosigraph."
   def facts do
@@ -55,9 +78,34 @@ defmodule Ecto.Hosi.Case do
         Ecto.Hosi.Fake.dump(conn()).facts
 
       _real ->
-        # (ids up to 1 are hosigraph's own bookkeeping)
-        Ecto.Hosi.Test.Repo.datalog(%{q: "[:find ?e ?a ?v :where [?e ?a ?v] [(> ?e 1)]]", inputs: []})
-        |> Enum.group_by(fn [e, a, _] -> {e, a} end, fn [_, _, v] -> v end)
+        # hosigraph 0.3 converts references by the attribute they came from. One query per
+        # attribute keeps that information; a dynamic `[?e ?a ?v]` row cannot provide it.
+        model = Ecto.Adapter.lookup_meta(Ecto.Hosi.Test.Repo.get_dynamic_repo()).model
+
+        attrs = for {attr, spec} <- Enum.sort(model.attrs), spec.tuple == nil, do: attr
+
+        queries =
+          for attr <- attrs do
+            %{
+              q: "[:find ?e ?v :where [?e #{Ecto.Hosi.Model.kw(attr)} ?v]]",
+              inputs: [],
+              columns: [[:entity], [:attr, attr]]
+            }
+          end
+
+        {:ok, answers} = Hosi.query_many(conn(), queries)
+
+        for {attr, rows} <- Enum.zip(attrs, answers), [e, v] <- rows do
+          {{wire_id(e), attr}, wire_value(v)}
+        end
+        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     end
   end
+
+  defp wire_id([:"hosi/ref", id]) when is_binary(id), do: String.to_integer(id)
+  defp wire_id(id), do: id
+
+  defp wire_value([:"hosi/ref", id]) when is_binary(id), do: String.to_integer(id)
+  defp wire_value(values) when is_list(values), do: Enum.map(values, &wire_value/1)
+  defp wire_value(other), do: other
 end

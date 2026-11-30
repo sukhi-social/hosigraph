@@ -7,6 +7,13 @@ defmodule Ecto.Hosi.RepoApi do
 
   def meta(repo), do: Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
 
+
+  @doc "The pre-0.3 migration status of this Repo's database."
+  def migration_status(repo), do: repo |> meta() |> Backend.migration_status() |> Backend.ok!()
+
+  @doc "Migrate pre-0.3 numeric application ids to 0.3 public ids, preserving their numbers."
+  def migrate_primary_ids(repo), do: repo |> meta() |> Backend.migrate_primary_ids() |> Backend.ok!()
+
   ## ------------------------------------------------------------ Datalog
 
   def datalog(repo, %Query{} = query, opts) do
@@ -93,7 +100,7 @@ defmodule Ecto.Hosi.RepoApi do
     meta = meta(repo)
     id = entity_id(struct_or_id, "Repo.facts/1")
 
-    case meta.backend.get_entities(meta.conn, [id]) |> Backend.ok!() do
+    case Backend.raw_entities(meta, [id]) |> Backend.ok!() do
       [entity] -> entity
       _ -> %{}
     end
@@ -102,7 +109,7 @@ defmodule Ecto.Hosi.RepoApi do
   def history(repo, struct_or_id) do
     meta = meta(repo)
     id = entity_id(struct_or_id, "Repo.history/1")
-    events = meta.backend.history(meta.conn, id) |> Backend.ok!()
+    events = Backend.history(meta, id) |> Backend.ok!()
 
     case struct_or_id do
       %schema{} -> by_field(meta, Model.view(meta.model, schema), events)
@@ -141,7 +148,7 @@ defmodule Ecto.Hosi.RepoApi do
     end
   end
 
-  @doc "The id, as hosigraph keeps it, of a struct or an integer (a schema's id may be a custom type)."
+  @doc "The public id of a struct or an integer (a schema's id may be a custom type)."
   def entity_id(id, _caller) when is_integer(id), do: id
 
   def entity_id(%schema{id: id} = struct, caller) when not is_nil(id) do
@@ -154,7 +161,7 @@ defmodule Ecto.Hosi.RepoApi do
 
   defp not_an_entity!(other, caller) do
     raise ArgumentError,
-          "#{caller} takes a struct or its integer id (as hosigraph keeps it), got: #{inspect(other)}"
+          "#{caller} takes a struct or its integer id (as ecto_hosi keeps it), got: #{inspect(other)}"
   end
 
   ## ------------------------------------------------------------ erase and clean
@@ -174,7 +181,7 @@ defmodule Ecto.Hosi.RepoApi do
   def erase!(meta, erasures) do
     timeout = Backend.timeout(meta)
 
-    fn -> meta.backend.erase(meta.conn, erasures, timeout: timeout) end
+    fn -> Backend.erase(meta, erasures, timeout: timeout) end
     |> then(&Backend.waited(timeout, &1))
     |> Backend.ok!()
   end
@@ -205,14 +212,19 @@ defmodule Ecto.Hosi.RepoApi do
 
     after_ =
       case opts[:after] do
-        nil -> []
-        %{value: value, id: id} -> [after: %{val: Store.out(meta.model, attr, dump1(type, value)), id: id}]
+        nil ->
+          []
+
+        %{value: value, id: id} ->
+          [after: %{val: Store.out(meta.model, attr, dump1(type, value)), id: id}]
       end
 
     places =
-      meta.backend.highest(meta.conn, attr, limit, after_)
+      Backend.highest(meta, attr, limit, after_)
       |> Backend.ok!()
-      |> Enum.map(fn %{val: value, id: id} -> %{id: id, value: element(meta, type, attr, value)} end)
+      |> Enum.map(fn %{val: value, id: id} ->
+        %{id: id, value: element(meta, type, attr, value)}
+      end)
 
     found =
       case view do
@@ -279,7 +291,7 @@ defmodule Ecto.Hosi.RepoApi do
   defp shown(meta, view, attr, keys, limit, after_) do
     page = max(limit, 50)
     opts = if after_, do: [after: after_], else: []
-    places = meta.backend.highest_in(meta.conn, attr, keys, page, opts) |> Backend.ok!()
+    places = Backend.highest_in(meta, attr, keys, page, opts) |> Backend.ok!()
     entities = Map.new(Backend.read(meta, places |> Enum.map(& &1.id) |> Enum.uniq()))
     found = places |> Enum.filter(&Model.member?(view, entities[&1.id])) |> Enum.take(limit)
     missing = limit - length(found)

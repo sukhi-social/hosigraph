@@ -22,7 +22,7 @@ defmodule Ecto.Adapters.Hosi do
   record can show up in several views. Attributes that views share are declared once in a
   vocabulary (`Ecto.Hosi.Vocabulary`), and rules belong to attributes.
 
-  The integer `:id` of a view is hosigraph's id of the record.
+  The integer `:id` of a view is the record's adapter-generated public id. hosigraph's internal numeric id never crosses the ABI.
 
   ## What works as in Ecto
 
@@ -103,7 +103,20 @@ defmodule Ecto.Adapters.Hosi do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
-  alias Ecto.Hosi.{Backend, Bulk, Change, Conflict, Config, Delete, Derived, Model, Reader, Store, Tx, Types}
+  alias Ecto.Hosi.{
+    Backend,
+    Bulk,
+    Change,
+    Conflict,
+    Config,
+    Delete,
+    Derived,
+    Model,
+    Reader,
+    Store,
+    Tx,
+    Types
+  }
 
   require Logger
 
@@ -113,6 +126,12 @@ defmodule Ecto.Adapters.Hosi do
   defmacro __before_compile__(_env) do
     quote do
       use Ecto.Hosi.StaticMulti
+
+      @doc "Count live entities still missing the 0.3 public primary id."
+      def migration_status, do: Ecto.Hosi.RepoApi.migration_status(__MODULE__)
+
+      @doc "Migrate a pre-0.3 ecto_hosi database, preserving integer ids as public ids."
+      def migrate_primary_ids, do: Ecto.Hosi.RepoApi.migrate_primary_ids(__MODULE__)
 
       @doc """
       Run a Datalog query (see `Ecto.Hosi.Query.datalog/1`). Returns the rows, a set: in no
@@ -124,7 +143,8 @@ defmodule Ecto.Adapters.Hosi do
       def datalog(query, opts \\ []), do: Ecto.Hosi.RepoApi.datalog(__MODULE__, query, opts)
 
       @doc "The Datalog an Ecto query becomes, what runs in Elixir, and what it costs."
-      def explain(queryable, opts \\ []), do: Ecto.Hosi.Explain.explain(__MODULE__, queryable, opts)
+      def explain(queryable, opts \\ []),
+        do: Ecto.Hosi.Explain.explain(__MODULE__, queryable, opts)
 
       @doc "The facts of one record (a struct, or its id), as hosigraph keeps them now."
       def facts(struct_or_id), do: Ecto.Hosi.RepoApi.facts(__MODULE__, struct_or_id)
@@ -158,7 +178,8 @@ defmodule Ecto.Adapters.Hosi do
       Erase an account: every record that has it as `hosi/owner`, then leave the account's own
       record as a tombstone. See `Ecto.Hosi.Account`.
       """
-      def erase_account(account, opts \\ []), do: Ecto.Hosi.Account.erase(__MODULE__, account, opts)
+      def erase_account(account, opts \\ []),
+        do: Ecto.Hosi.Account.erase(__MODULE__, account, opts)
 
       @doc """
       Let what `erase` took out leave the disk, as hosigraph's `clean` does. Returns its report;
@@ -209,7 +230,12 @@ defmodule Ecto.Adapters.Hosi do
   # the same BEAM. It starts nothing and shares the other repo's connection, views and rules, so
   # its writes keep them in step. The other repo has to be started.
   defp join({_repo, name}) do
-    child = %{id: {:joined, name}, start: {Task, :start_link, [fn -> :ok end]}, restart: :temporary}
+    child = %{
+      id: {:joined, name},
+      start: {Task, :start_link, [fn -> :ok end]},
+      restart: :temporary
+    }
+
     {:ok, child, name |> Ecto.Adapter.lookup_meta() |> Map.take(@shared_meta)}
   end
 
@@ -356,7 +382,7 @@ defmodule Ecto.Adapters.Hosi do
             id = report |> Backend.temp_ids() |> Backend.temp_id(1)
             {:ok, returning_values(meta, view, id, returning)}
 
-          {:error, {_, :"write-rejected", msg}} ->
+          {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
             if nothing?, do: {:ok, []}, else: {:invalid, rejected(meta, view, facts, msg)}
 
           {:error, reason} ->
@@ -410,7 +436,7 @@ defmodule Ecto.Adapters.Hosi do
           ids = for n <- 1..length(rows), do: Backend.temp_id(temps, n)
           {length(ids), insert_all_returning(meta, view, ids, returning)}
 
-        {:error, {_, :"write-rejected", msg}} ->
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
           raise Ecto.Hosi.Error, message: "insert_all was rejected by hosigraph: " <> msg
 
         {:error, reason} ->
@@ -494,7 +520,7 @@ defmodule Ecto.Adapters.Hosi do
         {:error, {_, :conflict, _}} ->
           raise Ecto.Hosi.Error, message: "a record changed while insert_all ran; try again"
 
-        {:error, {_, :"write-rejected", msg}} ->
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
           raise Ecto.Hosi.Error, message: "insert_all was rejected by hosigraph: " <> msg
 
         {:error, reason} ->
@@ -517,7 +543,7 @@ defmodule Ecto.Adapters.Hosi do
     meta = Backend.with_timeout(meta, opts)
     {id, locks} = split_filters(filters)
     changes = field_values(meta, fields, keep_nil: true)
-    entity = Backend.read_one(meta, id)
+    entity = if id > 1, do: Backend.read_one(meta, id), else: %{}
 
     if Change.reachable?(view, entity) do
       {ops, conds} = Change.update(meta, id, entity, changes)
@@ -549,7 +575,7 @@ defmodule Ecto.Adapters.Hosi do
     view = view!(meta, row)
     meta = Backend.with_timeout(meta, opts)
     {id, locks} = split_filters(filters)
-    entity = Backend.read_one(meta, id)
+    entity = if id > 1, do: Backend.read_one(meta, id), else: %{}
 
     if Model.member?(view, entity) do
       case Delete.plan(meta, view, [{id, entity}]) do
@@ -662,7 +688,7 @@ defmodule Ecto.Adapters.Hosi do
       _ ->
         raise ArgumentError,
               "Ecto.Adapters.Hosi needs the integer :id to update or delete a record " <>
-                "(hosigraph's ids are integers)"
+                "(ecto_hosi's public ids are integers)"
     end
   end
 
@@ -680,7 +706,7 @@ defmodule Ecto.Adapters.Hosi do
       case Backend.write(meta, ops, when: conds) do
         {:ok, _} -> {:ok, on_ok.()}
         {:error, {_, :conflict, _}} -> {:error, :stale}
-        {:error, {_, :"write-rejected", msg}} -> {:invalid, rejected(meta, view, values, msg)}
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] -> {:invalid, rejected(meta, view, values, msg)}
         {:error, reason} -> raise Ecto.Hosi.Error, reason: reason
       end
     end
@@ -792,9 +818,13 @@ defmodule Ecto.Adapters.Hosi do
   end
 
   defp rejected(meta, view, values, message) do
+    # a tuple the khana keeps is never in the write, but it is what hosigraph names
     uniques =
-      for({attr, _} <- Enum.sort(values), match?(%{unique: true}, meta.model.attrs[attr]), do: attr) ++
-        # a tuple the khana keeps is never in the write, but it is what hosigraph names
+      for(
+        {attr, _} <- Enum.sort(values),
+        match?(%{unique: true}, meta.model.attrs[attr]),
+        do: attr
+      ) ++
         for(rule <- native_rules(meta, values), do: rule.attr)
 
     uniques = Enum.uniq(uniques)

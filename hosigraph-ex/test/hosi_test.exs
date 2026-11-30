@@ -8,7 +8,7 @@ defmodule HosiTest do
   end
 
   test "the header and the library agree" do
-    assert Hosi.Nif.abi_version() == 1
+    assert Hosi.Nif.abi_version() == 2
   end
 
   test "ping gives back what it was given, through EDN both ways", %{db: db} do
@@ -17,13 +17,13 @@ defmodule HosiTest do
   end
 
   test "abi says what it speaks", %{db: db} do
-    assert {:ok, %{name: "hosi", version: 1, ops: [:ping, :abi, :write | _]}} = Hosi.abi(db)
+    assert {:ok, %{name: "hosi", version: 2, ops: [:ping, :abi, :write | _]}} = Hosi.abi(db)
   end
 
   test "what is not the contract is :protocol, with its kind", %{db: db} do
     assert {:error, {:protocol, _kind, msg}} = Hosi.request(db, :nope)
     assert is_binary(msg)
-    assert {:error, {:protocol, _, _}} = Hosi.get_entities(db, ["x"])
+    assert {:error, {:protocol, _, _}} = Hosi.get_entities(db, [true])
   end
 
   test "without a database the other operations are refused as :app", %{db: db} do
@@ -31,25 +31,32 @@ defmodule HosiTest do
     assert {:error, {:app, :"bad-argument", _}} = Hosi.write(db, [])
   end
 
+  test "migration requests are encoded as the contract says", %{db: db} do
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.migration_status(db)
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.migrate_primary_ids(db)
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.migrate_primary_ids(db, ["u1"])
+    assert {:error, {:protocol, _, _}} = Hosi.migrate_primary_ids(db, [1])
+  end
+
   test "highest is read as the contract says: a limit that is not a number is :protocol, a place that is not the shape too, one that is reaches the library", %{db: db} do
     assert {:error, {:protocol, _, _}} = Hosi.highest(db, :"note/at", "20")
     assert {:error, {:protocol, _, _}} = Hosi.highest(db, :"note/at", 20, after: %{val: 1})
-    assert {:error, {:app, :"bad-argument", _}} = Hosi.highest(db, :"note/at", 20, after: %{val: 1, id: 2})
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.highest(db, :"note/at", 20, after: %{val: 1, id: "u2"})
   end
 
   test "highest_in is read as the contract says: keys that are not a list, or a limit that is not a number, are :protocol; a call that is well formed reaches the library", %{db: db} do
     assert {:error, {:protocol, _, _}} = Hosi.highest_in(db, :"note/by+at", "a", 20)
     assert {:error, {:protocol, _, _}} = Hosi.highest_in(db, :"note/by+at", ["a"], "20")
     assert {:error, {:app, :"bad-argument", _}} = Hosi.highest_in(db, :"note/by+at", ["a"], 20)
-    assert {:error, {:app, :"bad-argument", _}} = Hosi.highest_in(db, :"note/by+at", ["a"], 20, after: %{key: "a", val: 1, id: 2})
+    assert {:error, {:app, :"bad-argument", _}} = Hosi.highest_in(db, :"note/by+at", ["a"], 20, after: %{key: "a", val: 1, id: "u2"})
   end
 
   test "write takes when: conditions; a condition that is not the shape is :protocol, one that is reaches the library", %{db: db} do
     # (no database here: a request of the right shape is refused as :app, and that is how we know it got there)
-    assert {:error, {:protocol, _, _}} = Hosi.write(db, [[:create, 1, :a, 2]], when: [[:equals, 1, :a, 2]])
-    assert {:error, {:protocol, _, _}} = Hosi.write(db, [[:create, 1, :a, 2]], when: [[:holds, [:tmp, 1], :a, 2]])
+    assert {:error, {:protocol, _, _}} = Hosi.write(db, [[:create, "u1", :a, 2]], when: [[:equals, "u1", :a, 2]])
+    assert {:error, {:protocol, _, _}} = Hosi.write(db, [[:create, "u1", :a, 2]], when: [[:holds, [:tmp, 1], :a, 2]])
     assert {:error, {:app, :"bad-argument", _}} =
-             Hosi.write(db, [[:create, 1, :a, 2]], when: [[:holds, 1, :a, 2], [:lacks, 1, :b, 3], [:unset, 1, :c]])
+             Hosi.write(db, [[:create, "u1", :a, 2]], when: [[:holds, "u1", :a, 2], [:lacks, "u1", :b, 3], [:unset, "u1", :c]])
   end
 
   test "erase, clean and freeze: a request that is not the shape is :protocol, one that is reaches the library", %{db: db} do
@@ -57,7 +64,7 @@ defmodule HosiTest do
     assert {:error, {:protocol, _, _}} = Hosi.erase(db, [[:everything]])
     assert {:error, {:protocol, _, _}} = Hosi.erase(db, [[:ids, "x"]])
     assert {:error, {:app, :"bad-argument", _}} =
-             Hosi.erase(db, [[:ids, [1, 2]], [:range, 1, 9], [:between, 0, 10], [:"owned-by", [:a], [3]], [:"owned-by-between", [:a], [3], 0, 10]])
+             Hosi.erase(db, [[:ids, ["u1", "u2"]], [:span, "u1", "u9"], [:between, 0, 10], [:"owned-by", [:a], ["u3"]], [:"owned-by-between", [:a], ["u3"], 0, 10]])
     assert {:error, {:app, :"bad-argument", _}} = Hosi.clean(db)
     assert {:error, {:app, :"bad-argument", _}} = Hosi.clean(db, max_chunks: 2)
     assert {:error, {:protocol, _, _}} = Hosi.clean(db, max_chunks: "two")

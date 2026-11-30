@@ -1,22 +1,22 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Events
+-- Module      : Hosigraph.Internal.Events
 -- Description : The part that manages events: the tail, sealing, chunks, the manifest, and an entity's history.
 --
 -- An /event/ (the Create or Delete of one fact) happens once, is written down, and never
 -- changes.  This module is everything about that: letting events in ('record'), freezing
 -- them into chunks ('sealNow'), keeping the list of which chunks are the world
--- ("Hosigraph.Manifest"), and finding the events about one entity again ('history').
+-- ("Hosigraph.Internal.Manifest"), and finding the events about one entity again ('history').
 --
--- Events are the truth.  "Now" ("Hosigraph.Khana") is made /from/ them and can be thrown
+-- Events are the truth.  "Now" ("Hosigraph.Internal.Khana") is made /from/ them and can be thrown
 -- away and made again; this part cannot.  It knows nothing about Datalog or any khana.
 --
 -- > record ──► tail.log ──sealNow──► chunks/<name>/{chunk.hosi, mphf.idx, filter.bin}
 -- >                                     ▲
 -- >                                     └─ manifest (which chunks are the world; zone maps; hashes; signature)
 --
--- A chunk may also have an /erase record/ in @erase/@ (a "Hosigraph.Erase" file, listed by the manifest):
+-- A chunk may also have an /erase record/ in @erase/@ (a "Hosigraph.Internal.Erase" file, listed by the manifest):
 -- the ids of that chunk that are gone.  This part keeps it (it sweeps the ones the manifest does not
 -- list), checks it ('verifyEvents'), and reads with it: 'history' and 'eventsAfter' leave out an erased id,
 -- 'record' refuses to write to one, and a world whose listed record cannot be read does not open.
@@ -24,7 +24,7 @@
 -- /Locking./  One writer at a time.  'record', 'commit', 'rollback', 'sealNow' and
 -- 'resetTailTo' must be called while holding 'withEventsLock'; 'seal' does that for you.
 -- 'history' takes the lock for a moment, only to see one consistent picture.
-module Hosigraph.Events
+module Hosigraph.Internal.Events
   ( -- * Opening
     Events, EventsConfig(..), defaultEventsConfig, openEvents, closeEvents, withEventsLock
     -- * Letting events in (the caller decides between commit and rollback)
@@ -64,17 +64,17 @@ import           Data.Word
 import           System.Directory
 import           System.FilePath (addTrailingPathSeparator, takeDirectory, (</>))
 
-import           Hosigraph.BinaryFuse (BinaryFuse)
-import           Hosigraph.Chunk
-import qualified Hosigraph.Erase as Erase
-import           Hosigraph.Event
-import           Hosigraph.Id
-import           Hosigraph.Manifest
-import           Hosigraph.Sha256 (sha256Hex)
+import           Hosigraph.Internal.BinaryFuse (BinaryFuse)
+import           Hosigraph.Internal.Chunk
+import qualified Hosigraph.Internal.Erase as Erase
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Id
+import           Hosigraph.Internal.Manifest
+import           Hosigraph.Internal.Sha256 (sha256Hex)
 import           Takka.Types (Keyword, Value(..))
-import           Hosigraph.Sync
-import           Hosigraph.Tail
-import           Hosigraph.WorldLock
+import           Hosigraph.Internal.Sync
+import           Hosigraph.Internal.Tail
+import           Hosigraph.Internal.WorldLock
 
 -- ---------------------------------------------------------------------------
 -- Configuration and state
@@ -194,7 +194,7 @@ loadErased dir mf = do
                     in pure (if Erase.null mine then Nothing else Just (ceName c, mine))
   pure (Erased (M.fromList sets) (Erase.fromRanges (concatMap (Erase.toRanges . snd) sets)))
 
--- | Ids up to this one are reserved (the "now" layer (Hosigraph.Khana) keeps its own bookkeeping on entity 1).
+-- | Ids up to this one are reserved (the "now" layer (Hosigraph.Internal.Khana) keeps its own bookkeeping on entity 1).
 lastReservedId :: HosiId
 lastReservedId = 1
 
@@ -216,7 +216,7 @@ openEvents cfg dir = do
   held <- tryWorldLock (dir </> lockFile) >>= maybe (throwIO (WorldBusy (busyMessage dir))) pure
   openHeld held cfg dir `onException` releaseWorldLock held
 
--- | The lock file of a world: one opener at a time ("Hosigraph.WorldLock").
+-- | The lock file of a world: one opener at a time ("Hosigraph.Internal.WorldLock").
 lockFile :: FilePath
 lockFile = "lock"
 
@@ -1064,7 +1064,7 @@ eventsBackEach k since each = do
 tailBatches :: Events -> IO [[Event]]
 tailBatches k = reverse . tsBatchesRev <$> readIORef (xTailSt k)
 
--- | Keep exactly these batches in the tail (a batch the "now" layer (Hosigraph.Khana) refused is simply
+-- | Keep exactly these batches in the tail (a batch the "now" layer (Hosigraph.Internal.Khana) refused is simply
 -- left out), and let their seq numbers be used again.  Call with the lock held.
 resetTailTo :: Events -> [[Event]] -> IO ()
 resetTailTo k keep = do

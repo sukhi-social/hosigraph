@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana.Sidecar
+-- Module      : Hosigraph.Internal.Khana.Sidecar
 -- Description : One long-lived JVM running Datalevin, spoken to one line at a time.
 --
 -- The native @dtlv exec@ starts a process for every operation, and (in 1.2.10) resolves the
@@ -16,7 +16,7 @@
 --
 -- * One request at a time (a lock); the JVM side is a single loop.
 -- * The body sees the open connection as @c@, exactly as under @dtlv exec@, so the bodies of
---   "Hosigraph.Khana.Dtlv" are the same for both.  Big data (a transaction) travels in @:data@
+--   "Hosigraph.Internal.Khana.Dtlv" are the same for both.  Big data (a transaction) travels in @:data@
 --   and the body sees it as @data@: it is read, not compiled (the JVM refuses to compile a method
 --   with thousands of literals).  A list @(keyword "…")@ inside it becomes that keyword.  Whatever the body prints goes to standard
 --   error, never into the line protocol.
@@ -26,9 +26,9 @@
 -- * The JVM leaves by itself when our end of the pipe closes.
 --
 -- Nothing here knows about khanas or facts.
-module Hosigraph.Khana.Sidecar
+module Hosigraph.Internal.Khana.Sidecar
   ( Sidecar, SidecarError(..)
-  , newSidecar, sidecarRequest, sidecarRequestIfRunning, stopSidecar
+  , newSidecar, newSidecarWithDeadline, sidecarRequest, sidecarRequestIfRunning, stopSidecar
   , sidecarSource
   ) where
 
@@ -42,6 +42,7 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import           System.IO
 import           System.Process
+import           Hosigraph.Internal.Khana.Process (defaultRequestMicros, killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 import           Takka.Edn (Edn(..), readEdn)
@@ -58,11 +59,13 @@ instance Exception SidecarError
 data Sidecar = Sidecar
   { scJava  :: FilePath
   , scJar   :: FilePath
+  , scDeadline :: Int
   , scState :: MVar (Maybe Live)
   }
 
 data Live = Live
   { lProc :: ProcessHandle
+  , lDeadline :: Int
   , lIn   :: Handle
   , lOut  :: Handle
   , lErr  :: IORef [Text]       -- ^ the last few lines the JVM wrote to standard error (newest first)
@@ -70,7 +73,11 @@ data Live = Live
 
 -- | Nothing is started yet: the JVM comes up with the first request.
 newSidecar :: FilePath -> FilePath -> IO Sidecar
-newSidecar java jar = Sidecar java jar <$> newMVar Nothing
+newSidecar java jar = newSidecarWithDeadline defaultRequestMicros java jar
+
+-- | Internal constructor with a request deadline in microseconds.
+newSidecarWithDeadline :: Int -> FilePath -> FilePath -> IO Sidecar
+newSidecarWithDeadline micros java jar = Sidecar java jar micros <$> newMVar Nothing
 
 jvmFlags :: [String]
 jvmFlags =
@@ -121,12 +128,14 @@ stopSidecar sc = modifyMVar_ (scState sc) $ \st -> do
   forM_ st $ \live -> do
     _ <- try (exchange live "{:op :quit}") :: IO (Either SomeException Text)
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (terminateProcess (lProc live) >> void (waitForProcess (lProc live)))
-    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+    let close = mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+    case gone of
+      Just _ -> close
+      Nothing -> killBackend (lProc live) close
   pure Nothing
 
 exchange :: Live -> Text -> IO Text
-exchange live line = do
+exchange live line = requestDeadline (lDeadline live) $ do
   TIO.hPutStrLn (lIn live) line                  -- Text all the way: a big transaction is never turned into a String
   hFlush (lIn live)
   TIO.hGetLine (lOut live)
@@ -134,9 +143,8 @@ exchange live line = do
 -- | The JVM failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  terminateProcess (lProc live) `catch` \(_ :: IOException) -> pure ()
-  _ <- timeout 5000000 (waitForProcess (lProc live))
-  mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+  killBackend (lProc live) $
+    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
   pure ("the JVM stopped answering (" ++ takeWhile (/= '\n') (displayException e) ++ ")"
@@ -145,7 +153,7 @@ failure live e = do
 start :: Sidecar -> IO Live
 start sc = do
   r <- try (createProcess (proc (scJava sc) (jvmFlags ++ ["-cp", scJar sc, "clojure.main", "-e", T.unpack sidecarSource]))
-              { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
+              { create_group = True, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
   (hin, hout, herr, ph) <- case r of
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (SidecarError "could not open the pipes")
@@ -157,7 +165,7 @@ start sc = do
   _ <- forkIO $ (forever $ do
          l <- hGetLine herr
          modifyIORef' errRef (take 30 . (T.pack l :))) `catch` \(_ :: SomeException) -> pure ()
-  let live = Live ph hin hout errRef
+  let live = Live ph (scDeadline sc) hin hout errRef
   hello <- try (timeout (startupSeconds * 1000000) (waitReady hout (20 :: Int)))
   case hello of
     Right (Just Nothing)  -> pure live
@@ -188,7 +196,7 @@ sidecarSource = T.unlines
   , "(do (def ^:dynamic c nil) (def ^:dynamic data nil) nil)"      -- `-e` prints every non-nil value it evaluates: keep stdout for the protocol
   -- the words of a fulltext attribute (see 'Takka.Types.fulltext'): runs of letters and digits, lower-cased; a run of Han, kana or
   -- hangul is cut into overlapping pairs of characters.  Datalevin keeps it in the database, so a version number goes into
-  -- 'Hosigraph.Khana.schemaMark' when this changes.
+  -- 'Hosigraph.Internal.Khana.schemaMark' when this changes.
   , "(do (def analyzer"
   , "  (inter-fn [s]"
   , "    (let [cjk \"[\\\\p{IsHan}\\\\p{IsHiragana}\\\\p{IsKatakana}\\\\p{IsHangul}\\\\u30fc]\""

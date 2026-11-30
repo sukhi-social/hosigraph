@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings #-}
 -- |
--- Module      : Hosigraph.Erase
+-- Module      : Hosigraph.Internal.Erase
 -- Description : A set of erased ids, kept as sorted ranges, with a small file format.
 --
 -- Erase does not rewrite a chunk in the same breath.  It writes down /which ids are gone/, and
@@ -14,7 +14,7 @@
 --
 -- It is meant to be imported qualified:
 --
--- > import qualified Hosigraph.Erase as Erase
+-- > import qualified Hosigraph.Internal.Erase as Erase
 --
 -- /The file./  'encode' and 'decode' (called @HOSIERS1@; the @1@ is the version, and a layout that
 -- cannot be read by this code will be @HOSIERS2@):
@@ -29,7 +29,7 @@
 -- numbers are 'Word64' arithmetic that wraps, like the chunk files', so every 'Int64' comes back
 -- exactly, whatever it is.  The CRC is there so that this file can tell by itself that a byte
 -- changed (the manifest's SHA-256 says so too, but the reader of a file should not need to know).
-module Hosigraph.Erase
+module Hosigraph.Internal.Erase
   ( EraseSet
   , empty, null, fromRanges, fromIds, toRanges
   , member, union, overlaps, restrictTo
@@ -45,8 +45,8 @@ import           Data.Int (Int64)
 import           Data.List (sortOn)
 import           Data.Word (Word64)
 
-import           Hosigraph.Bin
-import           Hosigraph.Event (HosiId)
+import           Hosigraph.Internal.Bin
+import           Hosigraph.Internal.Event (HosiId)
 
 -- | Sorted, disjoint, non-touching, inclusive ranges: @los ! k <= his ! k@ and @his ! k + 1 < los ! (k + 1)@.
 data EraseSet = EraseSet !(UArray Int Int64) !(UArray Int Int64)

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Backfill
+-- Module      : Hosigraph.Internal.Backfill
 -- Description : Fold events newest first (pure): what an older event may still add, and what it may not.
 --
 -- The khana is usually built from the oldest event to the newest, and every event is allowed to change what the
@@ -25,14 +25,14 @@
 --
 -- Only this much has to be remembered between steps ('Back'): which attributes are settled, which values were
 -- deleted, which values were seen.  It grows with the events read, not with what is left to read.
-module Hosigraph.Backfill
+module Hosigraph.Internal.Backfill
   ( Fact, Back, emptyBack, backStep
   ) where
 
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
-import           Hosigraph.Event
+import           Hosigraph.Internal.Event
 import           Takka.Types
 
 -- | One fact of the khana: an entity, an attribute, a value.

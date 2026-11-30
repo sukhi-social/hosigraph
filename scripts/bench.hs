@@ -28,8 +28,8 @@ import           System.Posix.Process (getProcessID)
 import           System.Process (readProcess)
 import           Text.Printf (printf)
 
-import           Hosigraph
-import qualified Hosigraph.Events as Ev
+import           Hosigraph.Internal.Raw
+import qualified Hosigraph.Internal.Events as Ev
 
 main :: IO ()
 main = do

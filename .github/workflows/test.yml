@@ -107,6 +107,12 @@ jobs:
           cabal build --enable-tests hosigraph takka setu \
             hosigraph-abi:lib:hosigraph-abi hosigraph-abi:exe:hosigraph-abi-gen hosigraph-abi:test:spec
 
+      - name: Multi-word search on a small JVM heap
+        env:
+          JAVA_TOOL_OPTIONS: -Xmx512m
+          HOSIGRAPH_TEST_ONLY: "words: a search of several words"
+        run: cabal test hosigraph:spec --test-show-details=direct
+
       - name: Test
         run: cabal test hosigraph:spec setu:spec hosigraph-abi:spec --test-show-details=direct
 

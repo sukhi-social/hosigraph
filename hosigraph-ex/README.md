@@ -5,16 +5,24 @@ A small C NIF (`c_src/hosi_nif.c`) turns each `hosi_done` callback into a messag
 connection numbers the requests and gives each answer to its caller. Bodies are EDN (`Hosi.Edn`).
 
 ```elixir
-{:ok, db} = Hosi.start_link(open: %{dir: "/var/lib/hosi", schema: %{"person/name": %{type: :string}}})
+open = %{
+  dir: "/var/lib/hosi",
+  schema: %{"person/name": %{type: :string}},
+  config: %{"primary-key": %{attr: :"person/name", type: :string}}
+}
+{:ok, db} = Hosi.start_link(open: open)
 {:ok, report} = Hosi.write(db, [[:create, [:tmp, 1], :"person/name", "Frege"]])
 
 # only if it is still as you read it (else {:error, {:app, :conflict, message}}: read again, try again)
-Hosi.write(db, [[:create, 5, :"post/likes", 4]], when: [[:holds, 5, :"post/likes", 3]])
+Hosi.write(db, [[:create, "post_1", :"post/likes", 4]], when: [[:holds, "post_1", :"post/likes", 3]])
 Hosi.stop(db)
 ```
 
 A UUID, for an attribute of type `:uuid`, is `{:uuid, "01a21aec-c46b-7226-b63c-5ab791b7584a"}`, in
-operations, in query inputs and in answers.
+operations, in query inputs and in answers. A public id is a string or such a UUID, never hosigraph's
+internal number. References inside query text are written `[:hosi/ref id]`; query requests declare
+`columns:` (`:raw`, `:entity`, `[:attr, attribute]`, or `:pull`) so results can be converted back to
+public ids. Reference values in results are tagged `[:"hosi/ref", id]`.
 
 `write`, `write_many`, `erase` and `clean` take `timeout:` (ms or `:infinity`; 5000 if left out). When it runs out the
 call exits, and the write goes on without the caller.

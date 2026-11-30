@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 -- |
--- Module      : Hosigraph.Bin
+-- Module      : Hosigraph.Internal.Bin
 -- Description : Big-endian binary builders and a tiny bounds-checked parser.
-module Hosigraph.Bin
+module Hosigraph.Internal.Bin
   ( -- * Writing
     Builder', put, putU8, putU16, putU32, putU64, putBytes, putText, putVar, putVarBytes, putVarText, zigzag, build
     -- * Reading

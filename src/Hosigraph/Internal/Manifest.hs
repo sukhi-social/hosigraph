@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings #-}
 -- |
--- Module      : Hosigraph.Manifest
+-- Module      : Hosigraph.Internal.Manifest
 -- Description : The list of chunks that make up "the world now", hash-signed, swapped atomically.
 --
 -- The file @manifest@ has two lines:
@@ -17,12 +17,12 @@
 -- @eraseGen@, as @/2@ has), also after @clean@ has taken the last one out.  A build from before UUIDs
 -- refuses it.
 --
--- /Erase records./  A chunk may list one more file, its erase record ('ceErase', a "Hosigraph.Erase"
+-- /Erase records./  A chunk may list one more file, its erase record ('ceErase', a "Hosigraph.Internal.Erase"
 -- file in @erase/@ next to @chunks/@): the ids of that chunk that are gone.  A world that has an
 -- erase record is written as @hosi-manifest/2@, with an @eraseGen@ that only goes up; a world that
 -- never had one stays @hosi-manifest/1@, byte for byte what it was.  A reader that does not know
 -- @/2@ refuses the file instead of leaving the field out and showing what was erased.
-module Hosigraph.Manifest
+module Hosigraph.Internal.Manifest
   ( Manifest(..), ChunkEntry(..), FileEntry(..), emptyManifest
   , readManifest, writeManifest, manifestFile, entryFromInfo
   , chunkEntryHash
@@ -42,11 +42,11 @@ import           Data.Word
 import           System.Directory (doesFileExist)
 import           System.FilePath ((</>))
 
-import           Hosigraph.Chunk (ChunkInfo(..))
-import           Hosigraph.Event
-import           Hosigraph.Id (Month, parseMonth, showMonth)
-import           Hosigraph.Sha256 (sha256Hex)
-import           Hosigraph.Sync (atomicReplace)
+import           Hosigraph.Internal.Chunk (ChunkInfo(..))
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Id (Month, parseMonth, showMonth)
+import           Hosigraph.Internal.Sha256 (sha256Hex)
+import           Hosigraph.Internal.Sync (atomicReplace)
 
 manifestFile :: FilePath
 manifestFile = "manifest"

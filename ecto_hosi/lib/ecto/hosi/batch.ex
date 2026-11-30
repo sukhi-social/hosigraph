@@ -63,7 +63,7 @@ defmodule Ecto.Hosi.Batch do
         {:error, {_, :conflict, msg}} ->
           {:error, Blame.conflict(meta, compiled, msg), :stale}
 
-        {:error, {_, :"write-rejected", msg}} ->
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
           {:error, Blame.rejected(meta, compiled, msg), {:rejected, msg}}
 
         {:error, reason} ->

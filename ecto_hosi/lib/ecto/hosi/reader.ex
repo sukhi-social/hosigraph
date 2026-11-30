@@ -124,7 +124,9 @@ defmodule Ecto.Hosi.Reader do
   defp subquery?(_), do: false
 
   # the source whose records the (innermost) query is about
-  defp start_source({name, schema}) when is_binary(name) and not is_nil(schema), do: {name, schema}
+  defp start_source({name, schema}) when is_binary(name) and not is_nil(schema),
+    do: {name, schema}
+
   defp start_source(%Ecto.SubQuery{query: query}), do: start_source(query.from.source)
   defp start_source(_), do: nil
 
@@ -177,10 +179,11 @@ defmodule Ecto.Hosi.Reader do
 
     for clause <- query.order_bys ++ query.group_bys,
         item <- clause.expr do
-      e = case item do
-        {_dir, e} -> e
-        e -> e
-      end
+      e =
+        case item do
+          {_dir, e} -> e
+          e -> e
+        end
 
       if many?.(e), do: many!(e)
     end
@@ -350,8 +353,11 @@ defmodule Ecto.Hosi.Reader do
           # (a list kept as one text is compared as the text)
           values =
             case meta.model.attrs[f] do
-              %{enc: {:array, _}, card: :one} -> Enum.map(values, &Store.normalize(meta.model, f, &1))
-              _ -> values
+              %{enc: {:array, _}, card: :one} ->
+                Enum.map(values, &Store.normalize(meta.model, f, &1))
+
+              _ ->
+                values
             end
 
           {f, MapSet.new(values)}
@@ -375,7 +381,15 @@ defmodule Ecto.Hosi.Reader do
   defp flatten_and(e), do: [e]
 
   defp state(meta, view, params),
-    do: %{n: 0, inputs: [], params: params, model: meta.model, meta: meta, view: view, negated: false}
+    do: %{
+      n: 0,
+      inputs: [],
+      params: params,
+      model: meta.model,
+      meta: meta,
+      view: view,
+      negated: false
+    }
 
   # the Datalog request that finds the records of the view that the where matches
   defp request(meta, view, expr, params) do
@@ -512,7 +526,7 @@ defmodule Ecto.Hosi.Reader do
   def literal(value), do: value |> Hosi.Edn.encode() |> IO.iodata_to_binary()
 
   # a value as hosigraph keeps it for the field (a keyword, a UUID, a list kept as one text)
-  defp store(_st, :id, v), do: v
+  defp store(_st, :id, v), do: Store.id_out(v)
 
   defp store(st, f, vs) when is_list(vs) do
     case st.model.attrs[f] do

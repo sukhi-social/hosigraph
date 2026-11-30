@@ -52,7 +52,7 @@ hosigraph keeps **facts**: `[record attribute value]`.
 [17  :pinned_at 1767225600000000]
 ```
 
-A **record** is an integer id and the facts it has. There are no tables.
+A **record** is an integer public id and the facts it has. There are no tables. The integer belongs to ecto_hosi/host use; hosigraph's internal numeric id is hidden behind the ABI.
 
 An Ecto schema is a **view** of facts. It says which facts make a record show up, and which
 attributes its fields read and write. One record can show up in several views: record 17 above is a
@@ -190,7 +190,7 @@ Every view says two things, or the Repo does not start:
 
 **A field is an attribute.** `field :content, :string` is the attribute `content`. Nothing is put
 in front of it. Use `source:` for another name (`source: :"s3/path"`), or a vocabulary. Two views
-that name one attribute share it, so give two meanings two names. `:id` is hosigraph's own number
+that name one attribute share it, so give two meanings two names. `:id` is ecto_hosi's public number
 for the record; an id that you give to clients is an attribute of its own (`ap/uri` here).
 
 ### Field types
@@ -430,7 +430,7 @@ For that to be safe, write your data this way:
    owns: erase removes whole records.
 3. Records with files declare `hosi_file` and a tombstone.
 
-What others wrote stays (a reply points at nothing). Erase does not reach backups or other servers.
+What others wrote stays. A reference whose target was erased cannot be named from hosigraph 0.3's public ids, so ecto_hosi reads it as `nil`. Erase does not reach backups or other servers.
 
 ## 4. Transactions are not SQL transactions
 
@@ -471,8 +471,8 @@ A write waits `timeout:`, or the Repo's `:timeout` (15 s). When it runs out, the
 
 * No subqueries, windows, `union`, `lock`, `with_cte` or `stream`; use Datalog.
 * No reading or writing by name (`from "name"`): a name says nothing about the facts.
-* No migrations: hosigraph's schema is made from your views when the Repo starts. Changing the type
-  of an attribute that has data is yours to move.
+* No Ecto migration DSL: hosigraph's schema is made from your views when the Repo starts. Changing the type
+  of an attribute that has data is yours to move. (For pre-0.3 integer ids, use `mix hosi.migrate_ids`.)
 * A read waits 5 s, also the reads a write makes first (a very large `update_all`).
 * Rolling back a large step-by-step transaction is slow (it grows with the square of its size).
 * `on_conflict` looks the record up and then writes: put the target on a unique attribute, and

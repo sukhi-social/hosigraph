@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Internal.Raw
--- Description : The numeric-id implementation of hosigraph.  This module is the explicit escape hatch for migration, diagnostics and recovery; ordinary hosts should prefer the stable API of "Hosigraph" while it remains the compatibility API.
+-- Module      : Hosigraph
+-- Description : hosigraph: an embedded database that keeps the past as events (tail, chunks, manifest) and "now" as a khana (Datalevin).
 --
 -- > import Hosigraph
 -- >
@@ -16,8 +16,8 @@
 --
 -- A 'Hosi' (星) holds two parts, and read together they say 「ほしかな」, 「星かな？」:
 --
--- * "Hosigraph.Events": the events, which are the truth (tail, chunks, manifest);
--- * "Hosigraph.Khana": 刹那 (setsuna), the instant "now" they add up to, kept in a Datalevin
+-- * "Hosigraph.Internal.Events": the events, which are the truth (tail, chunks, manifest);
+-- * "Hosigraph.Internal.Khana": 刹那 (setsuna), the instant "now" they add up to, kept in a Datalevin
 --   database.  It is derived: it can be thrown away and folded again at any time.
 --
 -- > write ──► events/tail.log ──seal──► events/chunks/<name>/{chunk.hosi, mphf.idx, filter.bin}
@@ -41,7 +41,7 @@
 --   They are the ones whose meaning is not settled yet: cold storage ('freeze'), how a question was answered ('historyTrace'),
 --   the numbers ('stats'), reading the past into a khana ('backfillSince'), and the newest /n/ from the end of an index
 --   ('highest', 'highestIn': an order that is not a long, and the other direction, may come).
--- * /Not promised/: any module other than this one, except the part of "Hosigraph.Events" that the guide lists
+-- * /Not promised/: any module other than this one, except the part of "Hosigraph.Internal.Events" that the guide lists
 --   (use the events alone, without a khana).  The others are exposed so that the tests and tools can reach them.
 -- * /Not in 0.2/: S3, live serving of a backfill, sync, metrics, JSON-LD import, thaw and compression of cold chunks,
 --   Windows, a network file system.
@@ -56,7 +56,7 @@ module Hosigraph.Internal.Raw
   , Cond(..), writeIf
   , SealReport(..), seal
     -- * Erasing (an id, a span of ids, a span of time)
-  , Erasure(..), EraseReport(..), erase
+  , Erasure(..), EraseReport(..), erase, eraseWithAudit
     -- * Letting erased things go from the disk
   , CleanOptions(..), defaultCleanOptions, CleanReport(..), clean
     -- * Reading "now" (the khana)
@@ -93,27 +93,29 @@ module Hosigraph.Internal.Raw
 
 import           Control.Exception
 import           Control.Monad
-import           Data.List (isPrefixOf, nub)
+import           Data.Char (isDigit)
+import           Data.List (isInfixOf, isPrefixOf, nub)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import           Data.IORef
 import           Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import qualified Data.Text as T
 import           Data.Time.Clock (UTCTime)
+import           Text.Read (readMaybe)
 import           Data.Word
 import           System.Directory
 import           System.FilePath ((</>))
 
-import           Hosigraph.Backfill
-import qualified Hosigraph.Erase as Erase
-import           Hosigraph.Event
-import           Hosigraph.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
-import qualified Hosigraph.Events as E
-import           Hosigraph.Id
-import           Hosigraph.Khana
+import           Hosigraph.Internal.Backfill
+import qualified Hosigraph.Internal.Erase as Erase
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
+import qualified Hosigraph.Internal.Events as E
+import           Hosigraph.Internal.Id
+import           Hosigraph.Internal.Khana
 import           Hosigraph.Lru
-import           Hosigraph.Probe
-import           Hosigraph.Sync
+import           Hosigraph.Internal.Probe
+import           Hosigraph.Internal.Sync
 import           Takka.Syntax (Input(..), Cell(..))
 import           Takka.Types
 
@@ -148,10 +150,10 @@ data HosiConfig = HosiConfig
     -- ^ 'Nothing' (the default): entities are named by hosigraph's internal time-sortable ids, as before.
     --   'Just': the attribute is made unique, every entity made through a @Tmp@ has to carry its host-chosen id in the same batch,
     --   and that id cannot be changed or deleted.  Existing entities may be given one once (for moving an old world).
+  , hcLegacyReplay :: Bool -- ^ Recovery only: replay pre-rc.2 numeric and keyword coercions under the original schema.
   , hcPrimaryIdCacheEntries :: Maybe Int
     -- ^ Positive primary-id resolutions kept in memory.  The default is a bounded cache of 100,000 entries;
-    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest
-    --   ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
+    --   'Nothing' means unbounded, and @Just 0@ turns the cache off.  When it is full, the entry used longest ago goes.  Correctness never depends on a hit; a miss is asked of the khana again.
   }
 
 defaultConfig :: HosiConfig
@@ -159,7 +161,7 @@ defaultConfig = HosiConfig
   { hcSealEvents = 10000, hcSealAgeMs = Nothing, hcBlockEvents = 256, hcColdBlockEvents = 4096, hcColdAfterMs = Nothing
   , hcSync = True, hcKhanaBackend = KhanaDatalevinJvm "java" "datalevin-standalone.jar", hcClock = systemClock
   , hcReaderCacheBytes = 64 * 1024 * 1024, hcTokenizer = Nothing, hcPrimaryKey = Nothing
-  , hcPrimaryIdCacheEntries = Just 100000 }
+  , hcLegacyReplay = False, hcPrimaryIdCacheEntries = Just 100000 }
 
 eventsConfig :: HosiConfig -> EventsConfig
 eventsConfig c = EventsConfig
@@ -174,6 +176,7 @@ data Hosi = Hosi
   , hKhana  :: IORef Khana            -- ^ the instant (swapped when it is rebuilt)
   , hRuntime :: KhanaRuntime          -- ^ what every khana of this Hosi shares (the resident JVM or repl, if any)
   , hOwnsRuntime :: Bool              -- ^ False when the runtime was lent ('openHosiShared'): closing this Hosi leaves it running
+  , hNeedsRecovery :: IORef Bool     -- ^ a failed exchange may have committed facts that we rolled back in the log
   , hPrimaryIds :: IORef (Lru Value HosiId)    -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
   }
 
@@ -236,7 +239,7 @@ openHosi = openHosiWith defaultConfig
 
 -- | Open a database directory (creating it if new).
 --
--- 1. the events recover themselves ("Hosigraph.Events": manifest, orphan chunks, torn tail);
+-- 1. the events recover themselves ("Hosigraph.Internal.Events": manifest, orphan chunks, torn tail);
 -- 2. then the khana is made to agree with them: if it is missing, broken, or ahead of the
 --    events, rebuild it; otherwise fold in whatever it has not seen yet.
 openHosiWith :: HosiConfig -> FilePath -> Schema -> IO Hosi
@@ -263,7 +266,8 @@ openHosiWithRuntime lent cfg dir schema0 = do
   (do removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".new"))
       ref0 <- newIORef (error "khana not opened yet")
       idCache <- newIORef (emptyLru (hcPrimaryIdCacheEntries cfg))
-      let h = Hosi dir cfg schema ev ref0 rt owns idCache
+      recovery <- newIORef False
+      let h = Hosi dir cfg schema ev ref0 rt owns recovery idCache
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
       writeIORef ref0 conn
@@ -300,7 +304,7 @@ recoverKhana h lastS = do
         else do
           conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
           unless same (setSchemaMark conn (hSchema h))   -- only an empty khana with no events behind it gets here unmarked
-          catchUp conn fs
+          catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
           pure conn
   where
     ev = hEvents h
@@ -355,13 +359,23 @@ foldTail conn fs batches = case [ b | b <- batches, evSeq (last b) > fs ] of
     ok <- try (applyEvents conn (concat bs))
     case ok of
       Right ()                  -> pure []
+      Left e | replayInterrupted e -> throwIO e
       Left (_ :: SomeException) -> concat <$> mapM one bs
   where
     one b = do
       ok <- try (applyEvents conn b)
-      pure $ case ok of
-        Right ()                  -> []
-        Left (_ :: SomeException) -> [b]
+      case ok of
+        Right () -> pure []
+        Left e | replayInterrupted e -> throwIO e
+        Left (_ :: SomeException) -> pure [b]
+
+    -- Neither a legacy type mismatch nor a lost backend proves a logged
+    -- transaction was refused. Never trim the tail on either failure.
+    replayInterrupted e
+      | Just (SchemaRefused _) <- fromException e = True
+      | KhanaFailed _ <- writeErrorFromException e = True
+      | Just (_ :: SomeAsyncException) <- fromException e = True
+      | otherwise = False
 
 -- | Build a fresh khana in @target@ from every event we know (chunks, then the tail's batches).
 -- Returns the open khana and the tail batches it refused.
@@ -369,13 +383,14 @@ buildKhana :: Hosi -> FilePath -> IO (Khana, [[Event]])
 buildKhana h target = do
   let ev = hEvents h
   conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) target (hSchema h)
+  let replay = forReplay (hcLegacyReplay (hCfg h)) conn
   (do top <- newIORef 0
-      E.eventsAfterEach ev 0 (foldGroup top conn)
+      E.eventsAfterEach ev 0 (foldGroup top replay)
       mgen <- E.eraseGeneration ev                     -- the events left the erased ids out, so this khana is up to date with them
       when (mgen > 0) (setEraseGen conn mgen)
       batches <- E.tailBatches ev
       top' <- readIORef top
-      refused <- foldTail conn top' batches
+      refused <- foldTail replay top' batches
       setSchemaMark conn (hSchema h)                   -- whole: say which schema it was folded under
       pure (conn, refused)) `onException` closeKhana conn
 
@@ -417,6 +432,7 @@ write h ops = E.withEventsLock (hEvents h) (writeLocked h ops)
 -- 'writeMany' has no conditions: a later batch may depend on what an earlier one did.
 writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
 writeIf h conds ops = E.withEventsLock (hEvents h) $ do
+  ensureKhanaLocked h
   forM_ conds $ \c -> do
     when (condId c <= 1) $
       throwIO (BadArgument ("writeIf: " ++ show (condId c) ++ " is not an entity id"))
@@ -457,7 +473,7 @@ lookupValuesCached h conn a vs0 = case hcPrimaryKey (hCfg h) of
   _ -> khanaLookupValues conn a vs
   where vs = nub vs0
 
--- | What the cache holds of these; a hit counts as a use.
+-- | What the cache holds of these ids; a hit counts as a use.
 cachedPrimaryIds :: Hosi -> [Value] -> IO (M.Map Value HosiId)
 cachedPrimaryIds h vs = atomicModifyIORef' (hPrimaryIds h) (lookupLru vs)
 
@@ -492,10 +508,12 @@ clearPrimaryIds h = case hcPrimaryKey (hCfg h) of
 -- so no stale pre-erase positive mapping can be inserted after 'erase' clears the cache.
 lookupPrimaryValuesPublic :: Hosi -> Keyword -> [Value] -> IO (M.Map Value HosiId)
 lookupPrimaryValuesPublic h a vs = do
+  void (readKhana h)
   cached <- cachedPrimaryIds h vs
   if all (\v -> M.member v cached) vs
     then pure cached
     else E.withEventsLock (hEvents h) $ do
+      ensureKhanaLocked h
       conn <- readIORef (hKhana h)
       lookupValuesCached h conn a vs
 
@@ -560,6 +578,10 @@ resolveLookupRefs h ops
     rewriteRef found r = case r of
       Lookup a v -> Id (found M.! (a, v))
       _          -> r
+    refsOfOp (Create r _ v) = r : refsOfVal v
+    refsOfOp (Delete r _ v) = r : refsOfVal v
+    refsOfVal (RefTo r) = [r]
+    refsOfVal _         = []
 
 -- | Check the primary-key rules of a batch whose lookup refs have already been resolved.
 validatePrimaryKey :: Hosi -> [Op] -> IO (Either HosiError ())
@@ -616,9 +638,39 @@ prepareBatch h ops = do
       ok <- validatePrimaryKey h ops'
       pure (ops' <$ ok)
 
+
+-- | Turn an exception raised while applying a write to the khana into the public error kind.
+-- Datalevin's unique-constraint text is parsed once here, so hosts do not have to match strings.
+writeErrorFromException :: SomeException -> HosiError
+writeErrorFromException ex
+  | Just (attr, holder) <- uniqueViolationOf msg = WriteUniqueViolation attr holder msg
+  | backendFailure msg = KhanaFailed msg
+  | otherwise = WriteRejected msg
+  where
+    msg = displayException ex
+
+backendFailure :: String -> Bool
+backendFailure msg = any (`isInfixOf` msg)
+  [ "stopped answering", "no answer within", "cannot start", "end of output before the prompt", "could not open the pipes", "an answer we did not expect" ]
+
+-- | Parse Datalevin's unique-constraint message.  Its shape is:
+-- @Cannot add #datalevin/Datom [<entity> :<attr> <value>] because of unique constraint: <holder>@.
+uniqueViolationOf :: String -> Maybe (Maybe Keyword, Maybe HosiId)
+uniqueViolationOf msg0 = do
+  let packed0 = T.pack msg0
+      packed = maybe packed0 id (T.stripPrefix "dtlv: " packed0)
+  rest0 <- T.stripPrefix "Cannot add #datalevin/Datom [" packed
+  let beforeAttr = T.dropWhile (== ' ') (T.dropWhile (/= ' ') rest0)
+      attrTok = T.takeWhile (/= ' ') beforeAttr
+      attr = Keyword <$> T.stripPrefix ":" attrTok
+      (throughMarker, suffix) = T.breakOnEnd "] because of unique constraint: " rest0
+      holder = readMaybe (T.unpack (T.takeWhile isDigit suffix))
+  if T.null attrTok || T.null throughMarker then Nothing else Just (attr, holder)
+
 -- | 'write' without taking the lock (the caller holds it).
 writeLocked :: Hosi -> [Op] -> IO WriteReport
 writeLocked h ops0 = do
+  ensureKhanaLocked h
   ops <- either throwIO pure =<< prepareBatch h ops0
   forM_ (batchProblem (hSchema h) ops) $ throwIO . WriteRejected
   rec <- E.record ev ops
@@ -626,8 +678,9 @@ writeLocked h ops0 = do
   applied <- try (applyEvents conn (rcEvents rec))
   case applied of
     Left (ex :: SomeException) -> do
+      markRecovery h ex
       E.rollback ev rec
-      throwIO (WriteRejected (displayException ex))
+      throwIO (writeErrorFromException ex)
     Right () -> do
       E.commit ev rec
       rememberPrimaryIds h ops rec
@@ -635,6 +688,29 @@ writeLocked h ops0 = do
   when due (void (E.sealNow ev))
   pure (reportOf rec due)
   where ev = hEvents h
+
+-- A transport failure does not tell us whether the khana committed. Return
+-- the failed write promptly; repair from the authoritative log before using
+-- that khana again. Recovery runs under the events lock and is retryable.
+markRecovery :: Hosi -> SomeException -> IO ()
+markRecovery h ex = when (uncertainWrite ex) (writeIORef (hNeedsRecovery h) True)
+
+uncertainWrite :: SomeException -> Bool
+uncertainWrite ex = backendFailure (displayException ex) ||
+  case fromException ex :: Maybe SomeAsyncException of
+    Just _ -> True
+    Nothing -> False
+
+ensureKhanaLocked :: Hosi -> IO ()
+ensureKhanaLocked h = do
+  pending <- readIORef (hNeedsRecovery h)
+  when pending (rebuildKhanaLocked h)
+
+readKhana :: Hosi -> IO Khana
+readKhana h = do
+  pending <- readIORef (hNeedsRecovery h)
+  when pending $ E.withEventsLock (hEvents h) (ensureKhanaLocked h)
+  readIORef (hKhana h)
 
 reportOf :: Recorded -> Bool -> WriteReport
 reportOf rec sealed = WriteReport (rcTemps rec) (evSeq (head (rcEvents rec))) (evSeq (last (rcEvents rec))) sealed
@@ -651,7 +727,9 @@ reportOf rec sealed = WriteReport (rcTemps rec) (evSeq (head (rcEvents rec))) (e
 --   the others still go in.
 -- * If the khana refuses the whole lot on the shared path, everything is cut back out of the log
 --   and the batches are written one by one, as 'write' would: the ones the khana accepts are in,
---   and each one it refuses is a @Left 'WriteRejected'@.  (A single valid batch is not tried twice.)
+--   and each one it refuses is a @Left@ of the write error (WriteRejected, WriteUniqueViolation, or KhanaFailed).  (A single valid batch is not tried twice.)
+-- * If the backend loses the reply, the shared transaction is not retried. The rolled-back log
+--   is used to repair the khana before its next use.
 -- * On the shared path, a seal that falls due happens once, after the last batch (that report has
 --   'wrSealed').  On the sequential path each batch reports what it sealed, as 'write' does.
 -- * A crash in the middle leaves a prefix of the batches or none, never half of one; nothing was
@@ -665,6 +743,7 @@ writeMany h opss = E.withEventsLock (hEvents h) $
 -- | The shared-log/shared-transaction path of 'writeMany'.  The caller holds the events lock.
 writeManyBatched :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
 writeManyBatched h opss = do
+  ensureKhanaLocked h
   -- a batch the types or the primary-key rules refuse is not logged at all; the others go on without it
   prepared <- mapM (prepareBatch h) opss
   let preparedOps = zipWith (\ops p -> either (const ops) id p) opss prepared
@@ -690,10 +769,11 @@ writeManyBatched h opss = do
           let lastGood = last good
           pure [ fmap (\r -> reportOf r (due && sameRec r lastGood)) x | x <- recs ]
         Left (ex :: SomeException) -> do
+          markRecovery h ex
           E.rollback ev (head good)                       -- cuts out every recorded batch
-          case good of
-            [_] -> pure [ either Left (const (Left (WriteRejected (displayException ex)))) x | x <- recs ]
-            _   -> forM (zip preparedOps recs) $ \(ops, x) -> case x of
+          if uncertainWrite ex || length good == 1
+            then pure [ either Left (const (Left (writeErrorFromException ex))) x | x <- recs ]
+            else forM (zip preparedOps recs) $ \(ops, x) -> case x of
                      Left e  -> pure (Left e)
                      Right _ -> try (writeLocked h ops)
   where
@@ -703,34 +783,34 @@ writeManyBatched h opss = do
     inPlace (Right _ : cs) (r : rs) = r : inPlace cs rs
     inPlace _ _                    = []
 
--- | What is wrong with a batch by the types of the schema, as far as UUIDs go: an attribute of type 'TUuid' takes a UUID
--- and nothing else, and a UUID goes into no other typed attribute.  (An attribute with no type takes either.)  The other
--- types are the khana's to check.  This one is checked before the batch is logged: a string that reached a uuid attribute
--- of the khana as a retraction would stop all its later writes.
+-- | What is wrong with a batch by the types of the schema.  This is checked before the batch is logged: Datalevin
+-- accepts a bare string for a keyword attribute, but the fact is then incorrectly indexed (a later lookup can throw a
+-- ClassCastException), and a string that reached a UUID attribute as a retraction would stop all its later writes.
 batchProblem :: Schema -> [Op] -> Maybe String
 batchProblem sch ops = listToMaybe (mapMaybe problem ops)
   where
     problem op = case op of
       Create _ a v -> written a v
       Delete _ a v -> written a v
-    written a (Lit v)   = uuidProblem sch a v
+    written a (Lit v)   = typeProblem sch a v
     written a (RefTo _) = case asType <$> M.lookup a sch of
-      Just TUuid -> Just (show a ++ " holds UUIDs, and a reference is not one")
-      _          -> Nothing
+      Just TRef -> Nothing
+      Just TAny -> Nothing
+      Just t    -> Just (show a ++ " holds " ++ show t ++ ", and a reference is not one")
+      Nothing   -> Nothing
 
 condProblem :: Schema -> Cond -> Maybe String
 condProblem sch c = case c of
-  Holds _ a v -> uuidProblem sch a v
-  Lacks _ a v -> uuidProblem sch a v
+  Holds _ a v -> typeProblem sch a v
+  Lacks _ a v -> typeProblem sch a v
   Unset _ _   -> Nothing
 
-uuidProblem :: Schema -> Keyword -> Value -> Maybe String
-uuidProblem sch a v = case (asType <$> M.lookup a sch, v) of
-  (Just TUuid, VUuid _ _) -> Nothing
-  (Just TUuid, _)         -> Just (show a ++ " holds UUIDs, and " ++ T.unpack (renderValue v) ++ " is not one")
-  (Just TAny, _)          -> Nothing
-  (Just t, VUuid _ _)     -> Just (show a ++ " is a " ++ show t ++ " attribute, and " ++ T.unpack (renderValue v) ++ " is a UUID")
-  _                       -> Nothing
+typeProblem :: Schema -> Keyword -> Value -> Maybe String
+typeProblem sch a v = case asType <$> M.lookup a sch of
+  Just TAny -> Nothing
+  Just t | valueFits t v -> Nothing
+         | otherwise     -> Just (show a ++ " holds " ++ show t ++ ", and " ++ T.unpack (renderValue v) ++ " is not one")
+  Nothing -> Nothing
 
 -- | Freeze the tail into hot chunks: one chunk per (kind, creation month of the entity).
 -- Returns 'Nothing' if the tail is empty.
@@ -739,7 +819,7 @@ seal = E.seal . hEvents
 
 -- | Copy this open world into @dir@, so that 'openHosi' on @dir@ gives it as it was at one moment.  Only the events
 -- are copied (@dir\/events@): the khana is made from them at that open.  Reads and writes go on; writes wait for the
--- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Events.backupEvents'.
+-- last step only.  'BadArgument' when @dir\/events@ is there already.  See 'Hosigraph.Internal.Events.backupEvents'.
 backup :: Hosi -> FilePath -> IO BackupDone
 backup h dir = E.backupEvents (hEvents h) (dir </> "events")
 
@@ -762,6 +842,7 @@ data Erasure
                                     --   names them.  The account itself is not an owned thing; add @EraseIds [account]@.  It reads
                                     --   every Create chunk the window reaches, under the lock.  What other entities say about
                                     --   an erased one (a reply to a post, a mention) stays as a number.
+  | EraseOwnedThrough [[Keyword]] [HosiId] -- ^ ordered ownership levels, all scanned before a single erase
   deriving (Eq, Show)
 
 -- | What an 'erase' did.
@@ -777,7 +858,7 @@ data EraseReport = EraseReport
 -- | Make these entities gone: from the events (no more history, no more fold into "now"), and from "now".
 -- It is one call, one new manifest, however many 'Erasure's there are.  The order, under the events lock:
 --
--- 1. seal the tail ("Hosigraph.Events.eraseNow": a record cannot reach the tail), then write the records,
+-- 1. seal the tail ("Hosigraph.Internal.Events.eraseNow": a record cannot reach the tail), then write the records,
 --    drop the chunks the erase covers whole, and swap the manifest: /that is the commit point/;
 -- 2. take the entities' own facts out of the khana, and write the erase generation in the same transaction.
 --
@@ -790,11 +871,19 @@ data EraseReport = EraseReport
 -- It is a number that points at nothing.  And a write to an erased entity is refused ('BadArgument')
 -- for as long as its chunk still has the record; a chunk dropped whole leaves no record, so there the id is free again.
 erase :: Hosi -> [Erasure] -> IO EraseReport
-erase h erasures = do
+erase h erasures = eraseWithAudit h erasures (\_ -> pure ())
+
+-- | 'erase', with a callback given the owned ids after they have been found and before anything is
+-- erased.  The events lock is already held, so the callback sees the same world the erase acts on.
+-- This lets a translation layer remember names that the erase is about to make unrecoverable.
+eraseWithAudit :: Hosi -> [Erasure] -> ([HosiId] -> IO ()) -> IO EraseReport
+eraseWithAudit h erasures auditOwned = do
   (named, questions) <- either throwIO pure (eraseSetOf erasures)
   E.withEventsLock ev $ do
+    ensureKhanaLocked h
     -- the owned things are asked of the events now, under the lock, so that the answer is the one the erase acts on
-    owned <- S.toAscList . S.fromList . concat <$> mapM (\(attrs, owners, ids) -> E.ownedBy ev attrs owners ids) questions
+    owned <- S.toAscList . S.fromList . concat <$> mapM scan questions
+    auditOwned owned
     let set = E.withoutReserved (Erase.union named (Erase.fromIds owned))
     if Erase.null set then (\g -> EraseReport g [] [] 0 owned) <$> E.eraseGeneration ev else do
       done <- E.eraseNow ev set
@@ -806,15 +895,21 @@ erase h erasures = do
           clearPrimaryIds h
           n <- eraseRanges conn gen (Erase.toRanges set)
           pure (EraseReport gen (E.edDropped done) (E.edRecorded done) n owned)
-  where ev = hEvents h
+  where
+    ev = hEvents h
+    scan (levels, owners, ids) =
+      fst <$> foldM (\(allOwned, parents) attrs -> do
+        found <- E.ownedBy ev attrs parents ids
+        pure (found ++ allOwned, found)) ([], owners) levels
 
 -- | What the 'Erasure's name before anything is read: the ids they give outright, and the questions still to ask the
 -- events (the attributes, the owners, and the range of ids created in the window).
-eraseSetOf :: [Erasure] -> Either HosiError (Erase.EraseSet, [([Keyword], [HosiId], (HosiId, HosiId))])
+eraseSetOf :: [Erasure] -> Either HosiError (Erase.EraseSet, [([[Keyword]], [HosiId], (HosiId, HosiId))])
 eraseSetOf = foldM step (Erase.empty, [])
   where
     step (acc, qs) e = case e of
-      EraseOwnedBy attrs owners window -> (\q -> (acc, qs ++ q)) <$> ownedQuestion attrs owners window
+      EraseOwnedBy attrs owners window -> (\q -> (acc, qs ++ q)) <$> ownedQuestion [attrs] owners window
+      EraseOwnedThrough levels owners  -> (\q -> (acc, qs ++ q)) <$> ownedQuestion levels owners Nothing
       _                                -> (\s -> (Erase.union acc s, qs)) <$> one e
     one (EraseIds is)
       | (i : _) <- filter (<= 1) is = Left (BadArgument ("erase: " ++ show i ++ " is not an entity id"))
@@ -826,6 +921,7 @@ eraseSetOf = foldM step (Erase.empty, [])
       | to <= from = Left (BadArgument "erase: the time span ends before it starts")
       | otherwise  = Right (maybe Erase.empty (\r -> Erase.fromRanges [r]) (idRangeBetween from to))
     one (EraseOwnedBy _ _ _) = Right Erase.empty
+    one (EraseOwnedThrough _ _) = Right Erase.empty
     ownedQuestion attrs owners window = case window of
       Nothing -> Right [(attrs, owners, (minBound, maxBound))]
       Just (from, to)
@@ -870,6 +966,7 @@ clean :: Hosi -> CleanOptions -> IO CleanReport
 clean h opts = do
   done <- E.rewriteErased (hEvents h) (max 0 (coMaxChunks opts))
   (cleaned, rebuilt) <- if E.rwLeft done > 0 then pure (False, False) else E.withEventsLock (hEvents h) $ do
+    ensureKhanaLocked h
     conn <- readIORef (hKhana h)
     cg <- cleanGenOf conn
     gen <- E.eraseGeneration (hEvents h)
@@ -919,19 +1016,19 @@ freeze h opts = do
 -- | Everything the khana knows about one entity: attribute -> values.
 getEntity :: Hosi -> HosiId -> IO (M.Map Keyword [Value])
 getEntity h i = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaEntity k i
 
 -- | A Datalog query (EDN, Datalevin's) against "now".
 query :: Hosi -> T.Text -> [Input] -> IO [[Value]]
 query h txt inputs = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaQuery k txt inputs
 
 -- | Like 'query', with @(pull ?e [...])@ allowed in @:find@.
 queryCells :: Hosi -> T.Text -> [Input] -> IO [[Cell]]
 queryCells h txt inputs = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaQueryCells k txt inputs
 
 -- | The facts of one attribute from the high end of its order, as many as @n@: the entities with the largest value,
@@ -961,7 +1058,7 @@ highest h a cur n = do
       | Just (v, _) <- cur, not (fits (asType s) v) ->
           throwIO (BadArgument ("highest: the cursor's value " ++ T.unpack (renderValue v) ++ " is not a " ++ show (asType s) ++ ", which is what " ++ show a ++ " holds"))
       | otherwise -> pure ()
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaHighest k a cur n
   where fits = valueFits
 
@@ -1013,7 +1110,7 @@ highestIn h a keys cur n = do
             refuse ("the cursor's value " ++ T.unpack (renderValue v) ++ " is not a TLong, which is what " ++ show op ++ " holds")
           _ -> pure ()
       _ -> refuse (show a ++ " is not a tuple of two attributes, (key, order)")
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaHighestIn k a keys cur n
   where
     refuse msg = throwIO (BadArgument ("highestIn: " ++ msg))
@@ -1037,7 +1134,7 @@ lookupIds h a vs = do
   found <- case hcPrimaryKey (hCfg h) of
     Just pk | pkAttr pk == a -> lookupPrimaryValuesPublic h a vs
     _ -> do
-      conn <- readIORef (hKhana h)
+      conn <- readKhana h
       lookupValuesCached h conn a vs
   pure [ M.lookup v found | v <- vs ]
 
@@ -1067,7 +1164,7 @@ getEntitiesByPrimaryId h vs = case hcPrimaryKey (hCfg h) of
 -- khana this is one round trip instead of one per entity.
 getEntities :: Hosi -> [HosiId] -> IO [M.Map Keyword [Value]]
 getEntities h is = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaEntities k is
 
 -- | Many queries, all against the same instant, answers in the order asked.  With a Datalevin khana
@@ -1075,13 +1172,13 @@ getEntities h is = do
 -- is returned).
 queryMany :: Hosi -> [(T.Text, [Input])] -> IO [[[Value]]]
 queryMany h qs = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaQueryMany k qs
 
 -- | Like 'queryMany', with @(pull ?e [...])@ allowed in @:find@.
 queryCellsMany :: Hosi -> [(T.Text, [Input])] -> IO [[[Cell]]]
 queryCellsMany h qs = do
-  k <- readIORef (hKhana h)
+  k <- readKhana h
   khanaQueryCellsMany k qs
 
 -- ---------------------------------------------------------------------------
@@ -1146,6 +1243,7 @@ installFreshKhana h fresh = do
   placeFreshKhana h fresh
   conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
   writeIORef (hKhana h) conn
+  writeIORef (hNeedsRecovery h) False
 
 -- | Move the khana built in @fresh@ to the live place, over whatever is there.  Nothing may have the old one open.  (A crash
 -- between the removal and the move leaves no khana, and the next open makes one from the events.)
@@ -1183,7 +1281,7 @@ data BackfillStage = BackfillStage
 
 -- | Read the events newest first, only those of entities created in @since@ or after, into a new khana in @dir@
 -- (which must not exist), and tell after every step what can be asked.  The callback gets the khana as it is then
--- (read it with 'khanaEntity' or 'khanaQuery' from "Hosigraph.Khana"): an update whose Create has not been read is
+-- (read it with 'khanaEntity' or 'khanaQuery' from "Hosigraph.Internal.Khana"): an update whose Create has not been read is
 -- held as it is, so the entity shows with the facts known so far.  When the last step is done, the khana holds what
 -- a full one holds for those entities (a test checks this, for any step sizes).  The open khana and the last
 -- 'Coverage' are returned; the caller closes it.
@@ -1197,6 +1295,7 @@ backfillSince h dir since each = do
   when (exists || dir `elem` [khanaDir h, freshDir h]) $
     throwIO (BadArgument "backfillSince: give it a directory that does not exist yet (a backfilled khana is not the live one)")
   E.withEventsLock (hEvents h) $ do
+    ensureKhanaLocked h
     conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h)
     (do st <- newIORef (emptyBack, 0 :: Int, 0 :: Int, Coverage since [] [])
         E.eventsBackEach (hEvents h) since $ \bs -> do
@@ -1205,7 +1304,7 @@ backfillSince h dir since each = do
               cov = Coverage since [ m | (m, 0) <- M.toAscList (E.bsLeft bs) ] [ m | (m, n) <- M.toAscList (E.bsLeft bs), n > 0 ]
               nEv' = nEv + length (E.bsEvents bs)
               nFacts' = nFacts + length facts
-          applyFacts 2000 conn facts
+          applyFacts 2000 (forReplay (hcLegacyReplay (hCfg h)) conn) facts
           writeIORef st (b', nEv', nFacts', cov)
           each (BackfillStage (E.bsIndex bs) (E.bsCount bs) nEv' nFacts' cov) conn
         (_, _, _, cov) <- readIORef st
@@ -1217,6 +1316,7 @@ backfillSince h dir since each = do
 -- equals a khana freshly folded from the events.  Empty list = all good.
 verify :: Hosi -> IO [String]
 verify h = E.withEventsLock (hEvents h) $ do
+  ensureKhanaLocked h
   (manifestOk, p1) <- E.verifyEvents (hEvents h)
   if not manifestOk then pure p1 else (p1 ++) <$> khanaCheck
   where
@@ -1252,7 +1352,7 @@ data Stats = Stats
 
 stats :: Hosi -> IO Stats
 stats h = do
+  conn <- readKhana h
   es <- E.eventsStats (hEvents h)
-  conn <- readIORef (hKhana h)
   (fs, n) <- khanaFoldedAndCount conn
   pure (Stats (xsGeneration es) (xsChunks es) (xsSealedSeq es) (xsNextSeq es) (xsTailEvents es) (xsTailBytes es) fs n)

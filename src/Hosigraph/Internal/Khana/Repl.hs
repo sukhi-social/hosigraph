@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
--- Module      : Hosigraph.Khana.Repl
+-- Module      : Hosigraph.Internal.Khana.Repl
 -- Description : One long-lived native @dtlv repl@, spoken to one form at a time.
 --
 -- The native @dtlv exec@ starts a process for every operation (about 25 ms each).  @dtlv repl@ reads forms from standard
@@ -12,7 +12,7 @@
 -- > ← user>
 --
 -- * The prompt @user> @ ends every answer (at the start of a line, or at the very start of the answer when there is none).
---   The form we send prints a vector of a keyword and a /string/ ('Hosigraph.Khana.Dtlv.script'), so what comes back is a
+--   The form we send prints a vector of a keyword and a /string/ ('Hosigraph.Internal.Khana.Dtlv.script'), so what comes back is a
 --   single line with its newlines escaped, and the prompt cannot be part of it.
 -- * One request at a time (a lock).
 -- * The repl says its errors on standard error, and nothing but the prompt on standard output.  A form of ours catches
@@ -23,12 +23,12 @@
 --   next call starts a fresh one.  (The khana is rebuildable and the events are the truth, so a lost process loses nothing.)
 -- * The repl leaves by itself when our end of the pipe closes /only if no database is open in it/ (tried: with a connection
 --   open it was still there ten seconds later).  So 'stopDtlvRepl' is called after the connections were dropped
---   ('Hosigraph.Khana.Dtlv.closeDtlv'), and if it is not (our process dies), the repl stays until somebody kills it.
+--   ('Hosigraph.Internal.Khana.Dtlv.closeDtlv'), and a small POSIX watcher kills the repl if our process dies first.
 --
 -- Nothing here knows about khanas or facts.
-module Hosigraph.Khana.Repl
+module Hosigraph.Internal.Khana.Repl
   ( DtlvRepl, DtlvReplError(..)
-  , newDtlvRepl, replRequest, replRequestIfRunning, stopDtlvRepl
+  , newDtlvRepl, newDtlvReplWithDeadline, replRequest, replRequestIfRunning, stopDtlvRepl
   ) where
 
 import           Control.Concurrent (forkIO, threadDelay)
@@ -42,8 +42,10 @@ import           Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
+import           System.Info (os)
 import           System.IO
 import           System.Process
+import           Hosigraph.Internal.Khana.Process (defaultRequestMicros, killBackend, requestDeadline)
 import           System.Timeout (timeout)
 
 -- | The repl could not be started, died, or stopped answering.
@@ -56,11 +58,13 @@ instance Exception DtlvReplError
 -- | The @dtlv@ executable, and the process made from it, if one is running.
 data DtlvRepl = DtlvRepl
   { drExe   :: FilePath
+  , drDeadline :: Int
   , drState :: MVar (Maybe Live)
   }
 
 data Live = Live
   { lProc :: ProcessHandle
+  , lDeadline :: Int
   , lIn   :: Handle
   , lOut  :: Handle
   , lErr  :: IORef [Text]       -- ^ the lines the repl wrote to standard error since the request began (newest first)
@@ -68,7 +72,11 @@ data Live = Live
 
 -- | Nothing is started yet: the repl comes up with the first request.
 newDtlvRepl :: FilePath -> IO DtlvRepl
-newDtlvRepl exe = DtlvRepl exe <$> newMVar Nothing
+newDtlvRepl exe = newDtlvReplWithDeadline defaultRequestMicros exe
+
+-- | Internal constructor with a request deadline in microseconds.
+newDtlvReplWithDeadline :: Int -> FilePath -> IO DtlvRepl
+newDtlvReplWithDeadline micros exe = DtlvRepl exe micros <$> newMVar Nothing
 
 startupSeconds :: Int
 startupSeconds = 60
@@ -77,7 +85,7 @@ prompt :: B.ByteString
 prompt = "\nuser> "
 
 -- | What the repl needs once: the connections it keeps (one per directory), so a request does not open and close
--- the database every time.  (Under @exec@ the script opens and closes it; here it stays open until 'Hosigraph.Khana.Dtlv.closeDtlv'.)
+-- the database every time.  (Under @exec@ the script opens and closes it; here it stays open until 'Hosigraph.Internal.Khana.Dtlv.closeDtlv'.)
 setup :: Text
 setup = T.unwords
   [ "(do (def conns (atom {}))"
@@ -123,8 +131,10 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
   forM_ st $ \live -> do
     mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live]
     gone <- timeout (10 * 1000000) (waitForProcess (lProc live))
-    when (gone == Nothing) (terminateProcess (lProc live) >> void (waitForProcess (lProc live)))
-    hClose (lOut live) `catch` \(_ :: IOException) -> pure ()
+    let close = mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lOut live]
+    case gone of
+      Just _ -> close
+      Nothing -> killBackend (lProc live) close
   pure Nothing
 
 -- | Write one form (a newline ends it), and read to the prompt.  If the answer is empty, what the repl said on
@@ -132,9 +142,10 @@ stopDtlvRepl r = modifyMVar_ (drState r) $ \st -> do
 exchange :: Live -> Text -> IO Text
 exchange live form = do
   writeIORef (lErr live) []
-  B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
-  hFlush (lIn live)
-  out <- readToPrompt (lOut live)
+  out <- requestDeadline (lDeadline live) $ do
+    B.hPut (lIn live) (TE.encodeUtf8 form <> "\n")
+    hFlush (lIn live)
+    readToPrompt (lOut live)
   let said = TE.decodeUtf8With TE.lenientDecode out
   if T.null (T.strip said)
     then do
@@ -168,21 +179,35 @@ readToPrompt h = go [lf] lf
 -- | The repl failed a call: put it away, and say what we know.
 failure :: Live -> SomeException -> IO String
 failure live e = do
-  terminateProcess (lProc live) `catch` \(_ :: IOException) -> pure ()
-  _ <- timeout 5000000 (waitForProcess (lProc live))
-  mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
+  killBackend (lProc live) $
+    mapM_ (\h -> hClose h `catch` \(_ :: IOException) -> pure ()) [lIn live, lOut live]
   threadDelay 100000                                  -- let the stderr reader catch up
   errs <- readIORef (lErr live)
   pure ("the repl stopped answering (" ++ takeWhile (/= '\n') (displayException e) ++ ")"
         ++ (if null errs then "" else "; its last words: " ++ T.unpack (T.intercalate " | " (reverse (take 8 errs)))))
 
+
+-- | A native repl with a database open does not necessarily exit when its input pipe closes.  Watch it from a tiny
+-- POSIX shell process: if this Haskell process disappears, the watcher ends the repl; if the repl exits normally,
+-- the watcher exits too.  This is best-effort and uses only POSIX `sh`/`kill`; the database remains rebuildable either way.
+startWatchdog :: ProcessHandle -> IO ()
+startWatchdog ph = do
+  child <- getPid ph
+  parent <- getCurrentPid
+  case child of
+    Nothing -> pure ()
+    Just cpid -> void $ createProcess (proc "sh"
+      [ "-c", "while kill -0 \"$2\" 2>/dev/null; do if ! kill -0 \"$1\" 2>/dev/null; then kill \"$2\" 2>/dev/null; exit 0; fi; sleep 1; done"
+      , "hosi-dtlv-watchdog", show parent, show cpid ]) { std_in = NoStream, std_out = NoStream, std_err = NoStream }
+
 start :: DtlvRepl -> IO Live
 start r = do
-  x <- try (createProcess (proc (drExe r) ["repl"]) { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
+  x <- try (createProcess (proc (drExe r) ["repl"]) { create_group = True, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe })
   (hin, hout, herr, ph) <- case x of
     Right (Just i, Just o, Just e, p) -> pure (i, o, e, p)
     Right _                            -> throwIO (DtlvReplError "could not open the pipes")
     Left (e :: IOException)            -> throwIO (DtlvReplError ("cannot start " ++ show (drExe r) ++ ": " ++ show e))
+  when (os /= "mingw32") $ startWatchdog ph `catch` \(_ :: IOException) -> pure ()
   forM_ [hin, hout, herr] $ \h -> hSetBinaryMode h True
   hSetBuffering hin (BlockBuffering Nothing)
   hSetBuffering hout NoBuffering
@@ -190,7 +215,7 @@ start r = do
   _ <- forkIO $ (forever $ do
          l <- BC.hGetLine herr
          modifyIORef' errRef (take 200 . (TE.decodeUtf8With TE.lenientDecode l :))) `catch` \(_ :: SomeException) -> pure ()
-  let live = Live ph hin hout errRef
+  let live = Live ph (drDeadline r) hin hout errRef
   hello <- try (timeout (startupSeconds * 1000000) (readToPrompt hout >> exchange live setup))
   case hello of
     Right (Just reply) | T.strip reply == ":ready" -> pure live

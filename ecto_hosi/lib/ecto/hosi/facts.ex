@@ -77,7 +77,7 @@ defmodule Ecto.Hosi.Facts do
       case Backend.write(meta, ops, opts) do
         {:ok, report} -> {:ok, Backend.temp_ids(report)}
         {:error, {_, :conflict, _}} -> {:error, :stale}
-        {:error, {_, :"write-rejected", msg}} -> {:error, {:rejected, msg}}
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] -> {:error, {:rejected, msg}}
         {:error, reason} -> raise Ecto.Hosi.Error, reason: reason
       end
     end

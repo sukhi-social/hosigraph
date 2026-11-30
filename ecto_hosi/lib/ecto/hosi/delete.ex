@@ -11,7 +11,7 @@ defmodule Ecto.Hosi.Delete do
   #
   # Otherwise the delete is refused, so that nobody removes facts they did not see.
 
-  alias Ecto.Hosi.{Backend, Change, Model, Store}
+  alias Ecto.Hosi.{Backend, Change, Model, PublicId, Store}
 
   @owner :"hosi/owner"
   @chunk 500
@@ -95,7 +95,13 @@ defmodule Ecto.Hosi.Delete do
         case Enum.find(holders, &(outside(meta, &1, entity) == [])) do
           nil ->
             view = List.first(holders)
-            refused(id, view, :other_facts, if(view, do: outside(meta, view, entity), else: Map.keys(entity)))
+
+            refused(
+              id,
+              view,
+              :other_facts,
+              if(view, do: outside(meta, view, entity), else: Map.keys(entity))
+            )
 
           view ->
             mode(meta, view, id, entity, [])
@@ -127,12 +133,15 @@ defmodule Ecto.Hosi.Delete do
     for attr <- Enum.sort(Map.keys(entity)),
         not Map.has_key?(view.field_of, attr),
         attr != @owner,
+        attr != PublicId.attr(),
         not Model.made?(meta.model, attr),
         do: attr
   end
 
   defp files(meta, entity) do
-    for attr <- Enum.sort(Map.keys(entity)), match?(%{file: true}, meta.model.attrs[attr]), do: attr
+    for attr <- Enum.sort(Map.keys(entity)),
+        match?(%{file: true}, meta.model.attrs[attr]),
+        do: attr
   end
 
   defp refused(id, view, reason, attributes),
@@ -149,7 +158,10 @@ defmodule Ecto.Hosi.Delete do
 
       case spec.on_delete do
         :restrict ->
-          {:cont, {:ok, %{state | restrict: state.restrict ++ Enum.map(pairs, fn [x, _] -> {x, attr} end)}, next}}
+          {:cont,
+           {:ok,
+            %{state | restrict: state.restrict ++ Enum.map(pairs, fn [x, _] -> {x, attr} end)},
+            next}}
 
         :nilify ->
           nilify =
@@ -167,7 +179,10 @@ defmodule Ecto.Hosi.Delete do
             |> Enum.reject(&(Map.has_key?(state.plan, &1) or MapSet.member?(state.gone, &1)))
 
           # one that is a tombstone already has gone
-          kids = meta |> Backend.read(fresh) |> Enum.reject(fn {_, e} -> Model.tombstoned?(meta.model, e) end)
+          kids =
+            meta
+            |> Backend.read(fresh)
+            |> Enum.reject(fn {_, e} -> Model.tombstoned?(meta.model, e) end)
 
           case each(kids, fn {id, entity} -> child(meta, attr, id, entity) end) do
             {:ok, planned} ->
@@ -192,7 +207,7 @@ defmodule Ecto.Hosi.Delete do
     |> Enum.flat_map(fn chunk ->
       req = %{
         q: "[:find ?e ?v :in $ [?v ...] :where [?e #{Model.kw(attr)} ?v]]",
-        inputs: [[:coll, chunk]]
+        inputs: [[:coll, Store.out(meta.model, attr, chunk)]]
       }
 
       meta |> Backend.query(req) |> Backend.ok!()
@@ -231,8 +246,11 @@ defmodule Ecto.Hosi.Delete do
     deleted =
       for {id, how} <- Enum.sort(state.plan) do
         case how do
-          {:remove, entity, _view} -> remove(meta, id, entity)
-          {:tombstone, entity, tombstone, view} -> bury(meta, id, entity, tombstone, [view, root_view])
+          {:remove, entity, _view} ->
+            remove(meta, id, entity)
+
+          {:tombstone, entity, tombstone, view} ->
+            bury(meta, id, entity, tombstone, [view, root_view])
         end
       end
 
@@ -263,10 +281,12 @@ defmodule Ecto.Hosi.Delete do
     {Enum.concat(ops), Enum.concat(conds)}
   end
 
-  # every fact goes (a tuple is hosigraph's own, and goes with its parts)
+  # every view fact goes (a tuple is hosigraph's own, and goes with its parts). The public
+  # primary id stays: host primary ids are immutable, so the row becomes an empty shell until erase.
   defp remove(meta, id, entity) do
     facts =
       for {attr, values} <- Enum.sort(entity),
+          attr != PublicId.attr(),
           not match?(%{tuple: t} when t != nil, meta.model.attrs[attr]),
           v <- values,
           do: {attr, v}
@@ -288,6 +308,7 @@ defmodule Ecto.Hosi.Delete do
     gone =
       for {attr, _} <- entity,
           spec = meta.model.attrs[attr],
+          attr != PublicId.attr(),
           not Map.has_key?(set, attr),
           not kept?(spec, attr, tombstone),
           into: %{},
@@ -357,8 +378,11 @@ defmodule Ecto.Hosi.Delete do
 
           ways =
             case Model.views_of(meta.model, types) do
-              [] -> "no view of the Repo is one of that type"
-              views -> "call Repo.delete through " <> Enum.map_join(views, " or ", &inspect(&1.module))
+              [] ->
+                "no view of the Repo is one of that type"
+
+              views ->
+                "call Repo.delete through " <> Enum.map_join(views, " or ", &inspect(&1.module))
             end
 
           "it is #{named}, and only a view of that type deletes it. Nothing was written. To " <>

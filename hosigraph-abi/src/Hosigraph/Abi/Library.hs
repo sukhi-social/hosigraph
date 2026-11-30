@@ -14,7 +14,7 @@ import qualified Data.Map.Strict as M
 import           Data.Text (Text)
 import qualified Data.Text as T
 
-import           Hosigraph
+import qualified Hosigraph as P
 import           Hosigraph.Abi.Api
 import           Hosigraph.Abi.Handlers
 import           Setu.Abi (Library(..))
@@ -22,13 +22,13 @@ import           Setu.Dispatch (Dispatch, Failure(..), newDispatch)
 import           Setu.Ticket (Status(..))
 import           Setu.Validate (renderTyError, validate)
 import           Takka.Edn (Edn(..), readEdn)
-import           Takka.Types (AttrSchema(..), Cardinality(..), Unique(..), ValueType(..))
+import           Takka.Types (AttrSchema(..), Cardinality(..), Unique(..), ValueType(..), Keyword(..))
 
 -- | What @open@ asked for, once read.
 data OpenArgs = OpenArgs
   { oaDir    :: Maybe FilePath   -- ^ 'Nothing': open no database
-  , oaSchema :: Schema
-  , oaConfig :: HosiConfig
+  , oaSchema :: P.Schema
+  , oaConfig :: P.HosiConfig
   }
 
 library :: Library
@@ -44,12 +44,12 @@ connect txt = case parseOpen txt of
   Left why -> pure (Left (Failure StProtocol "bad-open" why))
   Right (OpenArgs Nothing _ _) -> pure (dispatchOf unattached (pure ()))
   Right (OpenArgs (Just dir) schema cfg) -> do
-    r <- guarded (openHosiWith cfg dir schema) `E.catch` \(e :: E.IOException) ->
+    r <- guarded (P.openHosiWith cfg dir schema) `E.catch` \(e :: E.IOException) ->
            pure (Left (Failure StIo "io" (T.pack (show e))))
     case r of
       Left f  -> pure (Left f)
-      Right h -> case dispatchOf (realBackend h) (closeHosi h) of
-        Left f  -> closeHosi h >> pure (Left f)
+      Right h -> case dispatchOf (realBackend h) (P.closeHosi h) of
+        Left f  -> P.closeHosi h >> pure (Left f)
         Right x -> pure (Right x)
   where
     dispatchOf :: Backend -> IO () -> Either Failure (Dispatch, IO ())
@@ -70,6 +70,9 @@ parseOpen txt = do
     EMap ps -> M.fromList <$> mapM attrSchema ps
     _       -> Left "bad :schema"
   cfg <- config (field "config" e)
+  case (dir, P.hcPrimaryKey cfg) of
+    (Just _, Nothing) -> Left ":primary-key is required when :dir is given"
+    _                 -> Right ()
   pure (OpenArgs dir schema cfg)
 
 attrSchema :: (Edn, Edn) -> Either Text (Keyword, AttrSchema)
@@ -106,12 +109,12 @@ attrSchema (EKw k, s) = do
   pure (Keyword k, AttrSchema t c u ps ft)
 attrSchema _ = Left "bad :schema key"
 
-config :: Edn -> Either Text HosiConfig
+config :: Edn -> Either Text P.HosiConfig
 config c = do
   khana <- case field "khana" c of
-    ENil                                   -> Right (hcKhanaBackend defaultConfig)
-    EVec [EKw "dtlv-repl", EStr exe]       -> Right (KhanaDtlvRepl (T.unpack exe))
-    EVec [EKw "jvm", EStr java, EStr jar]  -> Right (KhanaDatalevinJvm (T.unpack java) (T.unpack jar))
+    ENil                                   -> Right (P.hcKhanaBackend P.defaultConfig)
+    EVec [EKw "dtlv-repl", EStr exe]       -> Right (P.KhanaDtlvRepl (T.unpack exe))
+    EVec [EKw "jvm", EStr java, EStr jar]  -> Right (P.KhanaDatalevinJvm (T.unpack java) (T.unpack jar))
     _                                      -> Left "bad :khana"
   primary <- case field "primary-key" c of
     ENil -> Right Nothing
@@ -121,17 +124,22 @@ config c = do
         EKw "string" -> Right TString
         EKw "uuid"   -> Right TUuid
         _            -> Left "bad :primary-key :type"
-      Right (Just (PrimaryKey a t))
-  pure defaultConfig
-    { hcSealEvents  = int "seal-events" (hcSealEvents defaultConfig)
-    , hcSealAgeMs   = case field "seal-age-ms" c of { EInt n -> Just n; _ -> hcSealAgeMs defaultConfig }
-    , hcBlockEvents = int "block-events" (hcBlockEvents defaultConfig)
-    , hcColdBlockEvents = int "cold-block-events" (hcColdBlockEvents defaultConfig)
-    , hcColdAfterMs = case field "cold-after-ms" c of { EInt n -> Just n; _ -> hcColdAfterMs defaultConfig }
-    , hcSync        = case field "sync" c of { EBool b -> b; _ -> hcSync defaultConfig }
-    , hcKhanaBackend = khana
-    , hcReaderCacheBytes = int "reader-cache-bytes" (hcReaderCacheBytes defaultConfig)
-    , hcPrimaryKey = primary
+      Right (Just (P.PrimaryKey a t))
+  legacy <- case field "legacy-replay" c of
+    ENil    -> Right (P.hcLegacyReplay P.defaultConfig)
+    EBool b -> Right b
+    _       -> Left "bad :legacy-replay"
+  pure P.defaultConfig
+    { P.hcSealEvents  = int "seal-events" (P.hcSealEvents P.defaultConfig)
+    , P.hcSealAgeMs   = case field "seal-age-ms" c of { EInt n -> Just n; _ -> P.hcSealAgeMs P.defaultConfig }
+    , P.hcBlockEvents = int "block-events" (P.hcBlockEvents P.defaultConfig)
+    , P.hcColdBlockEvents = int "cold-block-events" (P.hcColdBlockEvents P.defaultConfig)
+    , P.hcColdAfterMs = case field "cold-after-ms" c of { EInt n -> Just n; _ -> P.hcColdAfterMs P.defaultConfig }
+    , P.hcSync        = case field "sync" c of { EBool b -> b; _ -> P.hcSync P.defaultConfig }
+    , P.hcKhanaBackend = khana
+    , P.hcReaderCacheBytes = int "reader-cache-bytes" (P.hcReaderCacheBytes P.defaultConfig)
+    , P.hcLegacyReplay = legacy
+    , P.hcPrimaryKey = primary
     }
   where
     int k d = case field k c of { EInt n -> fromInteger n; _ -> d }

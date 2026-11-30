@@ -16,7 +16,7 @@
 --
 -- It holds anything (it is typed by the caller: a key must always be asked with the same result type).  It knows
 -- nothing of 'Hosi': @cached rc \"room:42\" \"newest20\" (highestIn h ...)@.
-module Hosigraph.ReadCache
+module Hosigraph.Internal.ReadCache
   ( ReadCache
   , ReadCacheConfig(..)
   , defaultReadCacheConfig

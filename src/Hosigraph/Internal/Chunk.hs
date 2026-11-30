@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings #-}
 -- |
--- Module      : Hosigraph.Chunk
+-- Module      : Hosigraph.Internal.Chunk
 -- Description : One hot chunk = one self-contained directory: @chunk.hosi@ + @mphf.idx@ + @filter.bin@.
 --
 -- A chunk is a frozen lump of events of one kind (Create or Delete) whose entities were
@@ -28,7 +28,7 @@
 -- >   (a cold chunk, 'writeColdChunk', does not have this file; it is read by the deep path below)
 -- >
 -- > filter.bin
--- >   magic, version, a Binary Fuse filter ("Hosigraph.BinaryFuse") over the entity ids
+-- >   magic, version, a Binary Fuse filter ("Hosigraph.Internal.BinaryFuse") over the entity ids
 --
 -- Point lookup (the "fast path"): MPHF gives a slot, the slot's fingerprint is compared
 -- (most absent ids stop here without touching @chunk.hosi@), the run is read at its
@@ -55,7 +55,7 @@
 --
 -- Not yet here, on purpose: compression, an S3 'ChunkSource', the erase sidecar.
 -- The layout leaves room (the version field, and the footer).
-module Hosigraph.Chunk
+module Hosigraph.Internal.Chunk
   ( ChunkInfo(..), writeChunk, writeChunkVersion, writeColdChunk, chunkDataFile, chunkMphfFile, chunkFilterFile
   , ChunkSource(..), localSource
   , ChunkReader, crInfo, crDir, readerBytes, openChunkReader, openChunkReaderWith, readChunkEvents
@@ -78,14 +78,14 @@ import           System.Directory (createDirectoryIfMissing, doesFileExist)
 import           System.FilePath ((</>))
 import           System.IO
 
-import           Hosigraph.Bin
-import           Hosigraph.BinaryFuse
-import           Hosigraph.Event
-import           Hosigraph.Id (Month)
-import           Hosigraph.Mphf
-import           Hosigraph.Probe
-import           Hosigraph.Sha256 (sha256Hex)
-import           Hosigraph.Sync
+import           Hosigraph.Internal.Bin
+import           Hosigraph.Internal.BinaryFuse
+import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Id (Month)
+import           Hosigraph.Internal.Mphf
+import           Hosigraph.Internal.Probe
+import           Hosigraph.Internal.Sha256 (sha256Hex)
+import           Hosigraph.Internal.Sync
 import           Takka.Types (Keyword(..), Value(..))
 
 chunkDataFile, chunkMphfFile, chunkFilterFile :: FilePath
@@ -252,7 +252,7 @@ putValue2 v = case v of
   VStr t          -> putU8 2 <> putVarText t
   VBool b         -> putU8 3 <> putU8 (if b then 1 else 0)
   VKw (Keyword t) -> putU8 4 <> putVarText t
-  VTuple _        -> error "putValue: a tuple is made by the khana and never written (Hosigraph.Events.validate refuses it)"
+  VTuple _        -> error "putValue: a tuple is made by the khana and never written (Hosigraph.Internal.Events.validate refuses it)"
   VUuid hi lo     -> putU8 6 <> putU64 hi <> putU64 lo
 
 getValueBody2 :: Word8 -> Get Value
