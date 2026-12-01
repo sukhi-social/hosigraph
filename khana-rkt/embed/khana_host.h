@@ -13,6 +13,14 @@
  *   khr_call("khana-op", args, 2, &out, &n);   ->  out: n bytes of [:ok …] / [:error …]
  *   khr_free(out);
  *
+ * A read that a reader place answers (khana-op-async, khana-query-async: their
+ * last two arguments, the reply and its tag, are added here) takes the Racket
+ * thread only to be handed over; the caller then waits for the answer on its
+ * own thread, while other calls go on:
+ *
+ *   khr_arg args[] = { KHR_INT(h), KHR_BYTES(read, len) };
+ *   khr_call_reply("khana-op-async", args, 2, &out, &n);   ->  out: [:ok …] / [:error …]
+ *
  * Every door function of khana/embed.rkt answers one bytevector; khr_call
  * gives a copy of it (malloc'd: khr_free it).  Racket is never stopped: the
  * process keeps it until it ends. */
@@ -49,6 +57,13 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
  * for its answer.  0: *out holds *out_len bytes (khr_free them); -1: not
  * started; -2: no such function, or bad arguments. */
 int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len);
+
+/* Call a door function that answers through a reader place: fn(args..., reply, tag), where reply is a C
+ * function of this host and tag says which caller waits.  Racket is called only to hand the request
+ * over; the answer is waited for on the calling thread.  Return codes as for khr_call (at most 6
+ * arguments), and -3: the answer could not be copied (no memory).  An [:error …] from fn itself (no
+ * readers, a write) is the answer. */
+int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len);
 
 void khr_free(uint8_t *p);
 

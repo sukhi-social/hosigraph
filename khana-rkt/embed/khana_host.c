@@ -21,7 +21,9 @@ typedef struct {
 } call_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;   /* the state (starting, ready, failed) */
+static pthread_cond_t has_call = PTHREAD_COND_INITIALIZER;  /* for the Racket thread: a call is pending */
+static pthread_cond_t call_done = PTHREAD_COND_INITIALIZER; /* for the caller: its call is done */
 static pthread_mutex_t one_call = PTHREAD_MUTEX_INITIALIZER;  /* callers, one at a time */
 static int state = 0;              /* 0 not started, 1 starting, 2 ready, 3 failed */
 static char start_error[256];
@@ -108,7 +110,7 @@ static void *racket_thread(void *unused) {
     /* waiting is done deactivated, so the reader places can collect meanwhile */
     Sdeactivate_thread();
     pthread_mutex_lock(&lock);
-    while (pending == NULL) pthread_cond_wait(&changed, &lock);
+    while (pending == NULL) pthread_cond_wait(&has_call, &lock);
     call_t *c = pending;
     pthread_mutex_unlock(&lock);
     Sactivate_thread();
@@ -116,7 +118,7 @@ static void *racket_thread(void *unused) {
     pthread_mutex_lock(&lock);
     pending = NULL;
     done = 1;
-    pthread_cond_broadcast(&changed);
+    pthread_cond_signal(&call_done);   /* one caller at a time (one_call): it is the one waiting */
     pthread_mutex_unlock(&lock);
   }
   return NULL;
@@ -187,12 +189,66 @@ int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size
   call_t c = { fn, args, nargs, -2, NULL, 0 };
   done = 0;
   pending = &c;
-  pthread_cond_broadcast(&changed);
-  while (!done) pthread_cond_wait(&changed, &lock);
+  pthread_cond_signal(&has_call);
+  while (!done) pthread_cond_wait(&call_done, &lock);
   pthread_mutex_unlock(&lock);
   pthread_mutex_unlock(&one_call);
   if (c.code == 0) { *out = c.out; *out_len = c.out_len; }
   return c.code;
+}
+
+/* A caller of khr_call_reply waiting for its answer: the tag a reader place is given is its address. */
+typedef struct {
+  pthread_mutex_t m;
+  pthread_cond_t c;
+  int done;
+  uint8_t *out;
+  size_t len;
+} waiter_t;
+
+/* called by a reader place, on its own thread (never into Racket): the bytes live only during the call */
+static void reply(int64_t tag, const uint8_t *bytes, size_t len) {
+  waiter_t *w = (waiter_t *)(intptr_t)tag;
+  uint8_t *copy = malloc(len ? len : 1);
+  if (copy && len) memcpy(copy, bytes, len);
+  pthread_mutex_lock(&w->m);
+  w->out = copy;
+  w->len = copy ? len : 0;
+  w->done = 1;
+  pthread_cond_signal(&w->c);
+  pthread_mutex_unlock(&w->m);
+}
+
+int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
+  if (nargs < 0 || nargs + 2 > MAX_ARGS) return -2;
+  waiter_t w;
+  pthread_mutex_init(&w.m, NULL);
+  pthread_cond_init(&w.c, NULL);
+  w.done = 0; w.out = NULL; w.len = 0;
+  khr_arg all[MAX_ARGS];
+  for (int i = 0; i < nargs; i++) all[i] = args[i];
+  all[nargs] = KHR_INT((intptr_t)&reply);
+  all[nargs + 1] = KHR_INT((intptr_t)&w);
+  uint8_t *ack = NULL;
+  size_t ack_len = 0;
+  int r = khr_call(fn, all, nargs + 2, &ack, &ack_len);
+  if (r == 0) {
+    if (ack_len >= 5 && memcmp(ack, "[:ok ", 5) == 0) {
+      /* handed to a reader: it answers once (a reader answers what it was given before it stops) */
+      free(ack);
+      pthread_mutex_lock(&w.m);
+      while (!w.done) pthread_cond_wait(&w.c, &w.m);
+      pthread_mutex_unlock(&w.m);
+      if (!w.out) r = -3;
+      else { *out = w.out; *out_len = w.len; }
+    } else {
+      *out = ack;                  /* refused before it was handed over: that is the answer */
+      *out_len = ack_len;
+    }
+  }
+  pthread_cond_destroy(&w.c);
+  pthread_mutex_destroy(&w.m);
+  return r;
 }
 
 void khr_free(uint8_t *p) { free(p); }

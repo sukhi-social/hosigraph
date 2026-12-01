@@ -8,6 +8,7 @@
 ;;   (khana-transact h #"[{:ap/id \"https://…\"}]")  -> #"[:ok {\"tempid\" #uuid \"…\"}]"
 ;;   (khana-query h #"[:find ?e :in $ ?iri :where …]" #"[\"https://…\"]") -> #"[:ok #{[…]}]"
 ;;   (khana-query-async h query args reply tag)      -> #"[:ok tag]"; the answer comes later
+;;   (khana-op-async h request reply tag)            -> #"[:ok tag]"; a read of khana-op, by a reader
 ;;   (khana-close h)
 ;;
 ;; Every answer is [:ok value] or [:error "message"]; nothing is raised across
@@ -15,11 +16,22 @@
 ;;
 ;; Threads.  Racket is called from the one OS thread that booted it.  Writes
 ;; and khana-query run there: writes one at a time for each handle, and a query
-;; reads the newest db value without waiting for a write.  A khana on disk can
-;; also have reader places (khana-open-file's last argument), each on its own
-;; OS thread: khana-query-async gives them the query and returns at once, and
-;; they read side by side, and beside the writes, each from the newest commit
-;; when it starts.  The answer goes to reply: a C function
+;; reads the newest db value without waiting for a write.  Khanas on disk can
+;; also be read by reader places, each on its own OS thread: khana-query-async
+;; (a query) and khana-op-async (a read of khana-op) give them the request and
+;; return at once, and they read side by side, and beside the writes, each
+;; from the newest commit of that khana when it starts.
+;;
+;; The readers are one pool for the process, shared by every khana (a place
+;; is some 60 MB and a fraction of a second to start, too much for each
+;; khana).  khana-open-file's last argument is how many readers that khana
+;; wants: 0 for none (no async reads), or n, and the pool grows to the most
+;; any khana has wanted.  The places are started at the first async request
+;; that needs them, not at the open: a process that never reads that way
+;; starts none.  Each reader keeps a view of every khana it has read, and
+;; lets it go when the khana is closed.
+;;
+;; The answer goes to reply: a C function
 ;;   void reply(int64_t tag, const uint8_t *bytes, size_t len)
 ;; called on the reader's thread with the tag (the bytes live only during the
 ;; call: copy them, and return soon), given as its address (a number).  The
@@ -27,28 +39,43 @@
 ;; safe to call from any thread at once; and it does not call into Racket (its
 ;; thread is not the one that booted it).
 ;;
-;; A host that calls khana-query-async must let the readers collect garbage:
-;; between its calls into Racket, the booting thread is deactivated
-;; (Sdeactivate_thread(), and Sactivate_thread() before the next call; see
-;; embed/embed-demo.c).  An active thread that is not running Racket stops
-;; every other place at its next collection.
+;; A host that calls khana-query-async or khana-op-async must let the readers
+;; collect garbage: between its calls into Racket, the booting thread is
+;; deactivated (Sdeactivate_thread(), and Sactivate_thread() before the next
+;; call; see embed/embed-demo.c and embed/khana_host.c).  An active thread that
+;; is not running Racket stops every other place at its next collection.
 (require racket/place racket/fixnum racket/runtime-path
          "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
-(provide khana-door khana-open khana-open-file khana-transact khana-query khana-query-async khana-close khana-op
+(provide khana-door khana-open khana-open-file khana-transact khana-query khana-query-async khana-op-async khana-close khana-op
          ;; for Racket hosts and the tests: the answer is put on a place channel as (cons tag bytes)
          khana-query-async/channel)
 
 (define-runtime-path reader-module "embed-reader.rkt")
 
 ;; db: a box holding the newest db value; write: one transact at a time;
-;; readers: the reader places (none for a khana in memory); requests: where
-;; they take requests from; head: slot 0, the newest max-tx (shared with them)
-(struct handle (db write readers requests head))
+;; wanted: how many readers this khana wants (0 for a khana in memory); head:
+;; shared with the readers, slot 0 the newest max-tx, slot 1 set to 1 when it
+;; is closed (#f in memory); where: what a reader needs to read it, (vector
+;; handle store-address path head)
+(struct handle (db write wanted head where))
 
 (define handles (make-hash))       ; integer -> handle
 (define next-handle 0)
 (define table-lock (make-semaphore 1))
+
+;; the pool of reader places, and the one channel they all take requests from
+(define-values (pool-requests pool-their-end) (place-channel))
+(define pool '())
+(define pool-lock (make-semaphore 1))
+
+(define (grow-pool! n)
+  (call-with-semaphore pool-lock
+    (lambda ()
+      (for ([_ (in-range (- n (length pool)))])
+        (define p (dynamic-place reader-module 'main))
+        (place-channel-put p pool-their-end)
+        (set! pool (cons p pool))))))
 
 (define-syntax-rule (guarded body ...)
   (with-handlers ([exn:fail? (lambda (e) (failure (exn-message e)))])
@@ -58,22 +85,23 @@
   (or (call-with-semaphore table-lock (lambda () (hash-ref handles h #f)))
       (error 'khana "no khana with handle ~a" h)))
 
-(define (add-handle! hd)
+;; make: the handle's number -> the handle
+(define (add-handle! make)
   (call-with-semaphore table-lock
     (lambda ()
       (set! next-handle (add1 next-handle))
-      (hash-set! handles next-handle hd)
+      (hash-set! handles next-handle (make next-handle))
       next-handle)))
 
 (define (khana-open schema ids)
   (guarded
    (define d (empty-db (schema-of (text schema)) #:ids (string->symbol (text ids))))
-   (answer (add-handle! (handle (box d) (make-semaphore 1) '() #f #f)))))
+   (answer (add-handle! (lambda (_) (handle (box d) (make-semaphore 1) 0 #f #f))))))
 
 ;; path: the file (made when there is none).  schema: as for khana-open, or
 ;; empty for the one the file keeps.  ids: "uuidv7", "long", or empty for the
-;; kind the file keeps (uuidv7 for a new file).  readers: how many reader
-;; places (0: no khana-query-async).
+;; kind the file keeps (uuidv7 for a new file).  readers: how many readers of
+;; the pool this khana wants (0: no async reads).
 (define (khana-open-file path schema ids readers)
   (guarded
    (define s (text schema))
@@ -82,15 +110,10 @@
      (raise-argument-error 'khana-open-file "a count of readers (0 or more)" readers))
    (define d (open-db (text path) (if (equal? s "") (hash) (schema-of s))
                       #:ids (if (equal? i "") #f (string->symbol i))))
-   (define head (make-shared-fxvector 1 (db-max-tx d)))
-   (define-values (requests their-end) (place-channel))
-   (define ps
-     (with-handlers ([(lambda (e) #t) (lambda (e) (close-db d) (raise e))])
-       (for/list ([_ (in-range readers)])
-         (define p (dynamic-place reader-module 'main))
-         (place-channel-put p (vector (db-store-address d) (text path) head their-end))
-         p)))
-   (answer (add-handle! (handle (box d) (make-semaphore 1) ps requests head)))))
+   (define head (make-shared-fxvector 2 0))
+   (fxvector-set! head 0 (db-max-tx d))
+   (answer (add-handle! (lambda (h) (handle (box d) (make-semaphore 1) readers head
+                                            (vector h (db-store-address d) (text path) head)))))))
 
 (define (khana-transact h tx)
   (guarded
@@ -128,32 +151,52 @@
           (answer (hosi-out ans))))]
      [else (answer (hosi-out (hosi-read (unbox (handle-db hd)) m)))])))
 
-(define (send-to-readers who h query args reply tag)
+;; job: (vector 'q query args) or (vector 'op request), as text
+(define (send-to-readers who h job reply tag)
   (guarded
    (define hd (the-handle h))
-   (when (null? (handle-readers hd))
+   (unless (positive? (handle-wanted hd))
      (error who "khana ~a has no readers: open it with khana-open-file and a count of readers" h))
    (unless (exact-integer? tag) (raise-argument-error who "an integer tag" tag))
-   (place-channel-put (handle-requests hd) (vector (text query) (text args) reply tag))
+   (grow-pool! (handle-wanted hd))
+   (place-channel-put pool-requests (vector (handle-where hd) job reply tag))
    (answer tag)))
 
 ;; reply: the address of a C function (see the top)
 (define (khana-query-async h query args reply tag)
   (if (exact-integer? reply)
-      (send-to-readers 'khana-query-async h query args reply tag)
+      (send-to-readers 'khana-query-async h (vector 'q (text query) (text args)) reply tag)
       (failure "khana-query-async: reply is the address of a C function")))
 
 (define (khana-query-async/channel h query args ch tag)
-  (send-to-readers 'khana-query-async/channel h query args ch tag))
+  (send-to-readers 'khana-query-async/channel h (vector 'q (text query) (text args)) ch tag))
 
-;; a khana on disk: the readers answer what they were given, and stop; then
-;; the file is closed
+;; A read of khana-op (not a write: those are khana-op's, on this thread),
+;; answered by a reader as khana-op would answer it, from the newest commit.
+;; reply: the address of a C function, as for khana-query-async (or, for
+;; Racket hosts and the tests, a place channel).
+(define (khana-op-async h request reply tag)
+  (guarded
+   (define m (hosi-in (string->edn (text request))))
+   (unless (hash? m) (error 'khana-op-async "a request is a map with :op"))
+   (when (hosi-write-op? m) (error 'khana-op-async "~a is a write: it is khana-op's" (hash-ref m (kw "op") #f)))
+   (if (or (exact-integer? reply) (place-channel? reply))
+       (send-to-readers 'khana-op-async h (vector 'op (text request)) reply tag)
+       (failure "khana-op-async: reply is the address of a C function"))))
+
+;; Marked closed, so that a reader that takes a request for it from here on
+;; refuses it; every reader of the pool lets its view of it go (after the read
+;; it is doing) and says so; then the file is closed.
 (define (khana-close h)
   (guarded
    (define hd (the-handle h))
    (call-with-semaphore table-lock (lambda () (hash-remove! handles h)))
-   (for ([_ (in-list (handle-readers hd))]) (place-channel-put (handle-requests hd) 'stop))
-   (for-each place-wait (handle-readers hd))
+   (when (handle-head hd)
+     (fxvector-set! (handle-head hd) 1 1)
+     (define ps (call-with-semaphore pool-lock (lambda () pool)))
+     (define-values (acks their-acks) (place-channel))
+     (for ([p (in-list ps)]) (place-channel-put p (vector 'drop h their-acks)))
+     (for ([_ (in-list ps)]) (place-channel-get acks)))
    (call-with-semaphore (handle-write hd) (lambda () (close-db (unbox (handle-db hd)))))
    (answer #t)))
 
@@ -162,5 +205,5 @@
 (define (khana-door name)
   (hash-ref (hasheq 'khana-open khana-open 'khana-open-file khana-open-file 'khana-transact khana-transact
                     'khana-query khana-query 'khana-query-async khana-query-async 'khana-op khana-op
-                    'khana-close khana-close)
+                    'khana-op-async khana-op-async 'khana-close khana-close)
             name #f))

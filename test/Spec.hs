@@ -2494,7 +2494,37 @@ pureTests =
 -- | What only KhanaRacket says.
 rktTests :: KhanaBackend -> [Test]
 rktTests be =
-  [ ("legacy replay: a pre-rc.2 world's coerced values are a refusal of the schema, with or without hcLegacyReplay, and nothing is cut from the log", withTmp $ \dir -> do
+  [ ("reads from 16 threads at once, beside a writer, through the readers: each answer is right, and a read after a write sees it", withTmp $ \dir -> do
+      let sch = M.fromList [("p/name", attr TString), ("p/n", attr TLong)]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        base <- forM [1 .. 20 :: Int] $ \i -> do
+          w <- write h [Create (Tmp 1) "p/name" (Lit (VStr (T.pack ("p" ++ show i)))), Create (Tmp 1) "p/n" (Lit (VInt (fromIntegral i)))]
+          pure (wrTemps w M.! 1, i)
+        problems <- newMVar []
+        let note p = modifyMVar_ problems (pure . (p :))
+        done <- forM [1 .. 16 :: Int] $ \t -> do
+          v <- newEmptyMVar
+          _ <- forkIO $ do
+            r <- try $ forM_ [1 .. 40 :: Int] $ \k -> do
+              let (e, i) = base !! ((t * 7 + k) `mod` length base)
+              [ent] <- getEntities h [e]
+              when (M.lookup "p/n" ent /= Just [VInt (fromIntegral i)]) (note ("thread " ++ show t ++ ": " ++ show ent))
+              rows <- query h "[:find ?n :in $ ?name :where [?e :p/name ?name] [?e :p/n ?n]]" [InScalar (VStr (T.pack ("p" ++ show i)))]
+              when (rows /= [[VInt (fromIntegral i)]]) (note ("thread " ++ show t ++ ": query " ++ show rows))
+            either (\(ex :: SomeException) -> note ("thread " ++ show t ++ ": " ++ show ex)) pure r
+            putMVar v ()
+          pure v
+        -- meanwhile, writes: each read after its write sees it
+        forM_ [21 .. 60 :: Int] $ \i -> do
+          w <- write h [Create (Tmp 1) "p/name" (Lit (VStr (T.pack ("p" ++ show i)))), Create (Tmp 1) "p/n" (Lit (VInt (fromIntegral i)))]
+          [ent] <- getEntities h [wrTemps w M.! 1]
+          when (M.lookup "p/n" ent /= Just [VInt (fromIntegral i)]) (note ("after write " ++ show i ++ ": " ++ show ent))
+        mapM_ takeMVar done
+        checkEq "no wrong answers" [] =<< readMVar problems
+        checkEq "all 60 are there" [[VInt 60]] =<< query h "[:find (count ?e) :where [?e :p/n _]]" []
+        checkEq "the khana agrees with the log" [] =<< verify h)
+
+  , ("legacy replay: a pre-rc.2 world's coerced values are a refusal of the schema, with or without hcLegacyReplay, and nothing is cut from the log", withTmp $ \dir -> do
       let cfg = backendCfg be
           sch = M.fromList [("old/d", attr TDouble), ("old/l", attr TLong), ("old/k", attr TKeyword)]
           ops = [Create (Tmp 1) a (Lit v) | (a,v) <- [("old/d", VInt 2), ("old/l", VDouble 3.5), ("old/k", VStr "ready")]]

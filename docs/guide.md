@@ -421,6 +421,9 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 * **How it runs.**
   * Racket is booted once for the process, on a thread of its own (`khana-rkt/embed/khana_host.c`). It can only be called from that thread.
   * A call from any Haskell thread is handed to that thread and waited for, one at a time. It is a `safe` foreign call, so other Haskell threads keep running.
+  * **Queries and scans are read by reader places**, side by side and beside the writes. These are `query`, `queryMany`, `queryCells`, the pages and the datoms. Racket's thread only hands each one over, and the Haskell thread waits for the answer on its own. Each reader reads the newest commit at the moment it starts, so a read made after a write has returned sees that write.
+    * The readers are one pool for the process, shared by every world. `rpReaders` (4 in the helpers) is how many a world wants, and the pool grows to the largest number any world has asked for. A reader takes about 60 MB, and the pool starts at the first query, not at open. With `rpReaders = 0`, every read stays on Racket's thread.
+    * Point reads (an entity, a lookup, `highest`, a count) stay on Racket's thread. They take tens of microseconds there, which is less than the hand-over to a reader and back, about 150 µs.
   * While Racket waits for the next call, the thread is deactivated, so Racket's other places can collect garbage.
   * Every operation that the Datalevin khana does with Clojure is one EDN request to `khana-rkt/khana/hosi.rkt`, and the answers have the same shapes.
 * **Files.** The khana is `khana-rkt/khana.redb`. It is not Datalevin's file, so switching to `KhanaRacket` makes the khana again from the events, as any other switch does.
@@ -428,7 +431,7 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 * **Not yet.**
   * `fulltext` attributes are refused (`SchemaRefused`): khana-rkt's search is not Datalevin's.
   * Rules can be given as text (`InRulesEdn`), not as parsed rules.
-  * Calls are one at a time. khana-rkt's reader places (parallel reads) are not used from here yet.
+  * Writes and point reads are one at a time, on Racket's thread.
 * **Tested.** The tests that every backend runs (`[rkt]`, 67 of them: writes, reads, history, erase, clean, backfill, schema changes, UUIDs, the 0.1.0 files) pass:
 
   ```sh
@@ -436,7 +439,16 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
   HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
   ```
 
-  The speed of one operation has not been measured yet.
+* **Speed.** `hosigraph-bench-rkt-reads` (built with the flag) reads one world of 2000 entities from 1, 4 and 8 Haskell threads, with 0 and 4 readers. Below are the results with 8 threads, on a machine with 4 cores (Linux x86_64, `+RTS -N4`):
+
+  | read | 0 readers | 4 readers |
+  |---|---|---|
+  | a point read (an entity, then a query on a unique value) | 3600/s | 4370/s |
+  | a heavy query (a join over every entity, about 10 ms) | 93/s | 349/s (3.7×) |
+
+  One query alone, from one thread, waits longer with readers: about 350 µs instead of 230 µs for the point read above, because of the hand-over. What readers add is room for several queries at once.
+
+  Readers do not scale with cores for short reads: Racket CS collects garbage across all places at once, and each request is copied to and from a reader. The comparison with Datalevin has not been made yet.
 
 #### In libhosi: a database with no other process
 
@@ -473,7 +485,7 @@ cd ecto_hosi && HOSI_BUILD=none HOSI_REAL=1 HOSI_RACKET=DIR mix test      # all 
 
 `hosigraph-abi/test/abi_racket.py LIBDIR/libhosi.so DIR` drives it from Python (ctypes). It writes, reads and queries from 8 threads at once, checks a conflict and a refused value, closes, opens again, and rebuilds the khana, and it checks that the process started no other process. CI (`rkt-abi`) runs it, and then ecto_hosi's tests, after moving both directories elsewhere. It has been run on Linux (x86_64) only.
 
-Everything said above holds here too: one Racket per process, calls one at a time, no `fulltext`.
+Everything said above holds here too: one Racket per process, one pool of readers (4 with `:racket`), writes one at a time, no `fulltext`.
 
 * **The bundle is code.** `DIR` holds machine code (the boot files, the compiled modules, the store's `.so`) that runs inside the host with its rights, as libhosi does. Ship it with libhosi, and let only those who may change libhosi change it. `:khana` should never be taken from a user.
 * **The first open chooses the Racket for the process.** Racket boots at the first open with `:racket`, before the world itself is opened, and stays when that open fails or the world is closed. An open with another `DIR` is refused until the process ends. Two spellings of one place (`/opt/b`, `/opt/./b`, a symbolic link to it) are the same `DIR`.
