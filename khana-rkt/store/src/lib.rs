@@ -290,6 +290,18 @@ impl Store {
             }
             total += count;
         }
+        // a table with a digest but missing from the catalog: its records went missing
+        // (a table this store wrote to stays listed, even when emptied)
+        if let Some(d) = &digests {
+            for row in d.iter().map_err(from_redb)? {
+                let (n, g) = row.map_err(from_redb)?;
+                let (count, sum) = digest_decode(g.value())?;
+                if (count, sum) != (0, 0) && !names.iter().any(|x| x == n.value()) {
+                    return Err(Fail::Corrupted(format!(
+                        "{}: the digest says {count} records, but the table is gone", n.value())));
+                }
+            }
+        }
         Ok((total, whole))
     }
 }
@@ -389,7 +401,9 @@ impl Snapshot {
         for p in prefixes {
             let mut found = 0u8;
             if let Some(item) = t.range((Bound::Included(*p), Bound::Unbounded)).map_err(from_redb)?.next() {
-                let (k, _) = item.map_err(from_redb)?;
+                let (k, v) = item.map_err(from_redb)?;
+                // checked like every other read: a damaged key must not pass for a match
+                unwrap(table, k.value(), v.value())?;
                 if k.value().starts_with(p) { found = 1; }
             }
             out.push(found);
@@ -426,24 +440,37 @@ fn guard<F: FnOnce() -> Result<i32, Fail>>(store: Option<&Store>, f: F) -> i32 {
 }
 
 fn guard_into<F: FnOnce() -> Result<i32, Fail>>(slot: Option<&Mutex<CString>>, f: F) -> i32 {
-    let r = catch_unwind(AssertUnwindSafe(f));
-    let (code, msg) = match r {
-        Ok(Ok(code)) => return code,
-        Ok(Err(fail)) => (fail.code(), fail.message().to_string()),
+    let (code, msg) = guard_msg(f);
+    if let (Some(s), Some(msg)) = (slot, msg) {
+        record(s, &msg);
+    }
+    code
+}
+
+fn record(slot: &Mutex<CString>, msg: &str) {
+    if let Ok(mut e) = slot.lock() {
+        *e = CString::new(msg.replace('\0', " ")).unwrap_or_default();
+    }
+}
+
+/// Run f, catching a panic; the code, and the message when it failed.
+fn guard_msg<F: FnOnce() -> Result<i32, Fail>>(f: F) -> (i32, Option<String>) {
+    finish(catch_unwind(AssertUnwindSafe(f)))
+}
+
+fn finish(r: std::thread::Result<Result<i32, Fail>>) -> (i32, Option<String>) {
+    match r {
+        Ok(Ok(code)) => (code, None),
+        Ok(Err(fail)) => (fail.code(), Some(fail.message().to_string())),
         Err(p) => {
             let what = p.downcast_ref::<String>().cloned()
                 .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_else(|| "panic".into());
-            (KHS_PANIC, format!("redb panicked (taken as damage): {what}"))
-        }
-    };
-    if let Some(s) = slot {
-        if let Ok(mut e) = s.lock() {
-            *e = CString::new(msg.replace('\0', " ")).unwrap_or_default();
+            (KHS_PANIC, Some(format!("redb panicked (taken as damage): {what}")))
         }
     }
-    code
 }
+
 
 unsafe fn slice<'a>(p: *const u8, n: usize) -> &'a [u8] {
     if n == 0 { &[] } else { std::slice::from_raw_parts(p, n) }
@@ -462,22 +489,17 @@ fn give(buf: Vec<u8>, out: *mut *mut u8, out_len: *mut usize) {
 #[no_mangle]
 pub extern "C" fn khs_open(path: *const c_char, out: *mut *mut Store, repaired: *mut i32,
                            err: *mut c_char, err_len: usize) -> i32 {
-    let mut message = String::new();
-    let code = guard(None, || {
+    let (code, message) = guard_msg(|| {
         let p = unsafe { CStr::from_ptr(path) }.to_str().map_err(|_| Fail::BadArg("path is not UTF-8".into()))?;
-        match Store::open(p) {
-            Ok(s) => {
-                unsafe {
-                    *repaired = s.repaired() as i32;
-                    *out = Box::into_raw(Box::new(s));
-                }
-                Ok(KHS_OK)
-            }
-            Err(f) => { message = f.message().to_string(); Err(f) }
+        let s = Store::open(p)?;
+        unsafe {
+            *repaired = s.repaired() as i32;
+            *out = Box::into_raw(Box::new(s));
         }
+        Ok(KHS_OK)
     });
     if code != KHS_OK && !err.is_null() && err_len > 0 {
-        let bytes = message.as_bytes();
+        let bytes = message.as_deref().unwrap_or("").as_bytes();
         let n = bytes.len().min(err_len - 1);
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
@@ -590,14 +612,15 @@ pub extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
 #[no_mangle]
 pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
     let store = unsafe { &mut *s };
-    let code = {
-        let p = store as *mut Store;
-        guard(Some(unsafe { &*p }), || {
-            let (n, w) = unsafe { &mut *p }.verify()?;
-            unsafe { *records = n; *whole = w as i32 };
-            Ok(KHS_OK)
-        })
-    };
+    let (code, msg) = finish(catch_unwind(AssertUnwindSafe(|| {
+        let (n, w) = store.verify()?;
+        unsafe { *records = n; *whole = w as i32 };
+        Ok(KHS_OK)
+    })));
+    // the closure (and its borrow of store) is done; record through the same reference
+    if let Some(msg) = msg {
+        record(&store.last_error, &msg);
+    }
     code
 }
 
@@ -720,6 +743,34 @@ mod tests {
         assert_eq!(s.verify().unwrap(), (99, true));
         let snap = s.snapshot().unwrap();
         assert_eq!(s.verify().unwrap(), (99, false), "with a snapshot open, the records only");
+        drop(snap);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_table_that_is_gone_is_caught_by_verify() {
+        let path = tmp("gone");
+        let mut s = Store::open(&path).unwrap();
+        s.write(&[Op { table: "ave", key: b"k", value: Some(b"v") }], false).unwrap();
+        assert_eq!(s.verify().unwrap(), (1, true));
+        // damage of the catalog: the table goes, its digest stays
+        let tx = s.db.begin_write().unwrap();
+        let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new("ave");
+        assert!(tx.delete_table(def).unwrap());
+        tx.commit().unwrap();
+        assert!(matches!(s.verify(), Err(Fail::Corrupted(_))));
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn exists_many_finds_prefixes() {
+        let path = tmp("exists");
+        let s = Store::open(&path).unwrap();
+        s.write(&[Op { table: "ave", key: b"ab1", value: Some(b"") }], false).unwrap();
+        let snap = s.snapshot().unwrap();
+        assert_eq!(snap.exists_many("ave", &[b"ab", b"ac", b"a"]).unwrap(), vec![1, 0, 1]);
         drop(snap);
         drop(s);
         let _ = std::fs::remove_file(&path);

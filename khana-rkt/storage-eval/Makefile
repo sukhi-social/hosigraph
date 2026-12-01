@@ -1,7 +1,7 @@
 # The storage evaluation: LMDB 1.0 and libmdbx on one workload (kv_eval.c),
 # redb on the same (redb-eval/).  Point the paths at built copies of each.
-LMDB ?= /tmp/claude-0/dl/lmdb/lmdb-1.0.2/libraries/liblmdb
-MDBX ?= /tmp/claude-0/dl/lmdb/libmdbx
+LMDB ?= ../../lmdb/libraries/liblmdb
+MDBX ?= ../../libmdbx
 
 all: kv_eval_lmdb kv_eval_mdbx
 

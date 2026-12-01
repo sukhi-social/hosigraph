@@ -103,6 +103,7 @@ Racket からは `../khana/redb.rkt` で使い、エンジンの索引はこの�
 ```sh
 make                              # kv_eval_lmdb, kv_eval_mdbx(Makefile の LMDB= MDBX= に、ビルドした場所を)
 (cd redb-eval && cargo build --release)
+mkdir -p DIR                      # LMDB と libmdbx は、ある場所にしか開けない
 ./kv_eval_lmdb bench DIR nosync [sum|sumremap]
 ./kv_eval_mdbx bench DIR safe_nosync
 redb-eval/target/release/redb-eval bench DIR none

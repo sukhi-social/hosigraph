@@ -48,10 +48,16 @@ int main(int argc, char **argv) {
 
   ptr r = call(open, list2(bytes_of("activitypub"), bytes_of("uuidv7")));
   print_result("open:    ", r);
-  /* the answer is [:ok 1]: the handle is the last number in it */
+  /* the answer is [:ok 1]: the handle is the number in it.  A bytevector has
+     no NUL at its end, so it is copied into one that has. */
   ptr bv = Scar(r);
+  char answer[64];
+  size_t len = (size_t)Sbytevector_length(bv);
+  if (len >= sizeof answer) len = sizeof answer - 1;
+  memcpy(answer, Sbytevector_data(bv), len);
+  answer[len] = '\0';
   int handle = 0;
-  sscanf((const char *)Sbytevector_data(bv), "[:ok %d]", &handle);
+  if (sscanf(answer, "[:ok %d]", &handle) != 1) { fprintf(stderr, "open failed: %s\n", answer); return 1; }
   ptr h = Sinteger(handle);
 
   print_result("transact:", call(transact, list2(h, bytes_of(

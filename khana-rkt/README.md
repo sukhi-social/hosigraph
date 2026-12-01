@@ -29,7 +29,15 @@ Racket 8.10 以上。
 (home db ap-rules me)          ; => (#(#uuid "01a2…" 1800000000000) …)  新しい順に 20 件
 ```
 
-次のページは、カーソルを比較として書くだけです。`[(< ?at ?before)]` は索引の範囲として読まれます。
+次のページは、前のページの最後の行 `[?n ?at]` をカーソルにして、比較で書きます。時刻が同じ行を落とさないように、ID も添えます。
+
+```racket
+"[:find ?n ?at :in $ % ?me ?at0 ?n0
+  :where … [(<= ?at ?at0)] (not [(= ?at ?at0)] [(>= ?n ?n0)])
+  :order-by [?at :desc ?n :desc] :limit 20]"
+```
+
+`[(<= ?at ?at0)]` は索引の範囲として読まれます(10 万件で、時刻だけのカーソルと同じ 4 ms)。
 
 ## ID は UUIDv7
 
@@ -50,7 +58,7 @@ Racket 8.10 以上。
 (define db2 (tx-report-db-after r))
 (home db2 ap-rules me)   ; 上で prepare した問い
 (db-seq db2)       ; => 4211  開きなおしたら、ここからテールログを重ねる
-(db-sync! db2)     ; fsync。ふだんの書き込みは fsync しない(落ちても壊れず、最後の数件を失うだけ)
+(db-sync! db2)     ; fsync。ふだんの書き込みは fsync しない(落ちても壊れないが、最後の fsync より後の書き込みは失われうる)
 (db-verify db2)    ; 全部のレコードを読んで確かめる
 (close-db db2)
 ```
@@ -58,7 +66,7 @@ Racket 8.10 以上。
 * **索引**:`eav` は `[e][属性][値]`、`ave` は `[属性][値][e]` のキーです。値は `value-compare` と同じ順に並ぶバイト列にしてあるので(`khana/codec.rkt`)、範囲の比較も、`:order-by` で順に読んで止まる道も、そのまま redb の範囲読みになります。属性ごとの件数(プランナが使う)も、同じトランザクションで持ちます。
 * **db は値のまま**:db の値は redb の読みスナップショットを持ちます。古い db の値は、後で書かれたものを見ません。書けるのは一番新しい db だけです(ディスクの khana は前にしか進みません)。
 * **メモリに置くもの**:属性の一覧と、読んだものの小さなキャッシュ(エンティティ、値ごとのエンティティ、件数。10 万件を超えたら捨てる)だけです。`transact` は、触ったエンティティだけを読み込んで変え、差分を書きます。
-* **壊れたら**:読むたびのチェックサムで気づき、`exn:khana-store`(`'corrupted`)になります。khana はイベントから作り直せばよい、という前提です。
+* **壊れたら**:読みで気づけるのは、中身が変わったレコード(チェックサム)と、順番や範囲を外れたキーです。`exn:khana-store`(`'corrupted`)になります。壊れた枝ページのせいで読み飛ばされたレコードは、読みでは気づけず、答えが欠けるだけです。それに気づくのは、件数と和を表ごとに照らす `db-verify` です。落ちたあとに開いたときなどに呼んでください。khana はイベントから作り直せばよい、という前提です。
 
 10 万件の投稿で(`racket bench-sns.rkt --disk`、キャッシュに載った状態は 5 回の中央値):
 
@@ -87,7 +95,7 @@ Racket 8.10 以上。
 **Matrix**(`matrix.rkt`:`matrix-schema` `matrix-rules` `matrix->tx`)
 
 * イベントは `:m/event-id`、部屋は `:m/room-id`、ユーザーは `:m/user-id` で引けます。
-* `:m/room+ts` を持つので、「この部屋の新しい 50 件」はその部屋の索引を後ろから読むだけで、`from` トークンは `[(< ?ts ?from)]` です。
+* `:m/room+ts` を持つので、「この部屋の新しい 50 件」はその部屋の索引を後ろから読むだけで、`from` トークンは最後のイベントの `(ts, エンティティ ID)` で、上のタイムラインと同じ形です。
 * ルール:`(state ?room ?type ?key ?ev)`、`(member ?room ?user ?membership)`、`(joined ?room ?user)`、`(room-name ?room ?n)`、`(room-topic ?room ?t)`、`(message ?room ?ev)`、`(reaction ?target ?key ?sender)`、`(in-thread ?root ?ev)`、`(reply-to ?ev ?parent)`。
 * redaction は、消された中身を「いま」から外します(全文検索からも)。
 * **いまの状態**は「(type, state key) ごとに、origin_server_ts が一番新しい状態イベント(同じならエンティティ ID が大きいほう)」です。一つのサーバーが順に見た状態であって、サーバーをまたぐ Matrix の state resolution(イベントのグラフが要る)ではありません。
