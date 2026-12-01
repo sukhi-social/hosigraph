@@ -242,7 +242,8 @@ jobs:
   # libhosi with khana-rkt inside it: no other process at all.  A Racket CS built from its source with
   # -fPIC (Ubuntu's libracketcs.a cannot go into a shared library), kept in the cache once built; khana-rkt
   # bundled with it (khana-rkt/scripts/bundle-racket.sh); libhosi built with the flag khana-racket and gathered
-  # with what it needs (bundle-libhosi.sh); both moved elsewhere and driven through ctypes.
+  # with what it needs (bundle-libhosi.sh); both moved elsewhere and driven through ctypes,
+  # then from Elixir: ecto_hosi's tests on them, inside the BEAM.
   rkt-abi:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -301,6 +302,25 @@ jobs:
           mv khana-rkt/khana khana-rkt/khana.hidden
           trap 'mv ~/pic-racket.hidden ~/pic-racket; mv khana-rkt/store/target.hidden khana-rkt/store/target; mv khana-rkt/khana.hidden khana-rkt/khana' EXIT
           python3 -I hosigraph-abi/test/abi_racket.py "$RUNNER_TEMP/moved/lib/libhosi.so" "$RUNNER_TEMP/moved/racket"
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18"
+
+      # The same two directories under the BEAM: hosigraph-ex's NIF on that libhosi, and ecto_hosi's tests on
+      # khana-rkt, with no JVM and no other process.  One machine is enough (no partitions).
+      - name: ecto_hosi on hosigraph and khana-rkt, inside the BEAM
+        env:
+          HOSI_REAL: "1"
+          HOSI_RACKET: ${{ runner.temp }}/moved/racket
+        run: |
+          mkdir -p hosigraph-ex/priv
+          cp -a "$RUNNER_TEMP/moved/lib/." hosigraph-ex/priv/
+          (cd hosigraph-ex && HOSI_BUILD=source HOSI_LIB_DIR="$PWD/priv" HOSI_INCLUDE_DIR="$PWD/../hosigraph-abi/gen/include" mix compile)
+          cd ecto_hosi
+          mix deps.get
+          HOSI_BUILD=none mix test
 
   # libhosi: the shared library, tried through ctypes with a fake database (no JVM here).
   abi:

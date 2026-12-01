@@ -103,7 +103,7 @@ MyApp.Repo.explain(from n in MyApp.Note, where: n.content == "hello")
 |---|---|
 | `:dir` | hosigraph のディレクトリ |
 | `:schemas` | ここに置くビュー |
-| `:khana` | `[jvm: jar]`、`[jvm: jar, java: パス]`、`[dtlv: パス]` のどれか |
+| `:khana` | `[jvm: jar]`、`[jvm: jar, java: パス]`、`[dtlv: パス]`、`[racket: バンドル]` のどれか。`[racket: …]` は khana-rkt を BEAM と同じプロセスの中で動かします(JVM も別プロセスもなし)。khana-rkt 入りの libhosi と、khana-rkt/scripts/bundle-racket.sh で作ったバンドルが要ります(hosigraph のガイドの「In libhosi」) |
 | `:open` | hosigraph を開くときの追加オプション |
 | `:timeout` | 書き込みを待つ時間(ミリ秒)。既定 15000 |
 | `:precheck_unique` | 既定 `true`。unique の値が使われていないか、書く前に問い合わせる |
@@ -122,6 +122,12 @@ HOSI_BUILD=none mix test      # 替え玉で
 
 # 本物で(ネイティブの dtlv を使うときは HOSI_JAR の代わりに HOSI_DTLV=<dtlv>)
 HOSI_REAL=1 HOSI_BUILD=source HOSI_JAR=<datalevin.jar> mix test
+
+# khana-rkt で、このプロセスの中で:khana-rkt 入りの libhosi(LIBDIR、まとめたもの)で NIF を作り、
+# priv/ がそのまま使われるよう HOSI_BUILD=none でテスト(hosigraph のガイドの「In libhosi」)
+mkdir -p ../hosigraph-ex/priv && cp -a <LIBDIR>/. ../hosigraph-ex/priv/
+(cd ../hosigraph-ex && HOSI_BUILD=source HOSI_LIB_DIR="$PWD/priv" HOSI_INCLUDE_DIR="$PWD/../hosigraph-abi/gen/include" mix compile)
+HOSI_REAL=1 HOSI_BUILD=none HOSI_RACKET=<バンドル> mix test
 ```
 
 2つを切り替えたあとは `mix deps.compile hosi --force` が必要です。

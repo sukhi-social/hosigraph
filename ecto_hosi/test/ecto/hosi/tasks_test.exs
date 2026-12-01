@@ -68,6 +68,36 @@ defmodule Ecto.Hosi.TasksTest do
     assert {:fail, "dtlv", _} = check(checks, "dtlv")
     assert {:fail, "directory", _} = check(checks, "directory")
 
+    checks = Doctor.checks(schemas: [], dir: file, khana: [racket: tmp("no-bundle")])
+    assert {:fail, "Racket bundle", message} = check(checks, "Racket bundle")
+    assert message =~ "boot/racket.boot" and message =~ "bundle-racket.sh"
+
+    checks =
+      Doctor.checks(
+        schemas: [],
+        dir: file,
+        khana: [racket: "/a"],
+        open: %{config: %{khana: [:racket, "/b"]}}
+      )
+
+    assert {:fail, "Datalevin", message} = check(checks, "Datalevin")
+    assert message =~ "twice"
+
+    # a nested khana: nil is there too: the Repo refuses it at start, and so does the doctor
+    short_and_nil = [
+      schemas: [],
+      dir: file,
+      khana: [racket: "/a"],
+      open: %{config: %{khana: nil}}
+    ]
+
+    assert_raise ArgumentError, ~r/twice/, fn ->
+      Ecto.Hosi.Config.open(short_and_nil, Model.build([]))
+    end
+
+    assert {:fail, "Datalevin", message} = check(Doctor.checks(short_and_nil), "Datalevin")
+    assert message =~ "twice"
+
     checks = Doctor.checks(schemas: [], dir: file, khana: [what: 1])
     assert {:warn, "views", _} = check(checks, "views")
     assert {:fail, "Datalevin", message} = check(checks, "Datalevin")
@@ -85,6 +115,8 @@ defmodule Ecto.Hosi.TasksTest do
              khana: [:"dtlv-repl", "/d"],
              "primary-key": %{attr: :"ecto-hosi/id", type: :string}
            }
+
+    assert open.(khana: [racket: "/opt/b"]).config.khana == [:racket, "/opt/b"]
 
     assert open.(open: %{config: %{khana: [:jvm, "j", "/b.jar"]}}).config.khana == [
              :jvm,

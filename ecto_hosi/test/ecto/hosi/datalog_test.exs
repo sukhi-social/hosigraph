@@ -73,7 +73,7 @@ defmodule Ecto.Hosi.DatalogTest do
       query = datalog(find: [b], where: [reachable(1, b)])
 
       # the stand-in says "unknown rule", Datalevin says "Missing rules var '%' in :in"
-      assert_raise Ecto.Hosi.Error, ~r/unknown rule reachable|Missing rules var/, fn ->
+      assert_raise Ecto.Hosi.Error, ~r/unknown rule reachable|Missing rules var|Unknown rule .reachable/, fn ->
         datalog_rows(query)
       end
     end

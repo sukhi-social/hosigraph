@@ -63,6 +63,9 @@ defmodule Ecto.Hosi.Doctor do
       [:"dtlv-repl", dtlv] ->
         [executable("dtlv", dtlv)]
 
+      [:racket, bundle] ->
+        [racket(bundle)]
+
       nil ->
         [java("java"), jar("datalevin-standalone.jar")]
 
@@ -73,10 +76,29 @@ defmodule Ecto.Hosi.Doctor do
     e in ArgumentError -> [{:fail, "Datalevin", Exception.message(e)}]
   end
 
+  # as the Repo would take it: khana: and open: %{config: %{khana: ...}} that differ are refused at start, so here too
+  # (a nested khana: that is there counts, nil too, as it does for Config.open)
   defp khana(config) do
-    case Config.khana(config) do
-      nil -> config |> Keyword.get(:open, %{}) |> Map.new() |> get_in([:config, :khana])
-      khana -> khana
+    nested =
+      config |> Keyword.get(:open, %{}) |> Map.new() |> Map.get(:config, %{}) |> Map.new() |> Map.fetch(:khana)
+
+    case {Config.khana(config), nested} do
+      {nil, {:ok, nested}} ->
+        nested
+
+      {nil, :error} ->
+        nil
+
+      {short, :error} ->
+        short
+
+      {same, {:ok, same}} ->
+        same
+
+      {short, {:ok, nested}} ->
+        raise ArgumentError,
+              "the Repo says where \"now\" is kept twice: khana: (#{inspect(short)}) and open: %{config: %{khana: " <>
+                "#{inspect(nested)}}} do not agree. Keep one of them"
     end
   end
 
@@ -115,6 +137,24 @@ defmodule Ecto.Hosi.Doctor do
           _ ->
             {:warn, "java", "#{path} did not say its version"}
         end
+    end
+  end
+
+  # what khana-rkt's bundle must hold (khana-rkt/scripts/bundle-racket.sh); whether libhosi has Racket
+  # in it is only known when it opens (:backend-missing)
+  defp racket(bundle) do
+    wanted = ["boot/petite.boot", "boot/scheme.boot", "boot/racket.boot", "collects", "khana-rkt/khana/embed.rkt"]
+
+    case Enum.reject(wanted, &File.exists?(Path.join(bundle, &1))) do
+      # only that the files are there: Racket is booted once per BEAM, with the bundle of the first Repo that opens,
+      # so every Repo with racket: must name the same one (another is refused when it opens)
+      [] ->
+        {:ok, "Racket bundle",
+         "#{Path.expand(bundle)} (its files; one Racket per BEAM: every Repo with racket: must name this bundle)"}
+
+      missing ->
+        {:fail, "Racket bundle",
+         "#{inspect(bundle)} has no #{Enum.join(missing, ", ")}: make it with khana-rkt/scripts/bundle-racket.sh"}
     end
   end
 
