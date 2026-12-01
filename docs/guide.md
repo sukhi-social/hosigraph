@@ -488,8 +488,12 @@ The numbers are one run on one machine; they say how big a thing is, not how fas
 
 * **Grouping helps `dtlv exec` (removed) most**, because starting a process is almost all of its time (200 entities: about 180 times faster; 6 queries: about 5 times).
   A JVM call is cheap already (about 50 times; about 2 times).
-* The fsync of the tail log makes almost no difference on this Mac (under 0.1 ms; not part of the run above). hosigraph calls only `fsync(2)`,
-  and on macOS that does not wait for the disk write cache. On systems that really wait, the time is higher. It is not measured.
+* The fsync of the tail log made almost no difference on this Mac (under 0.1 ms; not part of the run above). hosigraph called only `fsync(2)` then,
+  and on macOS that does not wait for the disk write cache. Since 0.3.0-rc.3 it uses `F_FULLFSYNC` on macOS, which does wait; what that costs is not measured.
+* **Where the promise ends.** A world's directories, and its `tail.log`, have their names synced at every open, so the first writes of a new world are kept at a
+  power cut. An account that may pass through the directory that holds the world but not read it cannot sync that directory: an existing world still opens
+  (the error is let go), and a world it makes there fails to open. If such a world was made anyway (say, by an open that was let go after it made the directory),
+  its own name is not known to be on the disk until something that may read the parent syncs it.
 
 **`KhanaDtlvRepl`** was measured on **2026-11-22**, on the same Mac, with `dtlv` 1.2.11 and **not by `scripts/bench.hs`**, so it is not in the table above.
 A small program over `openHosiWith` (not in the repository): a world of 1,000 people, then one call at a time through `Hosi`, median of 500 for the repl and of 60 for `dtlv`, `fsync` on.

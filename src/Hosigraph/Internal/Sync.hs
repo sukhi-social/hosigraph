@@ -84,6 +84,8 @@ createDirectoryDurable d0 = do
     createDirectory d `catch` \e -> unless (isAlreadyExistsError e) (throwIO e)
   -- A directory that was there already may sit in a parent we may pass through and not read (a service account
   -- under /var/lib, say); it opened before this sync was added, so it still does.  One we just made is synced strictly.
+  -- The limit: a directory made by an earlier call whose sync was refused is "there already" to the next call, so the
+  -- refusal is let go then, and that directory's name is not known to be durable (docs/guide.md, "Where the promise ends").
   when (parent /= d) $
     syncDir parent `catch` \e -> unless (there && isPermissionError e) (throwIO e)
 
