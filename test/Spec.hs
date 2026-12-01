@@ -135,7 +135,18 @@ runTests = do
   -- HOSIGRAPH_TEST_ONLY=text runs only the tests whose name has that text in it (for trying one thing; a full run is the one that counts)
   only <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_ONLY"
   let wanted (name, _) = maybe True (`isInfixOf` name) only
-  results <- forM (filter wanted (pureTests ++ backendDeadlineTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)) $ \(name, act) -> do
+  -- HOSIGRAPH_TEST_SHARD=k/n runs every n-th of the chosen tests, starting at the k-th (1 <= k <= n), so that
+  -- n machines can share a run between them (CI does).  Taken in turn, not in blocks, so that the slow ones
+  -- (those on Datalevin, which come together at the end) are shared too.
+  shard <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_SHARD"
+  inShard <- case shard of
+    Nothing -> pure (const True)
+    Just s -> case break (== '/') s of
+      (ks, '/' : ns) | [(k, "")] <- reads ks, [(n, "")] <- reads ns, 1 <= k, k <= n ->
+        pure (\i -> i `mod` n == (k - 1 :: Int))
+      _ -> die ("HOSIGRAPH_TEST_SHARD is k/n, with 1 <= k <= n; not " ++ show s)
+  let chosen = [t | (i, t) <- zip [0 ..] (filter wanted (pureTests ++ backendDeadlineTests ++ readCacheTests ++ worldLockTests ++ formatTests ++ uuidTests ++ dtlvRun)), inShard i]
+  results <- forM chosen $ \(name, act) -> do
     r <- try act
     case r of
       Right () -> putStrLn ("  ok    " ++ name) >> pure True

@@ -37,10 +37,20 @@ jobs:
         with:
           version: "8.10"
           variant: CS
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            khana-rkt/store/target
+          key: khana-store-${{ runner.os }}-${{ hashFiles('khana-rkt/store/Cargo.lock', 'khana-rkt/store/Cargo.toml') }}
+          restore-keys: |
+            khana-store-${{ runner.os }}-
       - name: Build the store (redb, through a small Rust layer)
         run: cargo build --release --manifest-path store/Cargo.toml
+      # one test file to a core (the runner has four)
       - name: Unit tests
-        run: raco test tests/
+        run: raco test -j 4 tests/
       - name: The pinned answers
         run: racket conformance/run.rkt
       - name: The pinned answers, with the db on disk
