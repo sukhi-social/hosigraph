@@ -153,7 +153,7 @@ make -C embed run             # C に埋め込んで呼ぶ
 ## まだないもの
 
 * **hosigraph とのつなぎ**:イベント(seq つきの Create/Delete)から畳む書き込み口、テールログを重ねて読むこと、Haskell からの FFI。埋め込みは C までです。
-* **永続化**:メモリの中だけです。イベントから作り直す前提です。「いま」が RAM に収まる必要があります。
+* **永続化**:エンジンはまだメモリの中の索引で動きます。ディスクの下地は redb に決め、読むたびにチェックサムを確かめる層(`store/`、Racket からは `khana/redb.rkt`)まではできています。エンジンの索引をそこへ移すのはこれからです(比べた記録は `storage-eval/`)。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
 * **全文検索**:BM25 で、ストップワードや語幹の処理、日本語・韓国語の分かち書きはありません(hosigraph の tokenizer をつなぐ予定の場所です)。
 * **プランナ**:貪欲に一つずつ選ぶだけです。AEV(エンティティ順の索引)とマージ join もありません。
@@ -175,5 +175,8 @@ make -C embed run             # C に埋め込んで呼ぶ
 | `khana/vocab/activitypub.rkt` | ActivityPub のスキーマ、ルール、JSON から |
 | `khana/vocab/matrix.rkt` | Matrix のスキーマ、ルール、JSON から |
 | `khana/embed.rkt` | 埋め込むホストのための入口 |
+| `khana/redb.rkt` | ディスクの索引(redb)を Racket から |
+| `store/` | redb を包む Rust の層:読むたびのチェックサム、順番と範囲の確認、表ごとの要約、panic を捕まえる |
+| `storage-eval/` | LMDB 1.0、libmdbx、redb、独自 mmap をくらべた記録 |
 | `khana/main.rkt` | 外に見せるもの |
 | `embed/` | C に埋め込む例 |

@@ -1,2 +1,6 @@
 compiled/
 embed/embed-demo
+storage-eval/kv_eval_lmdb
+storage-eval/kv_eval_mdbx
+storage-eval/redb-eval/target/
+store/target/
