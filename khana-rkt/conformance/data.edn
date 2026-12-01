@@ -1,0 +1,21 @@
+[{:db/id -1 :person/name "Ada"     :person/age 36 :person/city "London" :person/tags [:math :code] :person/friend [-2 -3] :person/best -2}
+ {:db/id -2 :person/name "Brouwer" :person/age 85 :person/city "Amsterdam" :person/tags [:math] :person/friend [-4]}
+ {:db/id -3 :person/name "Curry"   :person/age 82 :person/city "Millis" :person/tags [:logic :code] :person/friend [-4 -5] :person/best -4}
+ {:db/id -4 :person/name "Dedekind" :person/age 84 :person/city "Braunschweig" :person/tags [:math] :person/friend [-1]}
+ {:db/id -5 :person/name "Euler"   :person/age 76 :person/city "Basel" :person/friend [-6]}
+ {:db/id -6 :person/name "Frege"   :person/age 76 :person/city "Wismar" :person/tags [:logic]}
+ {:db/id -7 :person/name "Gentzen" :person/age 35 :person/tags [:logic]}
+ {:db/id -10 :note/by -1 :note/at 100 :note/body "Analytical engine notes on the bernoulli numbers"}
+ {:db/id -11 :note/by -1 :note/at 140 :note/body "Poetical science and the engine"}
+ {:db/id -12 :note/by -3 :note/at 120 :note/body "Combinatory logic without variables"}
+ {:db/id -13 :note/by -6 :note/at 110 :note/body "Concept script: a formula language for pure thought"}
+ {:db/id -14 :note/by -6 :note/at 150 :note/body "On sense and reference"}
+ {:db/id -15 :note/by -7 :note/at 130 :note/body "Natural deduction and the sequent calculus"}
+ {:db/id -16 :note/by -3 :note/at 160 :note/body "Logic for engine design"}
+ {:db/id -20 :tree/name "root"}
+ {:db/id -21 :tree/name "a"   :tree/parent -20}
+ {:db/id -22 :tree/name "b"   :tree/parent -20}
+ {:db/id -23 :tree/name "a1"  :tree/parent -21}
+ {:db/id -24 :tree/name "a2"  :tree/parent -21}
+ {:db/id -25 :tree/name "a1x" :tree/parent -23}
+ {:db/id -26 :tree/name "b1"  :tree/parent -22}]

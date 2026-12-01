@@ -1,0 +1,12 @@
+{:person/name   {:db/valueType :db.type/string :db/unique :db.unique/identity}
+ :person/age    {:db/valueType :db.type/long}
+ :person/city   {:db/valueType :db.type/string}
+ :person/friend {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}
+ :person/best   {:db/valueType :db.type/ref}
+ :person/tags   {:db/valueType :db.type/keyword :db/cardinality :db.cardinality/many}
+ :note/by       {:db/valueType :db.type/ref}
+ :note/at       {:db/valueType :db.type/long}
+ :note/body     {:db/valueType :db.type/string :db/fulltext true :db.fulltext/autoDomain true}
+ :note/by+at    {:db/valueType :db.type/tuple :db/tupleAttrs [:note/by :note/at]}
+ :tree/name     {:db/valueType :db.type/string :db/unique :db.unique/identity}
+ :tree/parent   {:db/valueType :db.type/ref}}
