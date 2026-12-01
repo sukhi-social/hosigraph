@@ -2512,17 +2512,6 @@ rktTests be =
         _ -> False)
       checkEq "the batch is still in the log" tailBefore =<< getFileSize (dir </> "events" </> "tail.log"))
 
-  , ("a composite tuple is the khana's own: a write to it is refused, as Datalevin refuses it, and nothing is logged", withTmp $ \dir -> do
-      let sch = M.fromList [("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])]
-      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
-        w <- write h [Create (Tmp 1) "note/by" (Lit (VStr "alice")), Create (Tmp 1) "note/at" (Lit (VInt 1))]
-        let e = wrTemps w M.! 1
-        before <- getFileSize (dir </> "events" </> "tail.log")
-        r <- try (write h [Create (Id e) "note/by+at" (Lit (VInt 1))])
-        check "WriteRejected, naming the tuple" (case r of Left (WriteRejected m) -> "tuple" `isInfixOf` m; _ -> False)
-        checkEq "nothing was logged" before =<< getFileSize (dir </> "events" </> "tail.log")
-        checkEq "the khana agrees with the log" [] =<< verify h)
-
   , ("a composite tuple written before that refusal (accepted then) is folded in as it was, sealed or in the tail, and nothing is cut", withTmp $ \dir -> do
       let sch = M.fromList [("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])]
           batch = [Create (Tmp 1) "note/by" (Lit (VStr "alice")), Create (Tmp 1) "note/at" (Lit (VInt 1)), Create (Tmp 1) "note/by+at" (Lit (VInt 7))]
@@ -2543,7 +2532,20 @@ rktTests be =
 -- | Tests that tell a story through a whole hosigraph, against the khana of the given backend.
 hosiTests :: KhanaBackend -> [Test]
 hosiTests be =
-  [ ("events alone: record, commit, rollback, seal, history, reopen (no khana at all)", withTmp $ \dir -> do
+  [ ("a composite tuple is the khana's own: a write to it (alone, or in a write-many) is refused before anything is logged", withTmp $ \dir -> do
+      let sch = M.fromList [("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        w <- write h [Create (Tmp 1) "note/by" (Lit (VStr "alice")), Create (Tmp 1) "note/at" (Lit (VInt 1))]
+        let e = wrTemps w M.! 1
+        before <- getFileSize (dir </> "events" </> "tail.log")
+        r <- try (write h [Create (Id e) "note/by+at" (Lit (VInt 1))])
+        check "WriteRejected, naming the tuple" (case r of Left (WriteRejected m) -> "tuple" `isInfixOf` m; _ -> False)
+        checkEq "nothing was logged" before =<< getFileSize (dir </> "events" </> "tail.log")
+        rs <- writeMany h [[Create (Id e) "note/by+at" (Lit (VInt 1))], [Create (Id e) "note/at" (Lit (VInt 2))]]
+        check "in a write-many, that batch alone is refused" (case rs of [Left (WriteRejected m), Right _] -> "tuple" `isInfixOf` m; _ -> False)
+        checkEq "the khana agrees with the log" [] =<< verify h)
+
+  , ("events alone: record, commit, rollback, seal, history, reopen (no khana at all)", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = Ev.defaultEventsConfig { Ev.ecClock = clock }
       ev <- Ev.openEvents cfg dir
