@@ -68,6 +68,7 @@ Racket 8.10 以上。
 * **索引**:`eav` は `[e][属性][値]`、`ave` は `[属性][値][e]` のキーです。値は `value-compare` と同じ順に並ぶバイト列にしてあるので(`khana/codec.rkt`)、範囲の比較も、`:order-by` で順に読んで止まる道も、そのまま redb の範囲読みになります。属性ごとの件数(プランナが使う)も、同じトランザクションで持ちます。
 * **db は値のまま**:db の値は redb の読みスナップショットを持ちます。古い db の値は、後で書かれたものを見ません。書けるのは一番新しい db だけです(ディスクの khana は前にしか進みません)。
 * **メモリに置くもの**:属性の一覧と、読んだものの小さなキャッシュ(エンティティ、値ごとのエンティティ、件数。10 万件を超えたら捨てる)だけです。`transact` は、触ったエンティティだけを読み込んで変え、差分を書きます。
+* **ほかの place から読む**:開いた place が `(db-store-address db)` を渡せば、ほかの place は `(db-view n path)` で、同じファイルのいちばん新しいコミットを読めます。書き込みと並んで読めます。`(db-view-newest v)` は、新しいコミットがあれば新しいビューを返します。ビューは書けません。`close-db` はビューのスナップショットだけを閉じます。ファイルを閉じるのは開いた place で、すべてのビューを閉じたあとです。
 * **壊れたら**:読みで気づけるのは、中身が変わったレコード(チェックサム)と、順番や範囲を外れたキーです。`exn:khana-store`(`'corrupted`)になります。壊れた枝ページのせいで読み飛ばされたレコードは、読みでは気づけず、答えが欠けるだけです。それに気づくのは、件数と和を表ごとに照らす `db-verify` です。落ちたあとに開いたときなどに呼んでください。開いている db はスナップショットを持つので、`db-verify` が確かめるのはレコードだけです。redb 自身の構造の検査(`check_integrity`)までするには、閉じたファイルに `verify-db-file` を使います。khana はイベントから作り直せばよい、という前提です。
 
 10 万件の投稿で(`racket bench-sns.rkt --disk`、キャッシュに載った状態は 5 回の中央値):
@@ -127,11 +128,34 @@ Racket 8.10 以上。
 `khana/embed.rkt` が、ホスト向けの入口です。UTF-8 の EDN を bytes で受けて bytes で返し、答えは `[:ok 値]` か `[:error "…"]` です(例外は外へ出しません)。
 
 ```
-khana-open      schema-edn ids        ; "activitypub" / "matrix" でその語彙
-khana-transact  handle tx-edn         ; => [:ok {tempid id …}]
-khana-query     handle query-edn args-edn   ; args の %activitypub / %matrix はそのルール
-khana-close     handle
+khana-open        schema-edn ids        ; メモリに。"activitypub" / "matrix" でその語彙
+khana-open-file   path schema-edn ids readers   ; ディスク(redb)に。schema と ids は空ならファイルが覚えているもの
+khana-transact    handle tx-edn         ; => [:ok {tempid id …}]
+khana-query       handle query-edn args-edn   ; args の %activitypub / %matrix はそのルール
+khana-query-async handle query-edn args-edn reply tag   ; => [:ok tag]。答えはあとで reply に
+khana-close       handle                ; 読み手が受けた問いに答え終わってから閉じる
 ```
+
+**スレッド。** Racket は、起動した OS スレッド一本から呼びます。書き込みと `khana-query` はそこで走ります。書き込みはハンドルごとに一つずつで、`khana-query` は書き込みを待たずに、いちばん新しい db の値を読みます。
+
+ディスクの khana には、読み手の place(`khana-open-file` の最後の引数の数)を付けられます。それぞれが自分の OS スレッドを持ちます。
+
+* `khana-query-async` は問いを読み手に渡して、すぐ戻ります。
+* 読み手は、問いを受けた時点でいちばん新しいコミットを、互いに並んで、書き込みとも並んで読みます。同じ redb のストアを、番地を渡して共有しています(`db-view`)。
+* 答えは C の関数 `void reply(int64_t tag, const uint8_t *bytes, size_t len)` に、読み手のスレッドの上で届きます。`reply` はその番地(数)で渡します。bytes は呼ばれている間だけ有効なので、写してすぐ戻ってください。
+* `reply` は、読み手たちがそれぞれのスレッドから、同時に呼ぶことがあります。どのスレッドから同時に呼ばれても安全に作ってください。`reply` の中から Racket を呼んではいけません(Racket を起動したスレッドではないからです)。
+* `khana-query-async` を使うホストは、Racket を呼んでいない間、起動したスレッドを `Sdeactivate_thread()` しておきます(次に呼ぶ前に `Sactivate_thread()`)。動いているのに Racket を走らせていないスレッドがあると、ほかの place は次の GC でそこを待って止まります。`embed/embed-demo.c` がその形です。
+
+2 万人のディスクの khana に 400 問(年齢の幅と町で数える)を聞いたときは、次のとおりでした(4 コア、`racket bench-embed.rkt`)。
+
+| | 400 問 |
+|---|---|
+| 一つずつ(`khana-query`) | 2308 ms |
+| 読み手 1 | 2495 ms |
+| 読み手 2 | 1434 ms |
+| 読み手 4 | 1013 ms |
+
+C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問あたり 47 µs でした(`make -C embed run`)。
 
 `embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`。Ubuntu の `racket` と `liblz4-dev` で確かめました)。
 1 回の問いは、C から呼んで **56〜74 µs** でした(2 回測って)。いまの JVM の khana へのパイプの往復は約 100 µs、`dtlv` は 2〜6 ms です。
@@ -187,7 +211,8 @@ racket conformance/run.rkt --disk   # 同じ 120 問を、ディスクに置い�
 racket bench.rkt              # 上の表
 racket bench-sns.rkt          # タイムラインの表(--disk でディスクに置いて)
 racket bench-vs-datalevin.rkt PATH/dtlv   # 同じデータと同じ問いを、Datalevin の dtlv repl でも
-make -C embed run             # C に埋め込んで呼ぶ
+make -C embed run             # C に埋め込んで呼ぶ(ディスクと読み手も)
+racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読み手 1・2・4 で
 ```
 
 `conformance/expected.edn` の答えは、2026-12-01 に Datalevin(`dtlv` 1.2.11)から取ったものです。khana の Datalog が同じ意味になるように取って、そのまま khana の基準にしています。問いを足したら、確かめたうえで答えを手で書き足します。
@@ -196,7 +221,8 @@ make -C embed run             # C に埋め込んで呼ぶ
 ## まだないもの
 
 * **hosigraph とのつなぎ**:イベント(seq つきの Create/Delete)から畳む書き込み口、テールログを重ねて読むこと、Haskell からの FFI。埋め込みは C までです。
-* **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。C の入口(`khana/embed.rkt`)はまだメモリの db だけです。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
+* **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
+* **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません(place どうしの GC の待ち合わせと見ていますが、測っていません)。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
 * **全文検索**:BM25 で、ストップワードや語幹の処理、日本語・韓国語の分かち書きはありません(hosigraph の tokenizer をつなぐ予定の場所です)。
 * **プランナ**:貪欲に一つずつ選ぶだけです。AEV(エンティティ順の索引)とマージ join もありません。
@@ -220,6 +246,8 @@ make -C embed run             # C に埋め込んで呼ぶ
 | `khana/vocab/activitypub.rkt` | ActivityPub のスキーマ、ルール、JSON から |
 | `khana/vocab/matrix.rkt` | Matrix のスキーマ、ルール、JSON から |
 | `khana/embed.rkt` | 埋め込むホストのための入口 |
+| `khana/embed-reader.rkt` | その読み手の place:ストアを共有して、問いに答える |
+| `khana/embed-wire.rkt` | 入口と読み手が同じに話すこと(`[:ok …]` / `[:error …]`、引数の読み方) |
 | `khana/redb.rkt` | redb の層を Racket から(書き込み、スナップショット) |
 | `store/` | redb を包む Rust の層:読むたびのチェックサム、順番と範囲の確認、表ごとの要約、panic を捕まえる |
 | `storage-eval/` | LMDB 1.0、libmdbx、redb、独自 mmap をくらべた記録 |

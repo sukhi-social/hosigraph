@@ -3,8 +3,9 @@
 (require "edn.rkt" "store.rkt" "parse.rkt" "engine.rkt" "pull.rkt" "id.rkt")
 (provide q prepare explain-plan current-query-functions
          pull pull-many
-         empty-db db-with transact db? db-datoms db-schema
+         empty-db db-with transact db? db-datoms db-schema db-max-tx
          open-db close-db db-on-disk? db-seq db-sync! db-verify verify-db-file
+         db-store-address db-view db-view-newest
          (struct-out datom) (struct-out tx-report)
          parse-query parse-rules fulltext-search
          nil nil? truthy? kw

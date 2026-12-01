@@ -56,8 +56,8 @@
     (define info (ainfo (bytes->u32 b 0) (bytes->u64 b 4) (bytes->u64 b 12) (bytes->u64 b 20)))
     (values (hash-set attrs a info) (hash-set ids (ainfo-id info) a))))
 
-(define (make-reader ks kind #:attrs [attrs #f] #:ids [ids #f])
-  (define snap (store-snapshot (kstore-st ks)))
+(define (make-reader ks kind #:attrs [attrs #f] #:ids [ids #f] #:snap [snap0 #f])
+  (define snap (or snap0 (store-snapshot (kstore-st ks))))
   (define-values (as is) (if attrs (values attrs ids) (read-attrs snap)))
   (define (num k) (let ([b (meta-get snap k)]) (if b (bytes->u64 b) 0)))
   (define seq (meta-get snap "seq"))

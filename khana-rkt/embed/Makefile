@@ -14,7 +14,9 @@ embed-demo: embed-demo.c
 
 run: embed-demo
 	raco make ../khana/embed.rkt
-	./embed-demo "$(abspath ../khana/embed.rkt)"
+	rm -f /tmp/khana-embed-demo.redb
+	./embed-demo "$(abspath ../khana/embed.rkt)" /tmp/khana-embed-demo.redb
+	rm -f /tmp/khana-embed-demo.redb
 
 clean:
 	rm -f embed-demo
