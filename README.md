@@ -94,7 +94,8 @@ cabal test
 cabal run hosigraph-demo
 ```
 
-Tested with GHC 9.10.3 on macOS arm64.
+Tested with GHC 9.10.3 on macOS arm64, and on Linux x86_64 (the JVM khana, and the native `dtlv` 1.2.11).
+Why the native khana is Datalevin's own GraalVM build, and not Datalevin compiled with jank: [the native khana](docs/native-khana.md).
 
 > [!TIP]
 > "Now" lives in [Datalevin](https://github.com/datalevin/datalevin). Bring either the `dtlv` executable, or JDK 21 and the standalone jar.
