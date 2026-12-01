@@ -88,9 +88,9 @@ def children():
 SCHEMA = "{:p/id {:type :string :unique :identity} :p/name {:type :string} :p/age {:type :long}}"
 
 
-def uri(d):
+def uri(d, bundle=BUNDLE):
     return ('{:dir "%s" :schema %s :config {:primary-key {:attr :p/id :type :string} :khana [:racket "%s"]}}'
-            % (d, SCHEMA, BUNDLE)).encode()
+            % (d, SCHEMA, bundle)).encode()
 
 
 def main():
@@ -154,15 +154,21 @@ def main():
         check(st == OK, f"rebuild-khana: {body!r}")
         st, body = a.ask(c, '{:op :query-many :args {:queries [{:q "[:find (count ?e) :where [?e :p/age _]]" :columns [[:raw]]}]}}')
         check(st == OK and b"9" in body, f"after a rebuild, 9 entities have an age: {body!r}")
+        # the same bundle spelled another way is the Racket already running, not another one
+        c2 = LIB.hosi_open(uri(os.path.join(root, "other"), os.path.join(BUNDLE, ".", "khana-rkt", "..")), None)
+        st, body = a.ask(c2, '{:op :write :args {:ops [[:create [:tmp 1] :p/id "x"]]}}')
+        check(st == OK, f"a second world, with the bundle spelled otherwise: {body[:100]!r}")
+        LIB.hosi_close(c2)
         LIB.hosi_close(c)
 
         # a bundle that is not there is said to be missing
         bad = ('{:dir "%s" :config {:primary-key {:attr :p/id :type :string} :khana [:racket "%s"]}}'
                % (os.path.join(root, "db2"), os.path.join(root, "nowhere"))).encode()
-        c = LIB.hosi_open(bad, None)
-        st, body = a.ask(c, '{:op :ping :args 1}') if c else (None, b"")
-        check(c is None or b"backend-missing" in body or st != OK, f"a missing bundle is refused: {body!r}")
+        c = LIB.hosi_open(bad, None)   # the world opens behind the handle; what failed is the answer to each request
+        check(bool(c), "open with a missing bundle gives a handle")
         if c:
+            st, body = a.ask(c, '{:op :ping :args 1}')
+            check(st != OK and body.startswith(b"{:error :backend-missing"), f"a missing bundle is refused as backend-missing: {body!r}")
             LIB.hosi_close(c)
     finally:
         LIB.hosi_runtime_shutdown()

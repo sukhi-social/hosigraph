@@ -466,6 +466,9 @@ A libhosi built without the flag answers an open with `:racket` with `:backend-m
 `hosigraph-abi/test/abi_racket.py LIBDIR/libhosi.so DIR` drives it from Python (ctypes). It writes, reads and queries from 8 threads at once, checks a conflict and a refused value, closes, opens again, and rebuilds the khana, and it checks that the process started no other process. CI (`rkt-abi`) runs it after moving both directories elsewhere. It has been run on Linux (x86_64) only.
 
 Everything said above holds here too: one Racket per process, calls one at a time, no `fulltext`.
+
+* **The bundle is code.** `DIR` holds machine code (the boot files, the compiled modules, the store's `.so`) that runs inside the host with its rights, as libhosi does. Ship it with libhosi, and let only those who may change libhosi change it. `:khana` should never be taken from a user.
+* **The first open chooses the Racket for the process.** Racket boots at the first open with `:racket`, before the world itself is opened, and stays when that open fails or the world is closed. An open with another `DIR` is refused until the process ends. Two spellings of one place (`/opt/b`, `/opt/./b`, a symbolic link to it) are the same `DIR`.
 ## Writing only if
 
 Read-then-write has a hole: between your read and your write another writer can go in, and your write is made

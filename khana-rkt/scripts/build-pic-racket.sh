@@ -6,6 +6,9 @@
 #
 #   khana-rkt/scripts/build-pic-racket.sh PREFIX [VERSION]      (VERSION: 8.10)
 #
+# The source archive is checked against its SHA-256 (the one the release page gives) before it is
+# unpacked; for a version not listed below, give SHA256=… in the environment.
+#
 # Wants a C compiler, make, and the headers of liblz4, zlib and ncurses.  Takes some minutes.
 set -euo pipefail
 
@@ -17,7 +20,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 tgz=racket-minimal-$version-src-builtpkgs.tgz
+case "$version" in
+  8.10) known=7d1521b020faac87e7d9db15cb4700cee0dbf4b0d4a0300f4cd91048693c74a9 ;;
+  *)    known= ;;
+esac
+want=${SHA256:-$known}
+[ -n "$want" ] || { echo "build-pic-racket: no SHA-256 known for $version (give SHA256=…)" >&2; exit 1; }
 curl -fsSL --retry 4 -o "$work/$tgz" "https://download.racket-lang.org/releases/$version/installers/$tgz"
+echo "$want  $work/$tgz" | sha256sum -c --quiet - || { echo "build-pic-racket: $tgz is not the archive expected" >&2; exit 1; }
 tar -xzf "$work/$tgz" -C "$work"
 cd "$work/racket-$version/src"
 CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix="$prefix" >"$work/configure.log" 2>&1 ||

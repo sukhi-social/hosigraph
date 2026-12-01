@@ -44,7 +44,7 @@ cp -rp "$collects" "$out"/collects
 "$racket" -e '(for ([r (current-compiled-file-roots)] #:unless (eq? r (quote same))) (displayln r))' |
   while IFS= read -r root; do
     tree=$root/${collects#/}
-    [ -d "$tree" ] && cp -rp "$tree"/. "$out"/collects/
+    if [ -d "$tree" ]; then cp -rp "$tree"/. "$out"/collects/; fi   # a root may hold no collects
   done
 # Paths in the bundle are its own: no compiled-file roots, nothing absolute.
 echo '#hash()' > "$out"/etc/config.rktd

@@ -295,6 +295,11 @@ jobs:
       - name: Moved elsewhere, and driven through ctypes
         run: |
           mv "$RUNNER_TEMP/ship" "$RUNNER_TEMP/moved"
+          # what the bundles were made from is hidden, so that a path into it would fail here
+          mv ~/pic-racket ~/pic-racket.hidden
+          mv khana-rkt/store/target khana-rkt/store/target.hidden
+          mv khana-rkt/khana khana-rkt/khana.hidden
+          trap 'mv ~/pic-racket.hidden ~/pic-racket; mv khana-rkt/store/target.hidden khana-rkt/store/target; mv khana-rkt/khana.hidden khana-rkt/khana' EXIT
           python3 -I hosigraph-abi/test/abi_racket.py "$RUNNER_TEMP/moved/lib/libhosi.so" "$RUNNER_TEMP/moved/racket"
 
   # libhosi: the shared library, tried through ctypes with a fake database (no JVM here).

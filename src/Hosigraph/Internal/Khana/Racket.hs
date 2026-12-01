@@ -39,7 +39,7 @@ import           Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
-import           System.Directory (createDirectoryIfMissing, makeAbsolute)
+import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath)
 import           System.FilePath ((</>))
 #ifdef KHANA_RACKET
 import qualified Data.ByteString.Unsafe as BU
@@ -108,11 +108,13 @@ foreign import ccall unsafe "khr_free"
 racketAvailable :: Bool
 racketAvailable = True
 
--- | Boot Racket and load khana-rkt's door, once for the process (later calls do nothing).
+-- | Boot Racket and load khana-rkt's door, once for the process (later calls with the same paths do nothing; with
+-- other paths they are refused).  The paths are made canonical first, so that two spellings of one place
+-- (@/opt/b@, @/opt/./b@, a symbolic link) are the same Racket.
 startRacket :: RacketPaths -> IO ()
 startRacket p = do
-  embed <- makeAbsolute (rpEmbedRkt p)
-  withCString (rpBootDir p) $ \b -> withCString (rpCollectsDir p) $ \c -> withCString (rpConfigDir p) $ \g ->
+  [boot, collects, config, embed] <- mapM canonicalizePath [rpBootDir p, rpCollectsDir p, rpConfigDir p, rpEmbedRkt p]
+  withCString boot $ \b -> withCString collects $ \c -> withCString config $ \g ->
     withCString embed $ \e -> allocaBytes 512 $ \err -> do
       r <- c_khr_start b c g e err 512
       unless (r == 0) $ peekCString err >>= throwIO . RacketError
