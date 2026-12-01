@@ -109,7 +109,7 @@ import           Text.Read (readMaybe)
 import           Data.Unique (hashUnique, newUnique)
 import           Data.Word
 import           System.Directory
-import           System.FilePath ((</>), addTrailingPathSeparator, normalise)
+import           System.FilePath ((</>), addTrailingPathSeparator)
 
 import           Hosigraph.Internal.Backfill
 import qualified Hosigraph.Internal.Erase as Erase
@@ -1480,7 +1480,11 @@ data BackfillStage = BackfillStage
 backfillSince :: Hosi -> FilePath -> Month -> (BackfillStage -> Khana -> IO ()) -> IO (Khana, Coverage)
 backfillSince h dir since each = do
   exists <- doesPathExist dir
-  when (exists || dir `elem` [khanaDir h, freshDir h] || inLiveRoot h dir) $
+  -- compared as the file system resolves them (absolute, symbolic links followed), so a relative path or an alias is caught too
+  target <- canonicalizePath dir
+  taken <- mapM canonicalizePath [khanaDir h, freshDir h]
+  inLive <- inLiveRoot h target
+  when (exists || target `elem` taken || inLive) $
     throwIO (BadArgument "backfillSince: give it a directory that does not exist yet (a backfilled khana is not the live one)")
   E.withEventsLock (hEvents h) $ do
     ensureKhanaLocked h
@@ -1605,9 +1609,11 @@ clearLiveRoot dir = do
   when ours (removePathForcibly root)
 
 -- | Whether a path is in the place of the live backfills (then 'backfillSince' refuses it).
-inLiveRoot :: Hosi -> FilePath -> Bool
-inLiveRoot h p = let root = addTrailingPathSeparator (normalise (liveBackfillRoot h))
-                 in root `isPrefixOf` addTrailingPathSeparator (normalise p)
+inLiveRoot :: Hosi -> FilePath -> IO Bool
+inLiveRoot h p = do
+  root <- addTrailingPathSeparator <$> canonicalizePath (liveBackfillRoot h)
+  p' <- addTrailingPathSeparator <$> canonicalizePath p
+  pure (root `isPrefixOf` p')
 
 -- | Start a live backfill of the entities created in @since@ or after.  Nothing is read yet: step 0 (the unsealed log)
 -- is the first 'liveBackfillStep'.  What is to be read is fixed now, under the lock (the log as it is, and the chunks
@@ -1621,6 +1627,11 @@ startLiveBackfill h since = E.withEventsLock (hEvents h) $ do
   let root = liveBackfillRoot h
   run <- hashUnique <$> newUnique
   let dir = root </> ("run-" ++ show run)
+  -- a root that is there without the mark is not ours: it is not touched, and no backfill starts
+  rootThere <- doesPathExist root
+  marked <- doesFileExist (liveMark root)
+  when (rootThere && not marked) $
+    throwIO (BadArgument ("startLiveBackfill: " ++ show root ++ " is there and hosigraph did not make it; move it away first.  Nothing was touched"))
   createDirectoryIfMissing True root
   writeFile (liveMark root) "made by hosigraph for a live backfill; removed when the world is opened\n"
   -- masked: the khana is opened with its cleanup in place before anything else may be interrupted, and the hold and the

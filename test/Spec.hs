@@ -3791,7 +3791,25 @@ hosiTests be =
       -- a directory of that name that hosigraph did not make is left alone at open
       createDirectoryIfMissing True (dir </> "live-backfill" </> "someone-elses")
       withHosiCfg (cfgWith clock) dir $ \_ -> pure ()
-      checkEq "not ours: kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses"))
+      checkEq "not ours: kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses")
+      -- and a live backfill does not claim it: it is refused, and the directory stays as it was
+      withHosiCfg (cfgWith clock) dir $ \h -> do
+        r4 <- try (startLiveBackfill h (2026, 10))
+        case r4 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right _ -> throwIO (userError "a live backfill should not start in a directory hosigraph did not make")
+        checkEq "no mark was written" False =<< doesFileExist (dir </> "live-backfill" </> "made-by-hosigraph-live-backfill")
+        -- backfillSince refuses the place of the live backfills by a relative path or a symbolic link too
+        createDirectoryIfMissing True (dir </> "alias-parent")
+        createDirectoryLink (dir </> "live-backfill") (dir </> "alias-parent" </> "lb")
+        r5 <- try (backfillSince h (dir </> "alias-parent" </> "lb" </> "mine") (2026, 10) (\_ _ -> pure ()))
+        case r5 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right (k5, _) -> closeKhana k5 >> throwIO (userError "backfillSince should see through a symbolic link")
+        removeDirectoryLink (dir </> "alias-parent" </> "lb")
+      checkEq "still kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses"))
 
   , ("backfill refuses a directory that exists, and removes its own when a step fails", withTmp $ \dir -> do
       (clk, clock) <- newClock oct18
