@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Hosi.Doctor do
 
   @moduledoc """
   Looks at what each hosigraph Repo needs, without opening its database: the views, libhosi,
-  Java or `dtlv`, the Datalevin jar, the directory and its lock.
+  Java or `dtlv`, the Datalevin jar (or the Racket bundle of `khana: [racket: dir]`), the directory and its lock.
 
       mix hosi.doctor                 # the application's Ecto repos
       mix hosi.doctor -r MyApp.Repo

@@ -266,6 +266,12 @@ closeRkt r = void (answerOf "khana-close" =<< call "khana-close" [AInt (fromInte
 rktTransact :: Rkt -> [DtlvOp] -> IO ()
 rktTransact _ [] = pure ()
 rktTransact r ops = do
+  -- A composite tuple is the khana's own, made from its parts: Datalevin refuses to have it written, and so does this
+  -- (khana-rkt would keep it).
+  forM_ ops $ \o -> case o of
+    DAdd e a _ | tupleAttr a -> throwIO (RacketError ("entity " ++ show e ++ ": Can't modify tuple attrs directly: " ++ show a))
+    DRetract e a _ | tupleAttr a -> throwIO (RacketError ("entity " ++ show e ++ ": Can't modify tuple attrs directly: " ++ show a))
+    _ -> pure ()
   forM_ ops $ \o -> forM_ (wrongType (rktSchema r) o) $ \msg ->
     case (rktReplay r, legacyCoercion (rktSchema r) o) of
       -- Folding history, a value of the coercions that worlds before rc.2 hold is a refusal of the schema, never of
@@ -278,6 +284,8 @@ rktTransact r ops = do
       _                  -> throwIO (RacketError msg)
   forms <- mapM opText ops
   void (op r ("{:op :transact :ops [" <> T.unwords forms <> "]}"))
+
+  where tupleAttr a = maybe False (not . null . asTuple) (M.lookup a (rktSchema r))
 
 opText :: DtlvOp -> IO Text
 opText o = case o of

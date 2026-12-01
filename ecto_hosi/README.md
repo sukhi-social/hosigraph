@@ -103,7 +103,9 @@ Ecto still sees positive integer `:id` values, but they are **host public ids ch
 
 ## Config keys
 
-`:dir`, `:schemas` (the views), `:khana` (`[jvm: jar]`, `[jvm: jar, java: path]` or `[dtlv: path]`),
+`:dir`, `:schemas` (the views), `:khana` (`[jvm: jar]`, `[jvm: jar, java: path]`, `[dtlv: path]`, or
+`[racket: bundle]`: khana-rkt inside the BEAM's own process, with no JVM and no other process; it needs a libhosi
+built with khana-rkt in it and a bundle of khana-rkt/scripts/bundle-racket.sh, see hosigraph's guide, "In libhosi"),
 `:open` (extra open options of hosigraph), `:timeout` (how long a write waits, default 15000),
 `:precheck_unique` (default `true`), `:join` (a second Repo over the same database), `:hosi` (the module
 that talks to hosigraph, default `Hosi`).
@@ -135,6 +137,9 @@ HOSI_BUILD=none mix test      # on the stand-in
 
 # on the real engine (HOSI_DTLV=<dtlv> instead of HOSI_JAR for the native khana)
 HOSI_REAL=1 HOSI_BUILD=source HOSI_JAR=<datalevin.jar> mix test
+
+# on khana-rkt, inside this process (a libhosi with khana-rkt in priv/ of hosigraph-ex, and its bundle)
+HOSI_REAL=1 HOSI_BUILD=none HOSI_RACKET=<bundle> mix test
 ```
 
 After switching between the two, `mix deps.compile hosi --force`.

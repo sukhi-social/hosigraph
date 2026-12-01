@@ -2511,6 +2511,17 @@ rktTests be =
         Left (SchemaRefused msg) -> "Datalevin backend" `isInfixOf` msg
         _ -> False)
       checkEq "the batch is still in the log" tailBefore =<< getFileSize (dir </> "events" </> "tail.log"))
+
+  , ("a composite tuple is the khana's own: a write to it is refused, as Datalevin refuses it, and nothing is logged", withTmp $ \dir -> do
+      let sch = M.fromList [("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        w <- write h [Create (Tmp 1) "note/by" (Lit (VStr "alice")), Create (Tmp 1) "note/at" (Lit (VInt 1))]
+        let e = wrTemps w M.! 1
+        before <- getFileSize (dir </> "events" </> "tail.log")
+        r <- try (write h [Create (Id e) "note/by+at" (Lit (VInt 1))])
+        check "WriteRejected, naming the tuple" (case r of Left (WriteRejected m) -> "tuple" `isInfixOf` m; _ -> False)
+        checkEq "nothing was logged" before =<< getFileSize (dir </> "events" </> "tail.log")
+        checkEq "the khana agrees with the log" [] =<< verify h)
   ]
 
 -- | Tests that tell a story through a whole hosigraph, against the khana of the given backend.

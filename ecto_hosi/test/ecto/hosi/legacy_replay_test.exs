@@ -24,8 +24,18 @@ defmodule Ecto.Hosi.LegacyReplayTest do
       )
 
     conn = start_supervised!({Hosi, [open: open]})
-    assert {:ok, []} = Hosi.request(conn, :verify, nil, 120_000)
-    assert {:ok, nil} = Hosi.request(conn, :"rebuild-khana", nil, 120_000)
-    assert {:ok, []} = Hosi.request(conn, :verify, nil, 120_000)
+
+    case khana do
+      # khana-rkt does not replay the coercions of a pre-rc.2 world: it says so, and how to recover it,
+      # and cuts nothing from the log
+      [racket: _] ->
+        assert {:error, {:app, :"schema-refused", message}} = Hosi.request(conn, :verify, nil, 120_000)
+        assert message =~ "recover it with a Datalevin backend"
+
+      _ ->
+        assert {:ok, []} = Hosi.request(conn, :verify, nil, 120_000)
+        assert {:ok, nil} = Hosi.request(conn, :"rebuild-khana", nil, 120_000)
+        assert {:ok, []} = Hosi.request(conn, :verify, nil, 120_000)
+    end
   end
 end

@@ -66,7 +66,9 @@ defmodule Ecto.Hosi.Config do
 
   @doc """
   hosigraph's `:khana` from the Repo's short form, or nil when `:khana` is not given:
-  `[jvm: jar]`, `[jvm: jar, java: java]` or `[dtlv: executable]`.
+  `[jvm: jar]`, `[jvm: jar, java: java]`, `[dtlv: executable]` or `[racket: bundle_dir]` (khana-rkt
+  inside this process, from a bundle of khana-rkt/scripts/bundle-racket.sh; libhosi must be built with
+  the cabal flag khana-racket).
   """
   def khana(config) do
     case Keyword.get(config, :khana) do
@@ -82,10 +84,15 @@ defmodule Ecto.Hosi.Config do
           Keyword.keyword?(short) and Keyword.keys(short) == [:dtlv] and is_binary(short[:dtlv]) ->
             [:"dtlv-repl", short[:dtlv]]
 
+          Keyword.keyword?(short) and Keyword.keys(short) == [:racket] and
+              is_binary(short[:racket]) ->
+            [:racket, short[:racket]]
+
           true ->
             raise ArgumentError,
                   "khana: is [jvm: \"/path/datalevin-standalone.jar\"] (with java: \"/path/java\" " <>
-                    "if java is not on the PATH) or [dtlv: \"/path/dtlv\"], got #{inspect(short)}"
+                    "if java is not on the PATH), [dtlv: \"/path/dtlv\"] or [racket: \"/path/bundle\"], " <>
+                    "got #{inspect(short)}"
         end
     end
   end

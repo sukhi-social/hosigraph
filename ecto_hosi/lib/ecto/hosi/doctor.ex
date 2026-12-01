@@ -63,6 +63,9 @@ defmodule Ecto.Hosi.Doctor do
       [:"dtlv-repl", dtlv] ->
         [executable("dtlv", dtlv)]
 
+      [:racket, bundle] ->
+        [racket(bundle)]
+
       nil ->
         [java("java"), jar("datalevin-standalone.jar")]
 
@@ -115,6 +118,21 @@ defmodule Ecto.Hosi.Doctor do
           _ ->
             {:warn, "java", "#{path} did not say its version"}
         end
+    end
+  end
+
+  # what khana-rkt's bundle must hold (khana-rkt/scripts/bundle-racket.sh); whether libhosi has Racket
+  # in it is only known when it opens (:backend-missing)
+  defp racket(bundle) do
+    wanted = ["boot/petite.boot", "boot/scheme.boot", "boot/racket.boot", "collects", "khana-rkt/khana/embed.rkt"]
+
+    case Enum.reject(wanted, &File.exists?(Path.join(bundle, &1))) do
+      [] ->
+        {:ok, "Racket bundle", Path.expand(bundle)}
+
+      missing ->
+        {:fail, "Racket bundle",
+         "#{inspect(bundle)} has no #{Enum.join(missing, ", ")}: make it with khana-rkt/scripts/bundle-racket.sh"}
     end
   end
 

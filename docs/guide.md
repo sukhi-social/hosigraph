@@ -463,7 +463,9 @@ It takes three steps to build, and gives two directories to ship:
 
 A libhosi built without the flag answers an open with `:racket` with `:backend-missing`, as it does when `DIR` has no khana-rkt in it.
 
-`hosigraph-abi/test/abi_racket.py LIBDIR/libhosi.so DIR` drives it from Python (ctypes). It writes, reads and queries from 8 threads at once, checks a conflict and a refused value, closes, opens again, and rebuilds the khana, and it checks that the process started no other process. CI (`rkt-abi`) runs it after moving both directories elsewhere. It has been run on Linux (x86_64) only.
+From Elixir, a Repo of ecto_hosi takes `khana: [racket: DIR]`, with `LIBDIR` as hosigraph-ex's `priv/`. ecto_hosi's own tests run on it (`HOSI_REAL=1 HOSI_RACKET=DIR mix test`); all 288 pass, in about 15 seconds.
+
+`hosigraph-abi/test/abi_racket.py LIBDIR/libhosi.so DIR` drives it from Python (ctypes). It writes, reads and queries from 8 threads at once, checks a conflict and a refused value, closes, opens again, and rebuilds the khana, and it checks that the process started no other process. CI (`rkt-abi`) runs it, and then ecto_hosi's tests, after moving both directories elsewhere. It has been run on Linux (x86_64) only.
 
 Everything said above holds here too: one Racket per process, calls one at a time, no `fulltext`.
 
