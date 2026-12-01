@@ -40,9 +40,10 @@
 //! comes after every other call on the snapshot has returned.
 //!
 //! The text `khs_last_error` (or `khs_snapshot_last_error`) gives belongs to
-//! the store (or snapshot), and the next failing call on it frees it: copy it
-//! before another call on that store (or snapshot) can start, from this
-//! thread or any other.
+//! the store (or snapshot), and the next failing call on it frees it.  So from
+//! the call to `khs_last_error` until the text is copied, no other call on that
+//! store (or snapshot) is running, from this thread or any other: none that
+//! began earlier and has not returned, and none that starts.
 use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
            TableDefinition, TableHandle};
 use std::collections::HashMap;
