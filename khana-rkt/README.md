@@ -143,10 +143,11 @@ raco test tests/              # エンジン(transact、範囲、順に読む道
 racket conformance/run.rkt    # クエリ言語の意味:120 の問いと、決めてある答え
 racket bench.rkt              # 上の表
 racket bench-sns.rkt          # タイムラインの表
+racket bench-vs-datalevin.rkt PATH/dtlv   # 同じデータと同じ問いを、Datalevin の dtlv repl でも
 make -C embed run             # C に埋め込んで呼ぶ
 ```
 
-`conformance/expected.edn` の答えは、2026-12-01 に Datomic 系のエンジン(dtlv 1.2.11)から取ったものです。khana の Datalog が、その系統の言葉と同じ意味になるように取りました。いまは khana 自身の基準で、ほかのエンジンには問い合わせません。問いを足したら、確かめたうえで答えを手で書き足します。
+`conformance/expected.edn` の答えは、2026-12-01 に Datalevin(`dtlv` 1.2.11)から取ったものです。khana の Datalog が同じ意味になるように取って、そのまま khana の基準にしています。問いを足したら、確かめたうえで答えを手で書き足します。
 わざと違えたところは一つです。ルール呼び出しの `_` は、パターンと同じく「なんでも」です(`rule/blank-arg`)。
 
 ## まだないもの

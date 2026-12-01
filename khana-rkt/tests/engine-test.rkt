@@ -197,3 +197,10 @@
   (define u (uuidv7))
   (check-equal? (Q "[:find ?n . :in $ ?e :where [?e :name ?n]]" (db-with d (list (list (kw "db/add") u (kw "name") "given"))) u)
                 "given" "an id given by the host is taken as it is"))
+
+(test-case "rows stay a set: blanks, duplicated inputs, rule calls with _"
+  (define d (db-with d0 (E "[{:db/id -1 :age 5} {:db/id -2 :age 5} {:db/id -3 :age 7 :friend [-1 -2]}]")))
+  (check-equal? (Q "[:find (sum ?a) . :where [_ :age ?a]]" d) 12)
+  (check-equal? (Q "[:find (count ?a) . :where [?e :age ?a]]" d) 2)
+  (check-equal? (Q "[:find (sum ?x) . :in $ [?x ...]]" d (list 1 1 2)) 3)
+  (check-equal? (Q "[:find (count ?e) . :in $ % :where (knows ?e _)]" d "[[(knows ?a ?b) [?a :friend ?b]]]") 1))

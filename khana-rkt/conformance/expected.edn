@@ -1,4 +1,4 @@
-;; The answers queries.edn must give. First taken on 2026-12-01 from dtlv 1.2.11 (a Datomic-style engine); khana's own since.
+;; The answers queries.edn must give, taken on 2026-12-01 from Datalevin (dtlv 1.2.11).
 [
 {:id "pattern/one", :result #{["Ada"] ["Brouwer"] ["Curry"] ["Dedekind"] ["Euler"] ["Frege"] ["Gentzen"]}}
 {:id "pattern/join", :result #{["Ada" 36] ["Brouwer" 85] ["Curry" 82] ["Dedekind" 84] ["Euler" 76] ["Frege" 76] ["Gentzen" 35]}}

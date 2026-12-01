@@ -136,8 +136,32 @@
 
 ;; Extend every row of r by binding b to (value-of row): the new columns are
 ;; the binding's variables that r does not have yet.
+(define (row+1 row v)
+  (define n (vector-length row))
+  (define out (make-vector (add1 n) v))
+  (vector-copy! out 0 row)
+  out)
+
 (define (extend-by-binding r b value-of)
   (define pos (pos-of (rel-vars r)))
+  (cond
+    ;; the common case, a plain variable: no env, one new column
+    [(var? b)
+     (define i (hash-ref pos b #f))
+     (if i
+         (make-rel (rel-vars r)
+                   (for*/list ([row (rel-rows r)]
+                               [v (in-value (value-of row))]
+                               #:when (and (not (nil? v)) (equal? v (vector-ref row i))))
+                     row))
+         (make-rel (append (rel-vars r) (list b))
+                   (for*/list ([row (rel-rows r)]
+                               [v (in-value (value-of row))]
+                               #:unless (nil? v))
+                     (row+1 row v))))]
+    [else (extend-by-binding* r b value-of pos)]))
+
+(define (extend-by-binding* r b value-of pos)
   (define bvars (remove-duplicates (binding-vars b)))
   (define new (filter (lambda (v) (not (hash-ref pos v #f))) bvars))
   (define old (filter (lambda (v) (hash-ref pos v #f)) bvars))
@@ -148,7 +172,8 @@
       (if (null? new)
           row
           (vector-append row (for/vector #:length (length new) ([v new]) (hash-ref env v))))))
-  (make-rel (append (rel-vars r) new) (if (null? new) (dedupe rows) rows)))
+  ;; a collection may hold a value twice: rows stay a set
+  (make-rel (append (rel-vars r) new) (dedupe rows)))
 
 ;; ---------------------------------------------------------------- planner
 
@@ -481,7 +506,9 @@
                 #:when (pair? found)
                 [nv (if (zero? k) (list (vector)) found)])
       (if (zero? k) row (vector-append row nv))))
-  (make-rel (append (rel-vars r) new-vars) rows))
+  ;; a blank drops what told two datoms apart: equal rows can come out
+  (define has-blank? (and (> k 0) (memq 'blank slots)))
+  (make-rel (append (rel-vars r) new-vars) (if has-blank? (dedupe rows) rows)))
 
 ;; ---------------------------------------------------------------- functions
 
@@ -503,12 +530,17 @@
             p))
         (let ([p (static-fn c f)]) (lambda (row) p))))
   (define gs (for/list ([a args]) (getter c pos a)))
-  (lambda (row)
-    (define p (fg row))
-    (apply p (for/list ([g gs] [a args])
-               (define v (g row))
-               (when (ANY? v) (query-error "Insufficient bindings: ~a is not bound in (~a ...)" a f))
-               v))))
+  (define (arg g a row)
+    (define v (g row))
+    (when (ANY? v) (query-error "Insufficient bindings: ~a is not bound in (~a ...)" a f))
+    v)
+  ;; one, two or three arguments: no list for each row
+  (match* (gs args)
+    [((list g1) (list a1)) (lambda (row) ((fg row) (arg g1 a1 row)))]
+    [((list g1 g2) (list a1 a2)) (lambda (row) ((fg row) (arg g1 a1 row) (arg g2 a2 row)))]
+    [((list g1 g2 g3) (list a1 a2 a3)) (lambda (row) ((fg row) (arg g1 a1 row) (arg g2 a2 row) (arg g3 a3 row)))]
+    [(_ _) (lambda (row)
+             (apply (fg row) (for/list ([g gs] [a args]) (arg g a row))))]))
 
 ;; (fulltext $ :attr query opts?) or (fulltext $ query opts?)
 (define (fulltext args)
@@ -564,7 +596,8 @@
        (for*/list ([row (reverse (hash-ref groups key))]
                    [nv (if (zero? k) (if (null? answers) '() (list (vector))) answers)])
          (if (zero? k) row (vector-append row nv))))))
-  (make-rel (append (rel-vars r) new-vars) rows))
+  ;; an argument written _ drops a column of the answers: equal rows can come out
+  (make-rel (append (rel-vars r) new-vars) (if (and (> k 0) (memq '_ args)) (dedupe rows) rows)))
 
 (define (table c key) (hash-ref! (ctx-tables c) key (lambda () (make-hash))))
 (define (answers-of c key) (hash-keys (table c key)))
@@ -670,7 +703,9 @@
     [(fagg _ args) (filter var? args)]
     [(fpull v p) (if (var? p) (list v p) (list v))]))
 
-;; the relation -> list of result rows (lists), before shaping
+;; the relation -> list of result rows (lists), before shaping.
+;; Every relation is a set of rows (each clause keeps it so), so when the
+;; columns asked for are all the relation has, there is nothing to make unique.
 (define (run-find c qy r)
   (define elems (query-find qy))
   (define cols (remove-duplicates (append (append-map find-element-vars elems) (query-with qy))))
@@ -678,49 +713,63 @@
     (cond [(rel-empty? r) '()]
           [else
            (for ([v cols]) (unless (memq v (rel-vars r)) (query-error "~a is not bound" v)))
-           (dedupe (project-rows r cols))]))
+           (if (= (length cols) (length (rel-vars r)))
+               (project-rows r cols)
+               (dedupe (project-rows r cols)))]))
   (define cpos (pos-of cols))
-  (define (col tuple v) (vector-ref tuple (hash-ref cpos v)))
+  (define (ix v) (hash-ref cpos v))
   (define (value-of e tuple)
     (match e
-      [(fvar v) (col tuple v)]
+      [(fvar v) (vector-ref tuple (ix v))]
       [(fpull v p)
-       (define pat (if (var? p) (col tuple p) p))
-       (or (pull (source c '$) pat (col tuple v)) nil)]))
+       (define pat (if (var? p) (vector-ref tuple (ix p)) p))
+       (or (pull (source c '$) pat (vector-ref tuple (ix v))) nil)]))
   (cond
     [(not (ormap fagg? elems))
-     (dedupe (for/list ([t tuples]) (for/list ([e elems]) (value-of e t))))]
+     (define rows (for/list ([t tuples]) (for/list ([e elems]) (value-of e t))))
+     ;; the find elements are fewer than the columns only when :with or a pull pattern adds some
+     (if (= (length elems) (length cols)) rows (dedupe rows))]
     [else
-     (define group-elems (filter (lambda (e) (not (fagg? e))) elems))
+     (define group-ixs (for*/list ([e elems] #:unless (fagg? e) [v (find-element-vars e)]) (ix v)))
+     (define key-of
+       (match group-ixs
+         ['() (lambda (t) #t)]
+         [(list i) (lambda (t) (vector-ref t i))]
+         [is (lambda (t) (for/list ([i is]) (vector-ref t i)))]))
      (define groups (make-hash))
      (define order '())
      (for ([t tuples])
-       (define k (for/list ([e group-elems]) (map (lambda (v) (col t v)) (find-element-vars e))))
-       (unless (hash-has-key? groups k) (set! order (cons k order)))
-       (hash-update! groups k (lambda (l) (cons t l)) '()))
+       (define k (key-of t))
+       (define old (hash-ref groups k #f))
+       (if old
+           (hash-set! groups k (cons t old))
+           (begin (set! order (cons k order)) (hash-set! groups k (list t)))))
      (for/list ([k (reverse order)])
        (define ts (reverse (hash-ref groups k)))
        (define rep (car ts))
        (for/list ([e elems])
          (match e
            [(fagg 'aggregate (list f-var x))
-            (define f (col rep f-var))
-            (f (map (lambda (t) (col t x)) ts))]
+            (define f (vector-ref rep (ix f-var)))
+            (define i (ix x))
+            (f (map (lambda (t) (vector-ref t i)) ts))]
            [(fagg (and name (or 'argmax 'argmin)) (list (? var? key) (? var? x)))
             ;; the greatest (smallest) key wins; on a tie, the greatest (smallest) x
-            (define pairs (map (lambda (t) (cons (col t key) (col t x))) ts))
+            (define ki (ix key))
+            (define xi (ix x))
             (define (better? p q)
-              (define c (value-compare (car p) (car q)))
-              (define c* (if (zero? c) (value-compare (cdr p) (cdr q)) c))
+              (define c (value-compare (vector-ref p ki) (vector-ref q ki)))
+              (define c* (if (zero? c) (value-compare (vector-ref p xi) (vector-ref q xi)) c))
               (if (eq? name 'argmax) (> c* 0) (< c* 0)))
-            (cdr (for/fold ([best (car pairs)]) ([p (cdr pairs)]) (if (better? p best) p best)))]
+            (vector-ref (for/fold ([best rep]) ([t (cdr ts)]) (if (better? t best) t best)) xi)]
+           [(fagg 'count (list (? var?))) (length ts)]
            [(fagg name args)
-            (define x (last args))
+            (define i (ix (last args)))
             (define extra (for/list ([a (drop-right args 1)])
                             (if (var? a)
                                 (hash-ref (ctx-consts c) a (lambda () (query-error "~a is not an input" a)))
                                 a)))
-            (apply (agg-fn c name) (map (lambda (t) (col t x)) ts) extra)]
+            (apply (agg-fn c name) (map (lambda (t) (vector-ref t i)) ts) extra)]
            [_ (value-of e rep)])))]))
 
 (define (shape qy rows)
@@ -823,6 +872,12 @@
                              (define got (drive c scan rest base e v (list (cons kvar k)) keep-vars want))
                              (and got (loop (cdr keys) (append got acc)))])))]
                   [(not (= 1 (rel-n start))) #f]
+                  ;; reading a whole attribute in order: only when the query keeps many of its entries
+                  ;; (a tuple read above covers only its keys' own entries, so it needs no such check)
+                  [(not (worth-reading-in-order? c d where start a want))
+                   (trace! c "~a: the ordinary plan is smaller than reading ~a in order"
+                           (clause->string pat) (edn->string a))
+                   #f]
                   [else
                    (define got (drive c (lambda (proc) (db-range-for-each d a lo hi desc? proc))
                                       rest start e v '() keep-vars want))
@@ -830,6 +885,25 @@
                            (string-join (map clause->string (cons pat used)) " ") (edn->string a)
                            (if desc? 'desc 'asc))
                    (and got (make-rel keep-vars got))]))))))
+
+;; Reading in order needs about want × total / G entries, where G is what the
+;; whole query gives and total what the attribute holds; the ordinary plan
+;; costs about G.  G comes from the planner's own estimates, played through
+;; without running anything.  (The budget in `drive` still catches a wrong guess.)
+(define (worth-reading-in-order? c d where start a want)
+  (define total (max 1 (db-attr-count d a)))
+  (define g
+    (let loop ([pending (filter (lambda (cl) (or (c-pattern? cl) (c-rule? cl) (c-or? cl))) where)]
+               [rows (max 1 (rel-n start))]
+               [bound (list->seteq (rel-vars start))])
+      (cond
+        [(null? pending) rows]
+        [else
+         (define cl (argmin (lambda (cl) (cost c cl rows bound where)) pending))
+         (loop (remq cl pending)
+               (max 1 (cost c cl rows bound where))
+               (set-union bound (list->seteq (clause-vars cl))))])))
+  (> (* g g) (* (max 1 want) total)))
 
 ;; The rows (over keep-vars) of the first entries of scan that pass `rest`,
 ;; enough for `want` and every row tied with the last; #f when over budget.

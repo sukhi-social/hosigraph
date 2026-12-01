@@ -24,7 +24,8 @@
 
 ;; views: a box of hasheq attr -> sorted view (sorted.rkt), made when first asked for
 ;; ids: 'uuidv7 (new entities get a UUIDv7) or 'long (new entities get the next integer)
-(struct db (schema eav ave cnt max-eid max-tx cache views ids))
+;; ecnt: a -> how many entities have a value of a (for "values per entity")
+(struct db (schema eav ave cnt max-eid max-tx cache views ids ecnt))
 (struct tx-report (db-before db-after tx-data tempids))
 
 ;; "No value here": unbound in a match, so #f and nil stay ordinary values.
@@ -60,7 +61,7 @@
 
 (define (empty-db [schema #hash()] #:ids [ids 'uuidv7])
   (unless (memq ids '(uuidv7 long)) (raise-argument-error 'empty-db "'uuidv7 or 'long" ids))
-  (db (for/hash ([(k v) schema]) (values k v)) #hash() #hash() #hash() 0 1 (box #f) (box (hasheq)) ids))
+  (db (for/hash ([(k v) schema]) (values k v)) #hash() #hash() #hash() 0 1 (box #f) (box (hasheq)) ids #hash()))
 (define (db-id-kind d) (db-ids d))
 
 ;; ---------------------------------------------------------------- reading
@@ -143,7 +144,7 @@
        [(known? e) (length (db-values d e a))]
        [(known? v) (hash-count (hash-ref (hash-ref (db-ave d) a #hash()) v #hash()))]
        [(and (eq? e 'bound) (eq? v 'bound)) (min 1 n)]
-       [(eq? e 'bound) (if (zero? n) 0 (max 1 (/ n ents)))]
+       [(eq? e 'bound) (if (zero? n) 0 (max 1 (/ n (max 1 (hash-ref (db-ecnt d) a 1)))))]
        [(eq? v 'bound) (if (zero? n) 0 (max 1 per-e))]
        [else n])]
     [(known? e) (for/sum ([(a vs) (hash-ref (db-eav d) e #hash())]) (hash-count vs))]
@@ -187,6 +188,9 @@
                            [eav (h3-set (db-eav d) e a v tx)]
                            [ave (h3-set (db-ave d) a v e tx)]
                            [cnt (hash-update (db-cnt d) a add1 0)]
+                           [ecnt (if (zero? (hash-count (hash-ref (hash-ref (db-eav d) e #hash()) a #hash())))
+                                     (hash-update (db-ecnt d) a add1 0)
+                                     (db-ecnt d))]
                            [max-eid (if (exact-integer? e) (max (db-max-eid d) e) (db-max-eid d))]
                            [cache (box #f)]
                            [views (box (update-view d a (lambda (w) (view-add w v e))))])
@@ -200,6 +204,10 @@
                            [ave (h3-remove (db-ave d) a v e)]
                            [cnt (let ([n (sub1 (hash-ref (db-cnt d) a 0))])
                                   (if (zero? n) (hash-remove (db-cnt d) a) (hash-set (db-cnt d) a n)))]
+                           [ecnt (if (= 1 (hash-count (hash-ref (hash-ref (db-eav d) e #hash()) a #hash())))
+                                     (let ([n (sub1 (hash-ref (db-ecnt d) a 0))])
+                                       (if (zero? n) (hash-remove (db-ecnt d) a) (hash-set (db-ecnt d) a n)))
+                                     (db-ecnt d))]
                            [cache (box #f)]
                            [views (box (update-view d a (lambda (w) (view-remove w v e))))])
               (datom e a v tx #f))))
