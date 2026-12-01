@@ -1011,13 +1011,14 @@ pad6 n = let s = show n in replicate (6 - length s) '0' ++ s
 -- a Delete takes out that very value, if it is there.  In the backfill tests "t/many" is the one attribute of
 -- cardinality many; "t/one" and "t/loose" (which the schema does not know) are cardinality one.
 forwardFacts :: [Event] -> S.Set Fact
-forwardFacts = foldl' step S.empty
-  where
-    step s e = case evKind e of
-      KCreate | a == "t/many" -> S.insert f s
-              | otherwise     -> S.insert f (S.filter (\(i', a', _) -> (i', a') /= (i, a)) s)
-      KDelete                 -> S.delete f s
-      where f@(i, a, _) = (evId e, evAttr e, evVal e)
+forwardFacts = foldl' forwardStep S.empty
+
+forwardStep :: S.Set Fact -> Event -> S.Set Fact
+forwardStep s e = case evKind e of
+  KCreate | a == "t/many" -> S.insert f s
+          | otherwise     -> S.insert f (S.filter (\(i', a', _) -> (i', a') /= (i, a)) s)
+  KDelete                 -> S.delete f s
+  where f@(i, a, _) = (evId e, evAttr e, evVal e)
 
 backfillSchema :: Schema
 backfillSchema = M.fromList [("t/one", attr TLong), ("t/many", many (attr TLong))]
@@ -1208,6 +1209,28 @@ pureTests =
         let flat = concat (backSteps (splitBy sizes (reverse evs)))
         in conjoin [ length flat === S.size (S.fromList flat)       -- a fact is put in once, and never taken out: what a step gives is final
                    , S.fromList flat === forwardFacts evs ])
+
+  , ("live backfill: writes folded forward between any two steps give, at every moment, a part of now, and at the end all of it (QuickCheck)", prop 3000 $
+      forAll genBackEvents $ \evs -> forAll (choose (0, length evs)) $ \cut -> forAll (listOf (choose (1, 6))) $ \sizes ->
+        forAll (listOf (choose (0, 4))) $ \liveSizes ->
+          let (past, live) = splitAt cut evs
+              steps = splitBy sizes (reverse past)
+              writes = splitBy liveSizes live
+              -- between the steps (and before the first, and after the last), the next writes come in
+              run held b done ws sts = case (ws, sts) of
+                ([], [])       -> [(held, done)]
+                (w : ws', _) | odd (length ws + length sts) || null sts ->
+                  let held' = foldl' forwardStep held w
+                  in (held, done) : run held' (backForward backfillSchema b w) (done ++ w) ws' sts
+                (_, st : sts') ->
+                  let (fs, b') = backStep backfillSchema b st
+                  in (held, done) : run (S.union held (S.fromList fs)) b' done ws sts'
+                (_ : _, [])    -> error "not reached: the writes go first when no step is left"
+              moments = run S.empty emptyBack past writes steps
+              (final, _) = last moments
+          in conjoin ([ counterexample ("moment " ++ show n) (property (held `S.isSubsetOf` forwardFacts done))
+                      | (n, (held, done)) <- zip [0 :: Int ..] moments ]
+                      ++ [ final === forwardFacts evs ]))
 
   , ("backfill: an older event does not override a newer one; a Delete holds back the older Create; one that takes out nothing does nothing", do
       let e s k a v = Event s k 10 a (VInt v)
@@ -3641,6 +3664,152 @@ hosiTests be =
         checkEq "one step: the log" [(0, 1)] [ (bfIndex st, bfCount st) | (st, _) <- stages ]
         checkEq "its month is complete at once" (Coverage (2026, 11) [(2026, 11)] []) cov
         checkEq "and the later update is the one held" (M.fromList [(a, M.fromList [("person/age", [VInt 2]), ("person/name", [VStr "A"])])]) final)
+
+  , ("live backfill: writes and a seal between every two steps; every step holds a part of now, the last all of it; then it is swapped in", withTmp $ \dir -> do
+      (clk, clock) <- newClock oct18
+      withHosiCfg ((cfgWith clock) { hcSealEvents = 1000 }) dir $ \h -> do
+        ids0@[a, b, c, d, e, f] <- backfillWorld h clk
+        lb <- startLiveBackfill h (2026, 10)
+        newOnes <- newIORef []
+        let k = liveBackfillKhana lb
+            -- what changes meanwhile: entities whose Create is not read yet, an update of a value the backfill has not seen,
+            -- a delete of a value it has not read yet (the older Create must stay out), a many value added and taken out
+            writesAt :: Int -> IO ()
+            writesAt n = case n of
+              0 -> do _ <- write h [Create (Id a) "person/age" (Lit (VInt 12))]           -- newer than the 11 in the log
+                      _ <- write h [Delete (Id c) "person/tag" (Lit (VStr "t"))]         -- c's tag is in a chunk not read yet
+                      pure ()
+              1 -> do _ <- write h [Create (Id d) "person/tag" (Lit (VStr "u")), Create (Id d) "person/tag" (Lit (VStr "w"))]
+                      g <- person h "G" 8                                                -- a new entity, whole from the start
+                      modifyIORef newOnes (g :)
+                      _ <- seal h                                                        -- the tail goes into chunks the backfill did not plan
+                      pure ()
+              2 -> do _ <- write h [Delete (Id d) "person/tag" (Lit (VStr "u"))]
+                      _ <- write h [Delete (Id b) "person/name" (Lit (VStr "B"))]       -- b's name, read only at the last step
+                      _ <- write h [Create (Id e) "person/age" (Lit (VInt 50))]
+                      pure ()
+              _ -> do _ <- write h [Create (Id f) "person/tag" (Lit (VStr (T.pack ("s" ++ show n))))]
+                      pure ()
+            scoped m = M.filterWithKey (\i _ -> idMonth i >= (2026, 10)) m
+            loop n = do
+              writesAt n
+              ids <- (ids0 ++) <$> readIORef newOnes
+              now <- scoped <$> entitiesOf h ids
+              held <- M.fromList <$> mapM (\i -> (,) i <$> khanaEntity k i) ids
+              check ("before step " ++ show n ++ ": the backfill holds only what now holds")
+                (and [ v `elem` M.findWithDefault [] at (now M.! i) | (i, es) <- M.toList held, (at, vs) <- M.toList es, v <- vs ])
+              cov <- liveBackfillCoverage lb
+              forM_ [ i | i <- ids, idMonth i `elem` cvComplete cov ] $ \i ->
+                checkEq ("before step " ++ show n ++ ": an entity of a complete month is whole") (now M.! i) (held M.! i)
+              r <- liveBackfillStep lb
+              case r of
+                Nothing -> pure n
+                Just st -> do
+                  checkEq "steps come in order" n (bfIndex st)
+                  checkEq "the facts held count the writes folded in too" (bfFactsHeld st) . length =<< khanaDatoms k
+                  loop (n + 1)
+        nSteps <- loop 0
+        check "there was more than one step" (nSteps > 2)
+        ids <- (ids0 ++) <$> readIORef newOnes
+        now <- entitiesOf h ids
+        held <- M.fromList <$> mapM (\i -> (,) i <$> khanaEntity k i) ids
+        checkEq "read to the end, it holds what now holds" now held
+        checkEq "c's tag stayed out (the Delete came meanwhile)" Nothing (M.lookup "person/tag" (held M.! c))
+        checkEq "a's age is the one written meanwhile" (Just [VInt 12]) (M.lookup "person/age" (held M.! a))
+        checkEq "nothing pending" True . cvQueryable =<< liveBackfillCoverage lb
+        checkEq "whole" True =<< liveBackfillWhole lb
+        swapInBackfill lb
+        checkEq "it is gone from beside the world" False =<< doesPathExist (liveBackfillDir lb)
+        checkEq "and so is the place of the live backfills" False =<< doesPathExist (liveBackfillRoot h)
+        checkEq "the world's khana, swapped, agrees with the events" [] =<< verify h
+        checkEq "and answers as before" now =<< entitiesOf h ids
+        _ <- write h [Create (Id a) "person/age" (Lit (VInt 13))]
+        checkEq "writes go on into it" (Just [VInt 13]) =<< ageOf h a
+        checkEq "after a write too" [] =<< verify h
+        -- and it was stamped as a whole khana: an open takes it as it is
+        stBefore <- stats h
+        checkEq "folded up to the last event" (stNextSeq stBefore - 1) (stFoldedSeq stBefore)
+        return ())
+
+  , ("live backfill: erase, clean and freeze wait for it; one from a later month is never whole; letting it go leaves the world as it was", withTmp $ \dir -> do
+      (clk, clock) <- newClock oct18
+      withHosiCfg ((cfgWith clock) { hcColdAfterMs = Just 86400000 }) dir $ \h -> do
+        [a, _, c, _, _, _] <- backfillWorld h clk
+        lb <- startLiveBackfill h (2026, 11)
+        r0 <- try (startLiveBackfill h (2026, 10))
+        case r0 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right _ -> throwIO (userError "a second live backfill should be refused")
+        let refused what act = do
+              r <- try act
+              case r of
+                Left (BadArgument _) -> pure ()
+                Left x -> throwIO x
+                Right _ -> throwIO (userError (what ++ " should be refused while a live backfill runs"))
+        refused "erase" (void (erase h [EraseIds [c]]))
+        refused "clean" (void (clean h defaultCleanOptions))
+        writeIORef clk (dec05 + 30 * 86400000)
+        refused "freeze" (void (freeze h defaultFreezeOptions))
+        let drain = liveBackfillStep lb >>= maybe (pure ()) (const drain)
+        drain
+        checkEq "read to the end, nothing pending" True . cvQueryable =<< liveBackfillCoverage lb
+        checkEq "but October was left out: not whole" False =<< liveBackfillWhole lb
+        r1 <- try (swapInBackfill lb)
+        case r1 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right _ -> throwIO (userError "a backfill that left out a month should not be swapped in")
+        checkEq "a is not in it (created in October)" M.empty =<< khanaEntity (liveBackfillKhana lb) a
+        abandonLiveBackfill lb
+        abandonLiveBackfill lb
+        checkEq "its khana is gone" False =<< doesPathExist (liveBackfillDir lb)
+        r2 <- try (liveBackfillStep lb)
+        case r2 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right _ -> throwIO (userError "a let-go backfill should not step")
+        _ <- erase h [EraseIds [c]]
+        _ <- freeze h defaultFreezeOptions
+        checkEq "erase and freeze go on once it is let go of" [] =<< verify h
+        -- one whose handle is lost is let go of through the Hosi, and then another can start
+        lb2 <- startLiveBackfill h (2026, 10)
+        check "every run has a directory of its own" (liveBackfillDir lb2 /= liveBackfillDir lb)
+        abandonLiveBackfillOf h
+        abandonLiveBackfillOf h
+        checkEq "let go of through the Hosi" False =<< doesPathExist (liveBackfillDir lb2)
+        r3 <- try (backfillSince h (liveBackfillRoot h </> "mine") (2026, 10) (\_ _ -> pure ()))
+        case r3 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right (k3, _) -> closeKhana k3 >> throwIO (userError "backfillSince should refuse the place of the live backfills")
+        _ <- erase h [EraseIds [a]]
+        -- one left open is let go of by closing the Hosi, and the next open does not find it
+        _ <- startLiveBackfill h (2026, 10)
+        pure ()
+      checkEq "closing let it go" False =<< doesPathExist (dir </> "live-backfill" </> "made-by-hosigraph-live-backfill")
+      -- a directory of that name that hosigraph did not make is left alone at open
+      createDirectoryIfMissing True (dir </> "live-backfill" </> "someone-elses")
+      withHosiCfg (cfgWith clock) dir $ \_ -> pure ()
+      checkEq "not ours: kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses")
+      -- and a live backfill does not claim it: it is refused, and the directory stays as it was
+      withHosiCfg (cfgWith clock) dir $ \h -> do
+        r4 <- try (startLiveBackfill h (2026, 10))
+        case r4 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right _ -> throwIO (userError "a live backfill should not start in a directory hosigraph did not make")
+        checkEq "no mark was written" False =<< doesFileExist (dir </> "live-backfill" </> "made-by-hosigraph-live-backfill")
+        -- backfillSince refuses the place of the live backfills by a relative path or a symbolic link too
+        createDirectoryIfMissing True (dir </> "alias-parent")
+        createDirectoryLink (dir </> "live-backfill") (dir </> "alias-parent" </> "lb")
+        r5 <- try (backfillSince h (dir </> "alias-parent" </> "lb" </> "mine") (2026, 10) (\_ _ -> pure ()))
+        case r5 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right (k5, _) -> closeKhana k5 >> throwIO (userError "backfillSince should see through a symbolic link")
+        removeDirectoryLink (dir </> "alias-parent" </> "lb")
+      checkEq "still kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses"))
 
   , ("backfill refuses a directory that exists, and removes its own when a step fails", withTmp $ \dir -> do
       (clk, clock) <- newClock oct18

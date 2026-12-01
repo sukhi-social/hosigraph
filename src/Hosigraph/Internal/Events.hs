@@ -43,6 +43,8 @@ module Hosigraph.Internal.Events
   , history, historyTrace, historyTraceAfter, LookupTrace(..), Probe(..)
     -- * For whoever folds the events into "now"
   , lastSeq, eventsAfter, eventsAfterEach, BackStage(..), eventsBackEach, tailBatches, resetTailTo
+    -- * Reading newest first, a step at a time, while writes go on
+  , BackPlan(..), backPlan, readBackGroup, holdChunks, releaseChunks, chunksHeld
     -- * Checking
   , verifyEvents, EventsStats(..), eventsStats
   ) where
@@ -159,6 +161,7 @@ data Events = Events
   , xRewrite  :: MVar ()                       -- ^ one 'rewriteErased' (or 'freezeUnit') at a time (it works outside 'xLock', and two would write the same scratch directory)
   , xStamps   :: IORef (M.Map (Kind, Month) Stamp)   -- ^ when each unit was last read and written; empty, and never touched, unless 'ecColdAfterMs' is set
   , xWorldLock :: WorldLock                    -- ^ held from the open to 'closeEvents': nobody else may open this directory meanwhile
+  , xHeld     :: IORef Int                     -- ^ how many readers still have to read the chunks they planned ('holdChunks'): while any does, no chunk is retired
   }
 
 chunksDir :: Events -> FilePath
@@ -244,7 +247,7 @@ openHeld held cfg dir = do
   stamps <- loadStamps cfg dir mf
   Events dir cfg <$> newMVar () <*> newIORef mf <*> pure tl <*> newIORef (fromBatches now batches)
                 <*> newIORef (lastS + 1) <*> pure gen <*> newIORef emptyReaderCache <*> newIORef M.empty
-                <*> newIORef erased <*> newMVar () <*> newIORef stamps <*> pure held
+                <*> newIORef erased <*> newMVar () <*> newIORef stamps <*> pure held <*> newIORef 0
 
 -- | Close, and let go of the world: it is the last thing a closer does (a khana that is still open, and that
 -- the caller closes, must be closed before this, or another opener could start on top of it).
@@ -532,6 +535,7 @@ ownedBy k attrs owners (lo, hi)
 -- it the generation (see 'Hosigraph.erase').
 eraseNow :: Events -> Erase.EraseSet -> IO EraseDone
 eraseNow k set0 = do
+  refuseWhileHeld k "erase"
   sealed <- sealNow k
   mf <- readIORef (xManifest k)
   erased <- readIORef (xErased k)
@@ -615,7 +619,7 @@ data RewriteDone = RewriteDone
 -- erased id whose record is gone): the id is a bare number that points at nothing.
 rewriteErased :: Events -> Int -> IO RewriteDone
 rewriteErased k limit = withMVar (xRewrite k) $ \_ -> do
-  mf <- withEventsLock k (readIORef (xManifest k))
+  mf <- withEventsLock k (refuseWhileHeld k "clean" >> readIORef (xManifest k))
   results <- forM (take limit [ c | c <- mfChunks mf, isJust (ceErase c) ]) (rewriteOne k)
   left <- length . filter (isJust . ceErase) . mfChunks <$> withEventsLock k (readIORef (xManifest k))
   pure (RewriteDone [ r | Right r <- results ] [ n | Left n <- results ] left)
@@ -644,7 +648,8 @@ rewriteOne k old = do
       if stillThere then removePathForcibly scratch >> throwIO e else giveUp
     Right result -> withEventsLock k $ do
       now <- readIORef (xManifest k)
-      if old `notElem` mfChunks now then giveUp else do          -- same entry, same record: nobody erased more of it, nobody dropped it
+      held <- chunksHeld k
+      if old `notElem` mfChunks now || held then giveUp else do  -- same entry, same record: nobody erased more of it, nobody dropped it (and nobody holds the chunks)
         let name = chunkName (mfNextChunk now) (ceKind old) (ceMonth old)
             newEntry = fmap (\(info, fs) -> (entryFromInfo name info fs) { ceTier = ceTier old }) result
         forM_ result $ \_ -> renameDirectory scratch (chunksDir k </> name) >> syncDir (chunksDir k)
@@ -685,7 +690,7 @@ data FreezeDone = FreezeDone
 -- Whatever the world held, a 'history' asked before and after has the same answer; only where it is found changes.
 freezeUnit :: Events -> (Kind, Month) -> IO FreezeDone
 freezeUnit k unit@(kind, month) = withMVar (xRewrite k) $ \_ -> do
-  (mf, erased) <- withEventsLock k ((,) <$> readIORef (xManifest k) <*> readIORef (xErased k))
+  (mf, erased) <- withEventsLock k (refuseWhileHeld k "freeze" >> ((,) <$> readIORef (xManifest k) <*> readIORef (xErased k)))
   let olds    = [ c | c <- mfChunks mf, ceKind c == kind, ceMonth c == month, ceTier c == "hot" ]
       scratch = chunksDir k </> (".freeze-" ++ kindName kind ++ "-" ++ showMonth month)
       giveUp  = removePathForcibly scratch >> pure (FreezeDone unit [] Nothing True)
@@ -709,7 +714,8 @@ freezeUnit k unit@(kind, month) = withMVar (xRewrite k) $ \_ -> do
         if stillThere then removePathForcibly scratch >> throwIO e else giveUp
       Right result -> withEventsLock k $ do
         now <- readIORef (xManifest k)
-        if any (`notElem` mfChunks now) olds then giveUp else do
+        held <- chunksHeld k
+        if any (`notElem` mfChunks now) olds || held then giveUp else do
           let name     = chunkName (mfNextChunk now) kind month
               newEntry = fmap (\(info, fs) -> (entryFromInfo name info fs) { ceTier = "cold" }) result
               oldNames = map ceName olds
@@ -1044,22 +1050,68 @@ data BackStage = BackStage
 -- whole reading (a chunk that goes away halfway would be a 'Corrupt').
 eventsBackEach :: Events -> Month -> (BackStage -> IO ()) -> IO ()
 eventsBackEach k since each = do
-  mf <- readIORef (xManifest k)
-  erased <- readIORef (xErased k)
-  batches <- tailBatches k
-  let inScope = [ c | c <- mfChunks mf, ceMonth c >= since ]
-      tailEvs = sortOn (Down . evSeq) [ e | b <- batches, e <- b, idMonth (evId e) >= since ]
-      left0   = M.unionWith (+) (M.fromListWith (+) [ (ceMonth c, 1) | c <- inScope ])
-                                (M.fromListWith (+) [ (idMonth (evId e), 0) | e <- tailEvs ])
-      groups  = reverse (seqGroups 0 inScope)
-      total   = 1 + length groups
-  each (BackStage 0 total tailEvs left0)
+  plan <- backPlan k since
+  let groups = bpGroups plan
+      total  = 1 + length groups
+  each (BackStage 0 total (bpTail plan) (bpLeft plan))
   foldM_ (\left (n, g) -> do
-            evs <- readGroup k erased 0 g
+            evs <- readBackGroup k g
             let left' = foldl (\m c -> M.adjust (subtract 1) (ceMonth c) m) left g
-            each (BackStage n total (reverse evs) left')
+            each (BackStage n total evs left')
             pure left')
-         left0 (zip [1 ..] groups)
+         (bpLeft plan) (zip [1 ..] groups)
+
+-- | What a newest-first reading up to a month will read, taken at one moment (with the lock held): the unsealed tail as it
+-- is then, and the sealed groups of the manifest as it is then.  A reading that lets writes in between its steps reads
+-- exactly this, and nothing written after (whoever reads it takes those from the writes themselves).
+data BackPlan = BackPlan
+  { bpLastSeq :: Word64           -- ^ the last event of the world when the plan was made: every event the plan reads is at or below it
+  , bpTail    :: [Event]          -- ^ the unsealed events of entities created in the month or after, newest first
+  , bpGroups  :: [[ChunkEntry]]   -- ^ the sealed groups (chunks whose seq ranges overlap) of those months, the newest group first
+  , bpLeft    :: M.Map Month Int  -- ^ for each month read: how many of its chunks there are (as 'bsLeft' at step 0)
+  , bpOutside :: Bool             -- ^ the world has events of entities created before the month (in a chunk or in the tail): the reading leaves them out
+  }
+
+-- | Make a 'BackPlan'.  Call it with the lock held.
+backPlan :: Events -> Month -> IO BackPlan
+backPlan k since = do
+  mf <- readIORef (xManifest k)
+  batches <- tailBatches k
+  lastS <- lastSeq k
+  let allTail  = [ e | b <- batches, e <- b ]
+      inScope  = [ c | c <- mfChunks mf, ceMonth c >= since ]
+      tailEvs  = sortOn (Down . evSeq) [ e | e <- allTail, idMonth (evId e) >= since ]
+      left0    = M.unionWith (+) (M.fromListWith (+) [ (ceMonth c, 1) | c <- inScope ])
+                                 (M.fromListWith (+) [ (idMonth (evId e), 0) | e <- tailEvs ])
+      outside  = any (\c -> ceMonth c < since) (mfChunks mf) || any (\e -> idMonth (evId e) < since) allTail
+  pure (BackPlan lastS tailEvs (reverse (seqGroups 0 inScope)) left0 outside)
+
+-- | The events of one group of a 'BackPlan', newest first, without the erased ones.  Call it with the lock held, and
+-- with the chunks held ('holdChunks') if the lock was let go of since the plan was made: a chunk that was retired
+-- meanwhile would be a 'Corrupt'.
+readBackGroup :: Events -> [ChunkEntry] -> IO [Event]
+readBackGroup k g = do
+  erased <- readIORef (xErased k)
+  reverse <$> readGroup k erased 0 g
+
+-- | Say that a reader has planned chunks it will read later, with the lock let go of in between: until 'releaseChunks',
+-- no chunk is retired.  An erase, and the start of a 'rewriteErased' or a 'freezeUnit', are refused ('BadArgument'); a
+-- rewrite or a freeze that was already under way gives up at its commit point, as when the world changes under it.
+-- Call both with the lock held.
+holdChunks :: Events -> IO ()
+holdChunks k = modifyIORef' (xHeld k) (+ 1)
+
+releaseChunks :: Events -> IO ()
+releaseChunks k = modifyIORef' (xHeld k) (\n -> max 0 (n - 1))
+
+-- | Whether a reader holds the chunks ('holdChunks').
+chunksHeld :: Events -> IO Bool
+chunksHeld k = (> 0) <$> readIORef (xHeld k)
+
+refuseWhileHeld :: Events -> String -> IO ()
+refuseWhileHeld k what = do
+  held <- chunksHeld k
+  when held $ throwIO (BadArgument (what ++ ": a live backfill is reading the chunks; finish it (swap it in) or let it go first.  Nothing was touched"))
 
 -- | The unsealed batches, oldest first.  One batch = one 'record' = all or nothing.
 tailBatches :: Events -> IO [[Event]]

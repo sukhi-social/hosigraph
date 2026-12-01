@@ -38,7 +38,7 @@ module Hosigraph.Internal.Khana
   , KhanaRuntime, newKhanaRuntime, newKhanaRuntimeWith, closeKhanaRuntime
   , Tokenizer(..)
   , metaEntity, foldedSeqAttr, eraseGenAttr, schemaMarkAttr, schemaMark, schemaMarkIn, khanaSchema
-  , forReplay, openKhana, closeKhana, foldedSeq, khanaStanding, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
+  , forReplay, openKhana, closeKhana, foldedSeq, setFoldedSeq, khanaStanding, applyEvents, applyForward, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
   , khanaFoldedAndCount
     -- * Erasing
   , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
@@ -322,6 +322,18 @@ applyEvents _ [] = pure ()
 applyEvents k evs = case k of
   DtlvKhana d     -> dtlvTransact d (map eventToDtlv evs ++ [DAdd metaEntity foldedSeqAttr marker])
   where marker = VInt (fromIntegral (maximum (map evSeq evs)))
+
+-- | Fold newer events into a backfilled khana, in one transaction, /without/ moving the folded seq: a backfill carries
+-- none until it is whole ('setFoldedSeq'), so an open never takes it for a whole khana.
+applyForward :: Khana -> [Event] -> IO ()
+applyForward _ [] = pure ()
+applyForward k evs = case k of
+  DtlvKhana d -> dtlvTransact d (map eventToDtlv evs)
+
+-- | Say that this khana holds every event up to this seq: for a backfilled khana that has become whole.
+setFoldedSeq :: Khana -> Word64 -> IO ()
+setFoldedSeq k n = case k of
+  DtlvKhana d -> dtlvTransact d [ DAdd metaEntity foldedSeqAttr (VInt (fromIntegral n)) ]
 
 -- | How the 'Corrupt' that 'applyBatched' throws begins (a caller can tell this refusal from other kinds of 'Corrupt').
 foldRefused :: String

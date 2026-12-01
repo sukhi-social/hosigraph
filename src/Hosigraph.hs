@@ -32,6 +32,9 @@ module Hosigraph
     -- * Backfill snapshots
   , Coverage(..), cvQueryable, BackfillStage(..), Snapshot, closeSnapshot, backfillSince
   , snapshotGetEntity, snapshotGetEntities, snapshotEntityExists, snapshotQuery, snapshotQueryMany, snapshotQueryCells, snapshotQueryCellsMany
+    -- * Live backfill (experimental): read the past newest first while writes go on, then swap it in
+  , LiveBackfill, startLiveBackfill, liveBackfillStep, liveSnapshot, liveBackfillCoverage, liveBackfillWhole
+  , swapInBackfill, abandonLiveBackfill, abandonLiveBackfillOf
     -- * Re-exported schema vocabulary
   , Keyword(..), Schema, attr, ref, many, identity, uniqueValue, tuple, fulltext, ValueType(..)
   , HosiError(..)
@@ -898,6 +901,53 @@ backfillSince h dir since each = do
   let make k = Snapshot k schema pk (snapshotResolveValues k pk forwards) backs
   (k, cov) <- Raw.backfillSince (hRaw h) dir since (\stage khana -> each stage (make khana))
   pure (make k, cov)
+
+-- | A live backfill ('Raw.startLiveBackfill'), with its khana as a public 'Snapshot'.  The snapshot is read while the
+-- backfill goes on, and the writes are folded into it as they commit; it is closed when the backfill is swapped in or let go of.
+data LiveBackfill = LiveBackfill
+  { liveRaw      :: Raw.LiveBackfill
+  , liveSnapshot :: Snapshot   -- ^ the backfill's khana as it is now: do not close it ('abandonLiveBackfill' does)
+  }
+
+-- | Start reading the entities created in @since@ or after, newest first, into a khana beside the world's
+-- ('Raw.liveBackfillDir').  Nothing is read until the first 'liveBackfillStep'; writes go on as usual, and each one that
+-- commits is folded into the backfill too.  While it is under way, 'erase', 'clean' and 'freeze' are refused.
+startLiveBackfill :: Hosi -> Month -> IO LiveBackfill
+startLiveBackfill h since = do
+  let schema = Raw.hSchema (hRaw h)
+      pk = primaryKey h
+      limit = hcPrimaryIdCacheEntries (Raw.hCfg (hRaw h))
+  -- everything that could fail is done before the backfill starts: after it, only the handle is made
+  backs <- newIORef (emptyLru limit)
+  forwards <- newIORef (emptyLru limit)
+  lb <- Raw.startLiveBackfill (hRaw h) since
+  let k = Raw.liveBackfillKhana lb
+  pure (LiveBackfill lb (Snapshot k schema pk (snapshotResolveValues k pk forwards) backs))
+
+-- | Read one more step (the log first, then the sealed groups from the newest to the oldest), holding the events lock for
+-- that step only.  'Nothing' when there is nothing left to read.
+liveBackfillStep :: LiveBackfill -> IO (Maybe BackfillStage)
+liveBackfillStep = Raw.liveBackfillStep . liveRaw
+
+liveBackfillCoverage :: LiveBackfill -> IO Coverage
+liveBackfillCoverage = Raw.liveBackfillCoverage . liveRaw
+
+-- | Every step is read and nothing was left out (it was started from the oldest month of the world): it can be swapped in.
+liveBackfillWhole :: LiveBackfill -> IO Bool
+liveBackfillWhole = Raw.liveBackfillWhole . liveRaw
+
+-- | Make a whole live backfill the world's khana.  'BadArgument' when it is not whole.
+swapInBackfill :: LiveBackfill -> IO ()
+swapInBackfill = Raw.swapInBackfill . liveRaw
+
+-- | Stop a live backfill and remove its khana; the world is not touched.
+abandonLiveBackfill :: LiveBackfill -> IO ()
+abandonLiveBackfill = Raw.abandonLiveBackfill . liveRaw
+
+-- | Let go of whatever live backfill this 'Hosi' has under way, without its handle (a 'startLiveBackfill' that was cancelled
+-- after the backfill had started, say).  Nothing under way: nothing happens.
+abandonLiveBackfillOf :: Hosi -> IO ()
+abandonLiveBackfillOf = Raw.abandonLiveBackfillOf . hRaw
 
 -- | What to erase, named publicly.  'EraseRange' is a creation-order span whose endpoints are
 -- public ids; the numeric range stays inside Raw.
