@@ -12,7 +12,7 @@ import Control.Exception (bracket, catch, throwIO)
 import Control.Monad (unless, when)
 import System.Directory (createDirectory, doesDirectoryExist, renameFile)
 import System.FilePath (dropTrailingPathSeparator, takeDirectory)
-import System.IO.Error (isAlreadyExistsError)
+import System.IO.Error (isAlreadyExistsError, isPermissionError)
 #if defined(mingw32_HOST_OS)
 import Data.Bits ((.|.))
 import System.Win32.File
@@ -82,7 +82,10 @@ createDirectoryDurable d0 = do
   unless there $ do
     when (parent /= d) (createDirectoryDurable parent)
     createDirectory d `catch` \e -> unless (isAlreadyExistsError e) (throwIO e)
-  when (parent /= d) (syncDir parent)
+  -- A directory that was there already may sit in a parent we may pass through and not read (a service account
+  -- under /var/lib, say); it opened before this sync was added, so it still does.  One we just made is synced strictly.
+  when (parent /= d) $
+    syncDir parent `catch` \e -> unless (there && isPermissionError e) (throwIO e)
 
 -- | The "write new, then swap" step: @tmp@ must already be fully written.
 -- fsync the new file, rename it over the target (atomic on POSIX), fsync the directory.
