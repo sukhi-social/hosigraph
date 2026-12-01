@@ -948,7 +948,8 @@ if whole then swapInBackfill lb else abandonLiveBackfill lb
 
 **A write that comes meanwhile** is newer than everything the backfill has read and everything it will read. So it is folded forward, the usual way (a Create of a one-valued attribute replaces, a Delete takes out),
 and it settles what it touches, as the newest word: an older event read later does not override it, and an older Create of a value it deleted is kept out.
-So at every moment the backfill holds a part of what the world's khana holds *now* (never something else), and when every step is read, all of it (for the entities of its months).
+So once a write has returned, and at every step, the backfill holds a part of what the world's khana holds *now* (never something else), and when every step is read, all of it (for the entities of its months).
+A read of `liveSnapshot` takes no lock: one made while a write is committing may see the backfill as it was just before that write.
 A property test checks this with writes between any two steps, against folding everything oldest first; a test on Datalevin checks it with writes and a `seal` between every two steps.
 
 **What is read** is fixed when it starts, under the lock: the log as it is then, and the chunks of the manifest as it is then. What is written after (and sealed after) comes in through the writes.
@@ -961,9 +962,9 @@ After that it is the khana: `getEntity`, `query` and writes use it, and an open 
 
 **What it is not.**
 
-* One at a time for each `Hosi` (a second `startLiveBackfill` is `BadArgument`). If the handle is lost (a `startLiveBackfill` cancelled after the backfill had started), `abandonLiveBackfillOf h` lets go of it. It lives in the world's directory (`khana-dtlv.backfill`) and not beyond its `Hosi`: closing the `Hosi` lets it go, and the next open removes what is left. It cannot be taken up again after a restart.
+* One at a time for each `Hosi` (a second `startLiveBackfill` is `BadArgument`). If the handle is lost (a `startLiveBackfill` cancelled after the backfill had started), `abandonLiveBackfillOf h` lets go of it. Each run has a directory of its own, under `live-backfill/` in the world's directory (`backfillSince` refuses a directory there). It does not outlive its `Hosi`: closing the `Hosi` lets it go, and the next open removes what is left (only if hosigraph made it: the directory holds a mark that says so). It cannot be taken up again after a restart.
 * One from a later month can be read to the end and asked, but never swapped in: the entities of the earlier months are not in it.
-* If folding a write into it fails (its khana does not answer), the write is not failed (it committed); the backfill is marked broken, and its next step says so (`Corrupt`). Let it go and start again.
+* If folding a write into it fails (its khana does not answer), the write is not failed (it committed); the backfill is marked broken, and its next step says so (`Corrupt`). `liveSnapshot` can still be read then, but it no longer follows the writes: let it go and start again.
 * A batch kept after a lost reply (`UncertainWrite`) is folded into it only once the world's khana has settled it.
 * `liveSnapshot` is closed when the backfill is swapped in or let go of: do not read it after.
 

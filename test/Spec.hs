@@ -3719,7 +3719,8 @@ hosiTests be =
         checkEq "nothing pending" True . cvQueryable =<< liveBackfillCoverage lb
         checkEq "whole" True =<< liveBackfillWhole lb
         swapInBackfill lb
-        checkEq "it is gone from beside the world" False =<< doesPathExist (liveBackfillDir h)
+        checkEq "it is gone from beside the world" False =<< doesPathExist (liveBackfillDir lb)
+        checkEq "and so is the place of the live backfills" False =<< doesPathExist (liveBackfillRoot h)
         checkEq "the world's khana, swapped, agrees with the events" [] =<< verify h
         checkEq "and answers as before" now =<< entitiesOf h ids
         _ <- write h [Create (Id a) "person/age" (Lit (VInt 13))]
@@ -3762,7 +3763,7 @@ hosiTests be =
         checkEq "a is not in it (created in October)" M.empty =<< khanaEntity (liveBackfillKhana lb) a
         abandonLiveBackfill lb
         abandonLiveBackfill lb
-        checkEq "its khana is gone" False =<< doesPathExist (liveBackfillDir h)
+        checkEq "its khana is gone" False =<< doesPathExist (liveBackfillDir lb)
         r2 <- try (liveBackfillStep lb)
         case r2 of
           Left (BadArgument _) -> pure ()
@@ -3772,15 +3773,25 @@ hosiTests be =
         _ <- freeze h defaultFreezeOptions
         checkEq "erase and freeze go on once it is let go of" [] =<< verify h
         -- one whose handle is lost is let go of through the Hosi, and then another can start
-        _ <- startLiveBackfill h (2026, 10)
+        lb2 <- startLiveBackfill h (2026, 10)
+        check "every run has a directory of its own" (liveBackfillDir lb2 /= liveBackfillDir lb)
         abandonLiveBackfillOf h
         abandonLiveBackfillOf h
-        checkEq "let go of through the Hosi" False =<< doesPathExist (liveBackfillDir h)
+        checkEq "let go of through the Hosi" False =<< doesPathExist (liveBackfillDir lb2)
+        r3 <- try (backfillSince h (liveBackfillRoot h </> "mine") (2026, 10) (\_ _ -> pure ()))
+        case r3 of
+          Left (BadArgument _) -> pure ()
+          Left x -> throwIO x
+          Right (k3, _) -> closeKhana k3 >> throwIO (userError "backfillSince should refuse the place of the live backfills")
         _ <- erase h [EraseIds [a]]
         -- one left open is let go of by closing the Hosi, and the next open does not find it
         _ <- startLiveBackfill h (2026, 10)
         pure ()
-      checkEq "closing let it go" False =<< doesPathExist (dir </> (khanaDirName be ++ ".backfill")))
+      checkEq "closing let it go" False =<< doesPathExist (dir </> "live-backfill" </> "made-by-hosigraph-live-backfill")
+      -- a directory of that name that hosigraph did not make is left alone at open
+      createDirectoryIfMissing True (dir </> "live-backfill" </> "someone-elses")
+      withHosiCfg (cfgWith clock) dir $ \_ -> pure ()
+      checkEq "not ours: kept" True =<< doesPathExist (dir </> "live-backfill" </> "someone-elses"))
 
   , ("backfill refuses a directory that exists, and removes its own when a step fails", withTmp $ \dir -> do
       (clk, clock) <- newClock oct18

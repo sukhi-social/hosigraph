@@ -90,7 +90,7 @@ module Hosigraph.Internal.Raw
   , Coverage(..), cvQueryable, BackfillStage(..), backfillSince
     -- ** Live backfill: read the past newest first while writes go on, and swap it in when it is whole
   , LiveBackfill, startLiveBackfill, liveBackfillStep, liveBackfillKhana, liveBackfillCoverage, liveBackfillWhole
-  , swapInBackfill, abandonLiveBackfill, abandonLiveBackfillOf, liveBackfillDir
+  , swapInBackfill, abandonLiveBackfill, abandonLiveBackfillOf, liveBackfillDir, liveBackfillRoot
     -- ** Words made by a tokenizer of the host (Japanese search, say)
   , Tokenizer(..), newKhanaRuntimeWith
   ) where
@@ -106,9 +106,10 @@ import           Data.Maybe (catMaybes, isJust, isNothing, listToMaybe, mapMaybe
 import qualified Data.Text as T
 import           Data.Time.Clock (UTCTime)
 import           Text.Read (readMaybe)
+import           Data.Unique (hashUnique, newUnique)
 import           Data.Word
 import           System.Directory
-import           System.FilePath ((</>))
+import           System.FilePath ((</>), addTrailingPathSeparator, normalise)
 
 import           Hosigraph.Internal.Backfill
 import qualified Hosigraph.Internal.Erase as Erase
@@ -276,7 +277,7 @@ openHosiWithRuntime lent cfg dir schema0 = do
       recovery <- newIORef False
       uncertain <- newIORef S.empty
       live <- newIORef Nothing
-      removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".backfill"))   -- a live backfill does not outlive its Hosi
+      clearLiveRoot dir                                                                   -- a live backfill does not outlive its Hosi
       let h = Hosi dir cfg schema ev ref0 rt owns recovery uncertain idCache live
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
@@ -1479,7 +1480,7 @@ data BackfillStage = BackfillStage
 backfillSince :: Hosi -> FilePath -> Month -> (BackfillStage -> Khana -> IO ()) -> IO (Khana, Coverage)
 backfillSince h dir since each = do
   exists <- doesPathExist dir
-  when (exists || dir `elem` [khanaDir h, freshDir h]) $
+  when (exists || dir `elem` [khanaDir h, freshDir h] || inLiveRoot h dir) $
     throwIO (BadArgument "backfillSince: give it a directory that does not exist yet (a backfilled khana is not the live one)")
   E.withEventsLock (hEvents h) $ do
     ensureKhanaLocked h
@@ -1555,11 +1556,12 @@ stats h = do
 -- khana holds /now/ (never something else), and when every step is read it holds all of it.  When it covers the whole
 -- world (no event of an older month was left out) it can take the world khana's place ('swapInBackfill').
 --
--- It lives in the world's directory ('liveBackfillDir') and not beyond its 'Hosi': closing the 'Hosi' lets it go, and
+-- It lives in a directory of its own in the world's ('liveBackfillDir', under 'liveBackfillRoot') and not beyond its 'Hosi': closing the 'Hosi' lets it go, and
 -- the next open removes what is left.  One at a time for each 'Hosi'.  While it runs, the chunks it planned are held
 -- ('E.holdChunks'): 'erase', 'clean' and 'freeze' are refused ('BadArgument').
 data LiveBackfill = LiveBackfill
   { lbHosi  :: Hosi
+  , lbDir   :: FilePath               -- ^ this run's own directory: a snapshot of a run that is over cannot meet the next run's khana
   , lbKhana :: Khana
   , lbSince :: Month
   , lbState :: IORef LiveState
@@ -1581,8 +1583,31 @@ data LiveState = LiveState
   }
 
 -- | Where a live backfill builds its khana: beside the world's own, so that swapping it in is a rename.
-liveBackfillDir :: Hosi -> FilePath
-liveBackfillDir h = khanaDir h ++ ".backfill"
+liveBackfillDir :: LiveBackfill -> FilePath
+liveBackfillDir = lbDir
+
+-- | Where the live backfills of a world are made, each in a directory of its own.  It holds a mark ('liveMark') that says
+-- hosigraph made it: open removes it only then, so a directory of the same name that somebody else made is left alone.
+liveBackfillRoot :: Hosi -> FilePath
+liveBackfillRoot h = liveRootOf (hDir h)
+
+liveRootOf :: FilePath -> FilePath
+liveRootOf dir = dir </> "live-backfill"
+
+liveMark :: FilePath -> FilePath
+liveMark root = root </> "made-by-hosigraph-live-backfill"
+
+-- | Remove what a live backfill left (one runs no longer than its 'Hosi'), if hosigraph made it.
+clearLiveRoot :: FilePath -> IO ()
+clearLiveRoot dir = do
+  let root = liveRootOf dir
+  ours <- doesFileExist (liveMark root)
+  when ours (removePathForcibly root)
+
+-- | Whether a path is in the place of the live backfills (then 'backfillSince' refuses it).
+inLiveRoot :: Hosi -> FilePath -> Bool
+inLiveRoot h p = let root = addTrailingPathSeparator (normalise (liveBackfillRoot h))
+                 in root `isPrefixOf` addTrailingPathSeparator (normalise p)
 
 -- | Start a live backfill of the entities created in @since@ or after.  Nothing is read yet: step 0 (the unsealed log)
 -- is the first 'liveBackfillStep'.  What is to be read is fixed now, under the lock (the log as it is, and the chunks
@@ -1593,18 +1618,23 @@ startLiveBackfill h since = E.withEventsLock (hEvents h) $ do
   running <- readIORef (hLive h)
   forM_ running $ \_ -> throwIO (BadArgument "startLiveBackfill: a live backfill is under way already; swap it in or let it go first")
   ensureKhanaLocked h
-  let dir = liveBackfillDir h
-  -- masked: the hold and the registration are taken together, after the last thing that can fail, so an exception
-  -- (a cancel too) either leaves neither taken, or comes after both, when the backfill is the caller's to let go of
+  let root = liveBackfillRoot h
+  run <- hashUnique <$> newUnique
+  let dir = root </> ("run-" ++ show run)
+  createDirectoryIfMissing True root
+  writeFile (liveMark root) "made by hosigraph for a live backfill; removed when the world is opened\n"
+  -- masked: the khana is opened with its cleanup in place before anything else may be interrupted, and the hold and the
+  -- registration are taken together, after the last thing that can fail, so an exception (a cancel too) either leaves
+  -- neither taken, or comes after both, when the backfill is the caller's to let go of
   mask $ \restore -> do
-    conn <- restore (removePathForcibly dir >> openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h))
+    conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h) `onException` removePathForcibly dir
     lb <- restore (do
       plan <- E.backPlan (hEvents h) since
       st <- newIORef LiveState
         { lsBack = emptyBack, lsTail = Just (E.bpTail plan), lsGroups = E.bpGroups plan, lsLeft = E.bpLeft plan
         , lsNext = 0, lsCount = 1 + length (E.bpGroups plan), lsEvents = 0, lsFacts = 0
         , lsMirrored = E.bpLastSeq plan, lsOutside = E.bpOutside plan, lsBroken = Nothing, lsOpen = True }
-      pure (LiveBackfill h conn since st)) `onException` (closeKhana conn >> removePathForcibly dir)
+      pure (LiveBackfill h dir conn since st)) `onException` (closeKhana conn >> removePathForcibly dir)
     E.holdChunks (hEvents h)            -- neither can be interrupted: no exception comes between them
     writeIORef (hLive h) (Just lb)
     pure lb
@@ -1689,7 +1719,8 @@ swapInBackfill lb = E.withEventsLock (hEvents h) $ do
                                         ++ "; the world's khana was left as it was"))) `onException` letGo lb
   closeKhana conn
   finish lb
-  installFreshKhana h (liveBackfillDir h)
+  installFreshKhana h (lbDir lb)
+  removePathForcibly (liveBackfillRoot h)
   where h = lbHosi lb
 
 -- | Stop a live backfill and remove its khana.  Nothing happens to the world.  (Doing it twice is no harm.)
@@ -1707,11 +1738,11 @@ letGo lb = do
   st <- readIORef (lbState lb)
   when (lsOpen st) $ do
     (closeKhana (lbKhana lb) `catch` \(_ :: SomeException) -> pure ()) `finally` finish lb
-    removePathForcibly (liveBackfillDir (lbHosi lb))
+    removePathForcibly (liveBackfillRoot (lbHosi lb))      -- one runs at a time: what is there is this one's
 
 -- | It is not under way any more: the chunks are let go of, and writes are not folded into it.
 finish :: LiveBackfill -> IO ()
-finish lb = do
+finish lb = uninterruptibleMask_ $ do             -- all three or none: 'letGo' skips a backfill that is no longer open
   modifyIORef' (lbState lb) (\st -> st { lsOpen = False })
   E.releaseChunks (hEvents (lbHosi lb))
   writeIORef (hLive (lbHosi lb)) Nothing
