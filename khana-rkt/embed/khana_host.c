@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "chezscheme.h"
 #include "racketcs.h"
@@ -11,24 +12,68 @@
 #define MAX_ARGS 8
 #define MAX_FNS 32
 
-typedef struct {
+/* A call, on its caller's stack, queued for the Racket thread. */
+typedef struct call {
   const char *fn;
   const khr_arg *args;
   int nargs;
   int code;
   uint8_t *out;
   size_t out_len;
+  struct call *next;
+  int done;                        /* set (under lock) when the Racket thread is through with it */
+  pthread_cond_t c;                /* its caller waits on it */
 } call_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;   /* the state (starting, ready, failed) */
-static pthread_cond_t has_call = PTHREAD_COND_INITIALIZER;  /* for the Racket thread: a call is pending */
-static pthread_cond_t call_done = PTHREAD_COND_INITIALIZER; /* for the caller: its call is done */
-static pthread_mutex_t one_call = PTHREAD_MUTEX_INITIALIZER;  /* callers, one at a time */
+static pthread_cond_t has_call = PTHREAD_COND_INITIALIZER;  /* for the Racket thread: a call is queued */
 static int state = 0;              /* 0 not started, 1 starting, 2 ready, 3 failed */
 static char start_error[256];
-static call_t *pending = NULL;     /* handed to the Racket thread */
-static int done = 0;
+static call_t *first = NULL, *last = NULL;   /* the queue, oldest first */
+static int racket_waiting = 0;     /* the Racket thread is asleep on has_call */
+
+/* Waking a thread that sleeps on a condition variable takes tens of
+ * microseconds on some machines (some 20 in a small VM), more than a light
+ * call itself, so a waiter first spins a little: the Racket thread, for the
+ * next call (calls tend to come one after another), and one caller at a time
+ * for its answer.  Not more than one caller: callers spinning on every core
+ * would take them from the Racket thread and the readers. */
+#define SPIN_NS 50000L
+#define MAX_SPINNERS 1
+static int spinners = 0;           /* callers spinning now */
+
+static inline void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__)
+  __asm__ __volatile__("yield");
+#endif
+}
+
+static inline long now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000L + t.tv_nsec;
+}
+
+/* the queue has a call in it, read without the lock */
+static int queued(const void *unused) { (void)unused; return __atomic_load_n(&first, __ATOMIC_ACQUIRE) != NULL; }
+static int flag_set(const void *flag) { return __atomic_load_n((const int *)flag, __ATOMIC_ACQUIRE) != 0; }
+
+/* until ready(arg), for SPIN_NS at most; the waiter then sleeps (under the lock) as before */
+static void spin_until(int (*ready)(const void *), const void *arg) {
+  long end = now_ns() + SPIN_NS;
+  for (int i = 0; !ready(arg); i++) {
+    cpu_relax();
+    if ((i & 63) == 63 && now_ns() > end) return;
+  }
+}
+
+static void caller_spin(const int *flag) {
+  if (__atomic_add_fetch(&spinners, 1, __ATOMIC_ACQ_REL) <= MAX_SPINNERS) spin_until(flag_set, flag);
+  __atomic_sub_fetch(&spinners, 1, __ATOMIC_ACQ_REL);
+}
 
 static struct {
   const char *boot_dir, *collects_dir, *config_dir, *embed_rkt;
@@ -109,17 +154,28 @@ static void *racket_thread(void *unused) {
   for (;;) {
     /* waiting is done deactivated, so the reader places can collect meanwhile */
     Sdeactivate_thread();
+    spin_until(queued, NULL);
     pthread_mutex_lock(&lock);
-    while (pending == NULL) pthread_cond_wait(&has_call, &lock);
-    call_t *c = pending;
+    while (first == NULL) {
+      racket_waiting = 1;
+      pthread_cond_wait(&has_call, &lock);
+      racket_waiting = 0;
+    }
     pthread_mutex_unlock(&lock);
     Sactivate_thread();
-    run(c);
-    pthread_mutex_lock(&lock);
-    pending = NULL;
-    done = 1;
-    pthread_cond_signal(&call_done);   /* one caller at a time (one_call): it is the one waiting */
-    pthread_mutex_unlock(&lock);
+    /* the queued calls, one after another, while there are any */
+    for (;;) {
+      pthread_mutex_lock(&lock);
+      call_t *c = first;
+      if (c) { __atomic_store_n(&first, c->next, __ATOMIC_RELEASE); if (!c->next) last = NULL; }
+      pthread_mutex_unlock(&lock);
+      if (!c) break;
+      run(c);
+      pthread_mutex_lock(&lock);
+      __atomic_store_n(&c->done, 1, __ATOMIC_RELEASE);
+      pthread_cond_signal(&c->c);
+      pthread_mutex_unlock(&lock);
+    }
   }
   return NULL;
 }
@@ -183,16 +239,19 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
 }
 
 int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
-  pthread_mutex_lock(&one_call);
+  call_t c = { .fn = fn, .args = args, .nargs = nargs, .code = -2 };
   pthread_mutex_lock(&lock);
-  if (state != 2) { pthread_mutex_unlock(&lock); pthread_mutex_unlock(&one_call); return -1; }
-  call_t c = { fn, args, nargs, -2, NULL, 0 };
-  done = 0;
-  pending = &c;
-  pthread_cond_signal(&has_call);
-  while (!done) pthread_cond_wait(&call_done, &lock);
+  if (state != 2) { pthread_mutex_unlock(&lock); return -1; }
+  pthread_cond_init(&c.c, NULL);
+  if (last) last->next = &c; else __atomic_store_n(&first, &c, __ATOMIC_RELEASE);
+  last = &c;
+  if (racket_waiting) pthread_cond_signal(&has_call);
   pthread_mutex_unlock(&lock);
-  pthread_mutex_unlock(&one_call);
+  caller_spin(&c.done);
+  pthread_mutex_lock(&lock);
+  while (!c.done) pthread_cond_wait(&c.c, &lock);
+  pthread_mutex_unlock(&lock);
+  pthread_cond_destroy(&c.c);
   if (c.code == 0) { *out = c.out; *out_len = c.out_len; }
   return c.code;
 }
@@ -214,7 +273,7 @@ static void reply(int64_t tag, const uint8_t *bytes, size_t len) {
   pthread_mutex_lock(&w->m);
   w->out = copy;
   w->len = copy ? len : 0;
-  w->done = 1;
+  __atomic_store_n(&w->done, 1, __ATOMIC_RELEASE);
   pthread_cond_signal(&w->c);
   pthread_mutex_unlock(&w->m);
 }
@@ -236,6 +295,7 @@ int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out
     if (ack_len >= 5 && memcmp(ack, "[:ok ", 5) == 0) {
       /* handed to a reader: it answers once (a reader answers what it was given before it stops) */
       free(ack);
+      caller_spin(&w.done);
       pthread_mutex_lock(&w.m);
       while (!w.done) pthread_cond_wait(&w.c, &w.m);
       pthread_mutex_unlock(&w.m);

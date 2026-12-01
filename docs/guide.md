@@ -420,11 +420,13 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
   `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
 * **How it runs.**
   * Racket is booted once for the process, on a thread of its own (`khana-rkt/embed/khana_host.c`). It can only be called from that thread.
-  * A call from any Haskell thread is handed to that thread and waited for, one at a time. It is a `safe` foreign call, so other Haskell threads keep running.
+  * A call from any Haskell thread is handed to that thread and waited for. Calls run one at a time, in the order they come: they are queued, and Racket's thread runs the queued ones one after another. It is a `safe` foreign call, so other Haskell threads keep running.
+  * Waking a sleeping thread costs more than a light call (some 20 µs in a small VM). So between calls Racket's thread spins about 50 µs before it sleeps, and so does one waiting caller (one only, so that spinning callers do not take the cores the readers need).
   * **Queries and scans are read by reader places**, side by side and beside the writes. These are `query`, `queryMany`, `queryCells`, the pages and the datoms. Racket's thread only hands each one over, and the Haskell thread waits for the answer on its own. Each reader reads the newest commit at the moment it starts, so a read made after a write has returned sees that write.
     * The readers are one pool for the process, shared by every world. `rpReaders` (4 in the helpers) is how many a world wants, and the pool grows to the largest number any world has asked for. A reader takes about 60 MB, and the pool starts at the first query, not at open. With `rpReaders = 0`, every read stays on Racket's thread.
     * Point reads (an entity, a lookup, `highest`, a count) stay on Racket's thread. They take tens of microseconds there, which is less than the hand-over to a reader and back, about 150 µs.
   * While Racket waits for the next call, the thread is deactivated, so Racket's other places can collect garbage.
+  * Racket CS collects garbage in every place at once. When the pool of readers grows, what is alive then (mostly code and modules, which live as long as the process) is moved into Chez Scheme's static generation, so a major collection no longer goes over it. That made a major collection with four readers about 45 ms shorter, and so the longest wait of a read too.
   * Every operation that the Datalevin khana does with Clojure is one EDN request to `khana-rkt/khana/hosi.rkt`, and the answers have the same shapes.
 * **Files.** The khana is `khana-rkt/khana.redb`. It is not Datalevin's file, so switching to `KhanaRacket` makes the khana again from the events, as any other switch does.
 * **Types.** Value types are checked as for Datalevin, before anything is sent (khana-rkt itself only checks refs and tuples). A unique value that another entity holds is refused with Datalevin's wording, so `WriteUniqueViolation` carries the attribute and the holder.
@@ -443,12 +445,12 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
   | read | 0 readers | 4 readers |
   |---|---|---|
-  | a point read (an entity, then a query on a unique value) | 3600/s | 4370/s |
-  | a heavy query (a join over every entity, about 10 ms) | 93/s | 349/s (3.7×) |
+  | a point read (an entity, then a query on a unique value) | 7300–7500/s | 8600–9000/s |
+  | a heavy query (a join over every entity, about 10 ms) | 110/s | 280–330/s (about 3×) |
 
-  One query alone, from one thread, waits longer with readers: about 350 µs instead of 230 µs for the point read above, because of the hand-over. What readers add is room for several queries at once.
+  One query alone, from one thread, waits longer with readers: about 310 µs instead of 185 µs for the point read above, because of the hand-over. What readers add is room for several queries at once.
 
-  Readers do not scale with cores for short reads: Racket CS collects garbage across all places at once, and each request is copied to and from a reader. The comparison with Datalevin has not been made yet.
+  Short reads do not scale with cores. Garbage collection is not why: it was about 2% of the time (measured from a C host). Most of the time goes to handing each request over and back (copying it between places, and waking the threads that wait). `make -C khana-rkt/embed host-bench` measures the C host alone: from 8 threads, about 34,000 calls/s that do nothing, 23,000 entity reads/s, and 16,000 queries/s through 4 readers. The comparison with Datalevin has not been made yet.
 
 #### In libhosi: a database with no other process
 
