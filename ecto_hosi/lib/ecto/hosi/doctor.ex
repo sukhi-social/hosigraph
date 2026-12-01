@@ -77,20 +77,25 @@ defmodule Ecto.Hosi.Doctor do
   end
 
   # as the Repo would take it: khana: and open: %{config: %{khana: ...}} that differ are refused at start, so here too
+  # (a nested khana: that is there counts, nil too, as it does for Config.open)
   defp khana(config) do
-    nested = config |> Keyword.get(:open, %{}) |> Map.new() |> get_in([:config, :khana])
+    nested =
+      config |> Keyword.get(:open, %{}) |> Map.new() |> Map.get(:config, %{}) |> Map.new() |> Map.fetch(:khana)
 
     case {Config.khana(config), nested} do
-      {nil, nested} ->
+      {nil, {:ok, nested}} ->
         nested
 
-      {short, nil} ->
+      {nil, :error} ->
+        nil
+
+      {short, :error} ->
         short
 
-      {same, same} ->
+      {same, {:ok, same}} ->
         same
 
-      {short, nested} ->
+      {short, {:ok, nested}} ->
         raise ArgumentError,
               "the Repo says where \"now\" is kept twice: khana: (#{inspect(short)}) and open: %{config: %{khana: " <>
                 "#{inspect(nested)}}} do not agree. Keep one of them"

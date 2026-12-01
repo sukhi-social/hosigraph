@@ -83,6 +83,21 @@ defmodule Ecto.Hosi.TasksTest do
     assert {:fail, "Datalevin", message} = check(checks, "Datalevin")
     assert message =~ "twice"
 
+    # a nested khana: nil is there too: the Repo refuses it at start, and so does the doctor
+    short_and_nil = [
+      schemas: [],
+      dir: file,
+      khana: [racket: "/a"],
+      open: %{config: %{khana: nil}}
+    ]
+
+    assert_raise ArgumentError, ~r/twice/, fn ->
+      Ecto.Hosi.Config.open(short_and_nil, Model.build([]))
+    end
+
+    assert {:fail, "Datalevin", message} = check(Doctor.checks(short_and_nil), "Datalevin")
+    assert message =~ "twice"
+
     checks = Doctor.checks(schemas: [], dir: file, khana: [what: 1])
     assert {:warn, "views", _} = check(checks, "views")
     assert {:fail, "Datalevin", message} = check(checks, "Datalevin")
