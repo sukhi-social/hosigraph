@@ -17,6 +17,7 @@ extra-doc-files:
   CHANGELOG.md
 extra-source-files:
   README.md
+  khana-rkt/embed/khana_host.h
   docs/*.md
   test/fixtures/world-0.1.0/expected.txt
   test/fixtures/world-0.1.0/events/manifest
@@ -37,6 +38,15 @@ common shared
   default-language: GHC2021
   ghc-options:      -Wall -Wno-name-shadowing -O2
 
+-- khana-rkt (Racket, on redb) as a khana inside the process: links Racket CS (libracketcs) and khana-rkt's
+-- host (khana-rkt/embed/khana_host.c).  Off by default.  It wants Racket CS's headers and libracketcs.a
+-- (Ubuntu's racket package has them in /usr/include/racket and /usr/lib), and khana-rkt's store built
+-- (cargo build --release in khana-rkt/store).  See docs/guide.md, "khana-rkt inside the process".
+flag khana-racket
+  description: Link khana-rkt (Racket CS) as an in-process khana (KhanaRacket)
+  default:     False
+  manual:      True
+
 library
   import:           shared
   hs-source-dirs:   src
@@ -56,6 +66,7 @@ library
     Hosigraph.Internal.Khana.Dtlv
     Hosigraph.Internal.Khana.Repl
     Hosigraph.Internal.Khana.Sidecar
+    Hosigraph.Internal.Khana.Racket
     Hosigraph.Internal.Event
     Hosigraph.Internal.Id
     Hosigraph.Internal.Manifest
@@ -87,6 +98,15 @@ library
     build-depends: Win32 >=2.13 && <2.15
   else
     build-depends: unix >=2.8 && <2.9
+  if flag(khana-racket)
+    cpp-options:     -DKHANA_RACKET
+    c-sources:       khana-rkt/embed/khana_host.c
+    -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket and /usr/lib (on the
+    -- linker's path).  Another Racket (one built with -fPIC, for a shared library): --extra-include-dirs and --extra-lib-dirs.
+    include-dirs:    khana-rkt/embed /usr/include/racket
+    extra-libraries: racketcs lz4 z ncurses m dl pthread
+    -- Racket finds its own C entry points in the program (as Racket's own embedding examples link it)
+    ld-options:      -rdynamic
 
 executable hosigraph-demo
   import:           shared

@@ -50,7 +50,7 @@ module Hosigraph.Internal.Raw
     Hosi(..), HosiConfig(..), PrimaryKey(..), defaultConfig, openHosi, openHosiWith, openHosiShared, closeHosi, withHosi
   , KhanaRuntime, newKhanaRuntime, closeKhanaRuntime
     -- * Where "now" lives
-  , KhanaBackend(..), khanaDirName
+  , KhanaBackend(..), khanaDirName, RacketPaths(..), racketPathsUnder, racketPathsIn
     -- * Writing
   , Op(..), Ref(..), Val(..), WriteReport(..), write, writeMany
   , Cond(..), writeIf
@@ -118,6 +118,7 @@ import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStat
 import qualified Hosigraph.Internal.Events as E
 import           Hosigraph.Internal.Id
 import           Hosigraph.Internal.Khana
+import           Hosigraph.Internal.Khana.Racket (RacketPaths(..), racketPathsUnder, racketPathsIn, racketAvailable)
 import           Hosigraph.Internal.Manifest (ChunkEntry(..))
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Probe
@@ -209,6 +210,12 @@ checkBackend (KhanaDatalevinJvm java jar) = do
   unless okJava $ throwIO (BackendMissing ("KhanaDatalevinJvm: no java at " ++ show java))
   okJar <- doesFileExist jar
   unless okJar $ throwIO (BackendMissing ("KhanaDatalevinJvm: no Datalevin jar at " ++ show jar))
+checkBackend (KhanaRacket paths) = do
+  unless racketAvailable $ throwIO (BackendMissing "KhanaRacket: this hosigraph was built without the khana-racket flag (cabal build -f khana-racket)")
+  okDoor <- doesFileExist (rpEmbedRkt paths)
+  unless okDoor $ throwIO (BackendMissing ("KhanaRacket: no khana-rkt door at " ++ show (rpEmbedRkt paths)))
+  okBoot <- doesFileExist (rpBootDir paths </> "racket.boot")
+  unless okBoot $ throwIO (BackendMissing ("KhanaRacket: no Racket boot files in " ++ show (rpBootDir paths)))
 
 -- | A path to an executable file, or a command name found on the PATH.
 runnable :: FilePath -> IO Bool

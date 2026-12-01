@@ -57,6 +57,7 @@ import           Data.Word
 import           Hosigraph.Internal.Backfill (Fact)
 import           Hosigraph.Internal.Event
 import           Hosigraph.Internal.Khana.Dtlv
+import           Hosigraph.Internal.Khana.Racket
 import           Hosigraph.Internal.Khana.Repl (DtlvRepl, newDtlvRepl, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (Sidecar, newSidecar, stopSidecar)
 import           Hosigraph.Internal.Sha256 (sha256Hex)
@@ -70,12 +71,17 @@ data KhanaBackend
                                --   @datalevin-<version>-standalone.jar@
   | KhanaDtlvRepl FilePath     -- ^ the same, through one resident native @dtlv repl@ (the @dtlv@ executable at this path):
                                --   the process stays up, so an operation does not pay for a start (see "Hosigraph.Internal.Khana.Repl")
+  | KhanaRacket RacketPaths    -- ^ khana-rkt (Racket, on redb) inside this process, in the @khana-rkt/@ directory: no other
+                               --   process.  Only in a hosigraph built with the cabal flag @khana-racket@
+                               --   (see "Hosigraph.Internal.Khana.Racket").  Its files are not Datalevin's: moving to it makes
+                               --   the khana again from the events.
   deriving (Eq, Show)
 
 -- | The directory (inside the database directory) that holds this backend's khana.
 khanaDirName :: KhanaBackend -> FilePath
 khanaDirName (KhanaDatalevinJvm _ _) = "khana-dtlv"       -- the same Datalevin files, whoever runs them
 khanaDirName (KhanaDtlvRepl _)       = "khana-dtlv"
+khanaDirName (KhanaRacket _)         = "khana-rkt"
 
 -- | What makes the words of a text, for a host that wants the words of a @fulltext@ attribute to be its own (Japanese, say, where the
 -- analyzer of the JVM cuts pairs of characters).  Hosigraph does not know how a text is cut: it asks.  One is made by the host
@@ -107,16 +113,18 @@ newKhanaRuntimeWith :: KhanaBackend -> Maybe Tokenizer -> IO KhanaRuntime
 newKhanaRuntimeWith b tk = case b of
   KhanaDatalevinJvm java jar -> (\s -> KhanaRuntime (Just s) Nothing tk) <$> newSidecar java jar
   KhanaDtlvRepl exe          -> (\r -> KhanaRuntime Nothing (Just r) tk) <$> newDtlvRepl exe
+  KhanaRacket paths          -> KhanaRuntime Nothing Nothing tk <$ startRacket paths   -- one Racket for the process
 
 closeKhanaRuntime :: KhanaRuntime -> IO ()
 closeKhanaRuntime (KhanaRuntime s r t) = mapM_ stopSidecar s >> mapM_ stopDtlvRepl r >> mapM_ tkClose t
 
 -- | An open khana.
-newtype Khana = DtlvKhana Dtlv
+data Khana = DtlvKhana Dtlv | RacketKhana Rkt
 
 -- | A view of the same connection used only for replaying historical facts.
 forReplay :: Bool -> Khana -> Khana
 forReplay legacy (DtlvKhana d) = DtlvKhana d { dtlvReplay = Just legacy }
+forReplay legacy (RacketKhana r) = RacketKhana r { rktReplay = Just legacy }
 
 -- | Entity 1 is reserved for the khana's own bookkeeping.  Real ids are time-based and
 -- start at 2^21, so they cannot collide with it.
@@ -188,6 +196,10 @@ openKhana (KhanaRuntime sc rp tk) backend dir schema0 = do
     KhanaDatalevinJvm _ _ -> case sc of
       Just s  -> open (Resident s)
       Nothing -> throwIO (BadArgument "KhanaDatalevinJvm needs a KhanaRuntime made for it (newKhanaRuntime)")
+    KhanaRacket _
+      | any asFulltext (M.elems schema0) -> throwIO (SchemaRefused ("the attribute(s) " ++ unwords [ T.unpack (kwText k) | (k, a) <- M.toList schema0, asFulltext a ]
+                                                    ++ " are fulltext, and KhanaRacket does not take fulltext attributes yet"))
+      | otherwise -> RacketKhana <$> openRkt dir (khanaSchema schema0)
   where
     fulltextRefusal =
       "the attribute(s) " ++ unwords [ T.unpack (kwText k) | (k, a) <- M.toList schema0, asFulltext a ]
@@ -213,11 +225,13 @@ wordsFor (Just tk) schema
 closeKhana :: Khana -> IO ()
 closeKhana k = case k of
   DtlvKhana d     -> closeDtlv d             -- the connection of this one database is let go of (the repl and the JVM stay up)
+  RacketKhana r   -> closeRkt r
 
 -- | The seq of the last event folded in (0 for an empty khana).
 foldedSeq :: Khana -> IO Word64
 foldedSeq k = case k of
   DtlvKhana d -> seqIn <$> dtlvEntity d metaEntity
+  RacketKhana r -> seqIn <$> rktEntity r metaEntity
 
 -- | Where an open khana stands: the seq of the last event folded in, and the number of the last erase it has followed.
 -- (The folded seq is written in the same transaction as the facts, so it says exactly which batches the khana holds,
@@ -225,6 +239,7 @@ foldedSeq k = case k of
 khanaStanding :: Khana -> IO (Word64, Int)
 khanaStanding k = case k of
   DtlvKhana d -> (\m -> (seqIn m, genIn m)) <$> dtlvEntity d metaEntity
+  RacketKhana r -> (\m -> (seqIn m, genIn m)) <$> rktEntity r metaEntity
 
 seqIn :: M.Map Keyword [Value] -> Word64
 seqIn m = case M.lookup foldedSeqAttr m of
@@ -250,6 +265,10 @@ markIn m = case M.lookup schemaMarkAttr m of
 -- The khana is opened with only its own bookkeeping declared, and let go of at once.  Datalevin writes the schema it is
 -- opened with into the file, so a schema that may still be refused must not be given to a khana that is to be left as it was.
 peekKhana :: KhanaRuntime -> KhanaBackend -> FilePath -> IO (Word64, Int, Maybe Text)
+peekKhana _ (KhanaRacket _) dir = do
+  r <- openRkt dir (khanaSchema M.empty)                    -- the schema the file keeps, not changed
+  m <- rktEntity r metaEntity `finally` closeRkt r
+  pure (seqIn m, genIn m, markIn m)
 peekKhana (KhanaRuntime sc rp _) backend dir = do
   runner <- case backend of
     KhanaDtlvRepl _       -> maybe (throwIO (BadArgument "KhanaDtlvRepl needs a KhanaRuntime made for it (newKhanaRuntime)"))
@@ -265,6 +284,7 @@ peekKhana (KhanaRuntime sc rp _) backend dir = do
 setSchemaMark :: Khana -> Schema -> IO ()
 setSchemaMark k s = case k of
   DtlvKhana d -> dtlvTransact d [ DAdd metaEntity schemaMarkAttr (VStr (schemaMarkWith (wdMark <$> dtlvWords d) s)) ]
+  RacketKhana r -> rktTransact r [ DAdd metaEntity schemaMarkAttr (VStr (schemaMark s)) ]
 
 -- | Say that the khana has followed the erases up to this one, and holds nothing they took out: for a khana just
 -- made from the events, which left the erased ids out from the start (so both numbers are this one).
@@ -272,23 +292,29 @@ setEraseGen :: Khana -> Int -> IO ()
 setEraseGen k n = case k of
   DtlvKhana d -> dtlvTransact d [ DAdd metaEntity eraseGenAttr (VInt (fromIntegral n))
                                 , DAdd metaEntity cleanGenAttr (VInt (fromIntegral n)) ]
+  RacketKhana r -> rktTransact r [ DAdd metaEntity eraseGenAttr (VInt (fromIntegral n))
+                                 , DAdd metaEntity cleanGenAttr (VInt (fromIntegral n)) ]
 
 -- | The erase number this khana file was last clean at (0: never an erase, or a file from before the number was kept).
 cleanGenOf :: Khana -> IO Int
 cleanGenOf k = case k of
-  DtlvKhana d -> (\m -> case M.lookup cleanGenAttr m of Just (VInt n : _) -> fromIntegral n; _ -> 0) <$> dtlvEntity d metaEntity
+  DtlvKhana d -> cleanIn <$> dtlvEntity d metaEntity
+  RacketKhana r -> cleanIn <$> rktEntity r metaEntity
+  where cleanIn m = case M.lookup cleanGenAttr m of Just (VInt n : _) -> fromIntegral n; _ -> 0
 
 -- | Say that this khana file holds nothing that erases up to number @n@ took out: for a file that was made by copying
 -- the khana compacted ('khanaCompactTo'), after which the erased bytes are not in it.
 setCleanGen :: Khana -> Int -> IO ()
 setCleanGen k n = case k of
   DtlvKhana d -> dtlvTransact d [ DAdd metaEntity cleanGenAttr (VInt (fromIntegral n)) ]
+  RacketKhana r -> rktTransact r [ DAdd metaEntity cleanGenAttr (VInt (fromIntegral n)) ]
 
 -- | Copy this khana, compacted, into a directory that does not exist yet or is empty ('dtlvCompactTo').  The copy is
 -- not opened here.
 khanaCompactTo :: Khana -> FilePath -> IO ()
 khanaCompactTo k dst = case k of
   DtlvKhana d -> dtlvCompactTo d dst
+  RacketKhana r -> rktCompactTo r dst
 
 -- | Take out every fact of the entities whose ids are in these ranges (inclusive), and say in the same
 -- transaction (the last one, if there are very many ranges) that the khana has followed erase number @gen@.
@@ -297,13 +323,18 @@ khanaCompactTo k dst = case k of
 eraseRanges :: Khana -> Int -> [(EntityId, EntityId)] -> IO Integer
 eraseRanges k gen ranges = case k of
   DtlvKhana d -> dtlvRetractRanges d ranges (DAdd metaEntity eraseGenAttr (VInt (fromIntegral gen)))
+  RacketKhana r -> rktRetractRanges r ranges (DAdd metaEntity eraseGenAttr (VInt (fromIntegral gen)))
 
 -- | 'foldedSeq' and 'khanaDatomCount' together: with Datalevin it is one round trip, not two.
 khanaFoldedAndCount :: Khana -> IO (Word64, Word64)
-khanaFoldedAndCount k = case k of
-  DtlvKhana d  -> do
-    (m, n) <- dtlvEntityAndCount d metaEntity
-    pure (seqIn m, minusMeta m (fromInteger n))
+khanaFoldedAndCount k = do
+  (m, n) <- entityAndCount k metaEntity
+  pure (seqIn m, minusMeta m (fromInteger n))
+
+entityAndCount :: Khana -> EntityId -> IO (M.Map Keyword [Value], Integer)
+entityAndCount k e = case k of
+  DtlvKhana d   -> dtlvEntityAndCount d e
+  RacketKhana r -> rktEntityAndCount r e
 
 -- | The bookkeeping facts are not the caller's (the folded seq, and the erase number once there was an erase):
 -- they are on the entity @m@ describes.
@@ -321,6 +352,7 @@ applyEvents :: Khana -> [Event] -> IO ()
 applyEvents _ [] = pure ()
 applyEvents k evs = case k of
   DtlvKhana d     -> dtlvTransact d (map eventToDtlv evs ++ [DAdd metaEntity foldedSeqAttr marker])
+  RacketKhana r   -> rktTransact r (map eventToDtlv evs ++ [DAdd metaEntity foldedSeqAttr marker])
   where marker = VInt (fromIntegral (maximum (map evSeq evs)))
 
 -- | Fold newer events into a backfilled khana, in one transaction, /without/ moving the folded seq: a backfill carries
@@ -329,11 +361,13 @@ applyForward :: Khana -> [Event] -> IO ()
 applyForward _ [] = pure ()
 applyForward k evs = case k of
   DtlvKhana d -> dtlvTransact d (map eventToDtlv evs)
+  RacketKhana r -> rktTransact r (map eventToDtlv evs)
 
 -- | Say that this khana holds every event up to this seq: for a backfilled khana that has become whole.
 setFoldedSeq :: Khana -> Word64 -> IO ()
 setFoldedSeq k n = case k of
   DtlvKhana d -> dtlvTransact d [ DAdd metaEntity foldedSeqAttr (VInt (fromIntegral n)) ]
+  RacketKhana r -> rktTransact r [ DAdd metaEntity foldedSeqAttr (VInt (fromIntegral n)) ]
 
 -- | How the 'Corrupt' that 'applyBatched' throws begins (a caller can tell this refusal from other kinds of 'Corrupt').
 foldRefused :: String
@@ -356,7 +390,8 @@ applyBatched n k evs = do
 applyFacts :: Int -> Khana -> [Fact] -> IO ()
 applyFacts n k fs = do
   r <- try (forM_ (chunksOf fs) $ \c -> case k of
-              DtlvKhana d -> dtlvTransact d [ DAdd e a v | (e, a, v) <- c ])
+              DtlvKhana d -> dtlvTransact d [ DAdd e a v | (e, a, v) <- c ]
+              RacketKhana r -> rktTransact r [ DAdd e a v | (e, a, v) <- c ])
   case r of
     Right () -> pure ()
     Left (e :: SomeException) -> throwIO (Corrupt ("could not put backfilled facts into the khana: " ++ show e))
@@ -367,6 +402,7 @@ applyFacts n k fs = do
 khanaDatoms :: Khana -> IO [Datom]
 khanaDatoms k = filter ((/= metaEntity) . dE) <$> case k of
   DtlvKhana d     -> dtlvDatoms d
+  RacketKhana r   -> rktDatoms r
 
 -- | A page of the facts, as 'dtlvDatomPage' gives it: whole entities, at most @n@ facts (more if one entity has more), from
 -- the entity @lo@ (the first there is, for 'Nothing'), and where the next page starts ('Nothing': the end).
@@ -374,6 +410,9 @@ khanaDatomPage :: Khana -> Maybe EntityId -> Int -> IO ([Datom], Maybe EntityId)
 khanaDatomPage k lo n = case k of
   DtlvKhana d -> do
     (ds, next) <- dtlvDatomPage d lo n
+    pure (filter ((/= metaEntity) . dE) ds, next)
+  RacketKhana r -> do
+    (ds, next) <- rktDatomPage r lo n
     pure (filter ((/= metaEntity) . dE) ds, next)
 
 -- | How the facts of two khanas differ: how many only the first has, and how many only the second has.
@@ -400,20 +439,21 @@ compareKhanas n a b = go Nothing 0 0
         Just h  -> h `seq` go (Just h) extra' missing'
 
 khanaDatomCount :: Khana -> IO Word64
-khanaDatomCount k = case k of
-  DtlvKhana d -> do
-    (m, n) <- dtlvEntityAndCount d metaEntity
-    pure (minusMeta m (fromInteger n))
+khanaDatomCount k = do
+  (m, n) <- entityAndCount k metaEntity
+  pure (minusMeta m (fromInteger n))
 
 -- | Everything the khana knows about one entity: attribute -> values.
 khanaEntity :: Khana -> EntityId -> IO (M.Map Keyword [Value])
 khanaEntity k i = case k of
   DtlvKhana d     -> dtlvEntity d i
+  RacketKhana r   -> rktEntity r i
 
 -- | Many entities from one snapshot (with Datalevin, in one round trip).  Answers are in the order asked.
 khanaEntities :: Khana -> [EntityId] -> IO [M.Map Keyword [Value]]
 khanaEntities k is = case k of
   DtlvKhana d     -> dtlvEntities d is
+  RacketKhana r   -> rktEntities r is
 
 -- | The entities that hold each of these values for one attribute, as a map from value to entity id.
 -- The caller chooses an attribute whose schema is unique; without that the map would hide all but one holder.
@@ -421,42 +461,45 @@ khanaLookupValues :: Khana -> Keyword -> [Value] -> IO (M.Map Value EntityId)
 khanaLookupValues _ _ [] = pure M.empty
 khanaLookupValues k a vs = case k of
   DtlvKhana d -> dtlvLookupValues d a vs
+  RacketKhana r -> rktLookupValues r a vs
 
 -- | The facts of one attribute from the high end of its order, as 'dtlvHighest' gives them.
 khanaHighest :: Khana -> Keyword -> Maybe (Value, EntityId) -> Int -> IO [Datom]
 khanaHighest k a cur n = case k of
   DtlvKhana d -> dtlvHighest d a cur n
+  RacketKhana r -> rktHighest r a cur n
 
 -- | The facts of a two-part tuple attribute for some keys, from the high end of its order part, as 'dtlvHighestIn' gives them.
 khanaHighestIn :: Khana -> Keyword -> [Value] -> Maybe (Value, EntityId) -> Int -> IO [Datom]
 khanaHighestIn k a keys cur n = case k of
   DtlvKhana d -> dtlvHighestIn d a keys cur n
+  RacketKhana r -> rktHighestIn r a keys cur n
 
 -- | A Datalog query (EDN) against the khana.
 khanaQuery :: Khana -> Text -> [Q.Input] -> IO [[Value]]
-khanaQuery k txt inputs = case k of
-  DtlvKhana _     -> do
-    cells <- khanaQueryCells k txt inputs
-    forM cells $ mapM $ \c -> case c of
-      Q.CVal v  -> pure v
-      Q.CPull _ -> throwIO (BadArgument "a pull in :find needs queryCells, not query")
+khanaQuery k txt inputs = do
+  cells <- khanaQueryCells k txt inputs
+  forM cells $ mapM $ \c -> case c of
+    Q.CVal v  -> pure v
+    Q.CPull _ -> throwIO (BadArgument "a pull in :find needs queryCells, not query")
 
 -- | Like 'khanaQuery', with @(pull ?e [...])@ allowed in @:find@.
 khanaQueryCells :: Khana -> Text -> [Q.Input] -> IO [[Q.Cell]]
 khanaQueryCells k txt inputs = case k of
   DtlvKhana d     -> dtlvQueryCells d txt inputs
+  RacketKhana r   -> rktQueryCells r txt inputs
 
 -- | Many queries against one snapshot (with Datalevin, in one round trip).  The answers are in the
 -- order asked.  If one query fails, the call fails.
 khanaQueryMany :: Khana -> [(Text, [Q.Input])] -> IO [[[Value]]]
-khanaQueryMany k qs = case k of
-  DtlvKhana _     -> do
-    all' <- khanaQueryCellsMany k qs
-    forM all' $ \cells -> forM cells $ mapM $ \c -> case c of
-      Q.CVal v  -> pure v
-      Q.CPull _ -> throwIO (BadArgument "a pull in :find needs queryCellsMany, not queryMany")
+khanaQueryMany k qs = do
+  all' <- khanaQueryCellsMany k qs
+  forM all' $ \cells -> forM cells $ mapM $ \c -> case c of
+    Q.CVal v  -> pure v
+    Q.CPull _ -> throwIO (BadArgument "a pull in :find needs queryCellsMany, not queryMany")
 
 -- | Like 'khanaQueryMany', with @(pull ?e [...])@ allowed in @:find@.
 khanaQueryCellsMany :: Khana -> [(Text, [Q.Input])] -> IO [[[Q.Cell]]]
 khanaQueryCellsMany k qs = case k of
   DtlvKhana d     -> dtlvQueryMany d qs
+  RacketKhana r   -> rktQueryMany r qs

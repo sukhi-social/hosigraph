@@ -14,7 +14,7 @@
          "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify store-verified-whole? snap-close
                   store-snapshot store-address store-attach))
 
-(provide (struct-out db) (struct-out datom) (struct-out tx-report)
+(provide (struct-out db) (struct-out datom) (struct-out tx-report) (struct-out exn:fail:khana-unique)
          empty-db db-with transact db-datoms datom->vector db-id-kind eid?
          ANY ANY? db-match db-for-each-match db-estimate db-range-for-each db-range-count db-entity-count db-attr-count db-attr-distinct
          db-values db-entity db-attrs-of resolve-eid
@@ -22,7 +22,7 @@
          attr-reverse? reverse->forward
          fulltext-search tokenize
          open-db close-db db-on-disk? db-seq db-sync! db-verify verify-db-file
-         db-store-address db-view db-view-newest
+         db-store-address db-view db-view-newest db-for-each-from db-total-datoms
          KW-DB-ID)
 
 (define KW-DB-ID (kw "db/id"))
@@ -110,6 +110,20 @@
   (if r
       (r-for-each-attr r a proc)
       (for* ([(v es) (in-hash (hash-ref (db-ave d) a #hash()))] [e (in-hash-keys es)]) (proc e v))))
+
+;; (proc e a v) for each datom from entity lo on (#f: from the first): by
+;; entity, and within one entity by attribute and value as the index keeps
+;; them; stops when proc gives #f
+(define (db-for-each-from d lo proc)
+  (define r (db-disk d))
+  (cond
+    [r (r-for-each-from r lo proc)]
+    [else
+     (let/ec stop
+       (for ([e (in-list (sort (for/list ([e (in-hash-keys (db-eav d))] #:when (or (not lo) (>= e lo))) e) <))])
+         (define av (hash-ref (db-eav d) e))
+         (for* ([a (in-list (sort-values (hash-keys av)))] [v (in-list (sort-values (hash-keys (hash-ref av a))))])
+           (unless (proc e a v) (stop (void))))))]))
 
 (define (db-datoms d)
   (define r (db-disk d))
@@ -460,9 +474,11 @@
   (define touched (mutable-set))
   (define (log! dm) (when dm (set! report (cons dm report))))
   (define (add! e a v)
-    (when (and (attr-unique d a)
-               (for/or ([e2 (in-list (w-es a v))]) (not (equal? e2 e))))
-      (error 'transact "Unique constraint violation: ~a ~a" (edn->string a) (edn->string v)))
+    (define holder (and (attr-unique d a) (for/first ([e2 (in-list (w-es a v))] #:unless (equal? e2 e)) e2)))
+    (when holder
+      (raise (exn:fail:khana-unique
+              (format "transact: Unique constraint violation: ~a ~a" (edn->string a) (edn->string v))
+              (current-continuation-marks) e a v holder)))
     (unless (attr-many? d a)
       (for ([old (w-values e a)] #:unless (equal? old v))
         (log! ((work-retract! w) e a old tx))))
@@ -508,6 +524,9 @@
   (define d-after ((work-finish w) (add1 tx) (max next-eid (db-max-eid d)) seq durable?))
   (tx-report d d-after (reverse report)
              (for/hash ([(k v) tempids] #:unless (auto-tempid? k)) (values k v))))
+
+;; a value of a unique attribute that another entity (holder) has already
+(struct exn:fail:khana-unique exn:fail (e a v holder) #:transparent)
 
 ;; ---------------------------------------------------------------- on disk
 

@@ -6,6 +6,7 @@
 
 ## 0.3.0-rc.3 (not released)
 
+* **`KhanaRacket`** (experimental): khana-rkt (Racket, on redb) as a khana inside the process, with no other process, behind the cabal flag `khana-racket` (`cabal build -f khana-racket --disable-shared`). Racket CS runs on a thread of its own and is called from any Haskell thread. The 67 tests that every backend runs pass on it. `fulltext` attributes are refused for now, and it is not in libhosi. [The guide](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).
 * Legacy replay can be enabled at open through Haskell, the ABI, or Ecto. This is for recovering a copy of an older world under its original schema; new writes still enforce types.
 * Multi-word searches continue past stop words, preserve explicit options, and size the candidate queue from indexed facts when no cutoff is supplied. Unique write errors carry the conflicting holder in Haskell when Datalevin reports it.
 * Resident backend deadlines cover writing and reading the request. A timed-out backend is reaped before the next request starts a replacement. Elixir caller wait timeouts remain separate.

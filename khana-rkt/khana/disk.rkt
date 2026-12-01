@@ -20,7 +20,7 @@
 (provide (struct-out kstore) (struct-out reader) (struct-out ainfo)
          open-kstore close-kstore make-reader
          attr-info attr-of-id
-         r-entity r-es r-has? r-count-av r-for-each-attr r-first-duplicate r-for-each-value r-for-each-all
+         r-entity r-es r-has? r-count-av r-for-each-attr r-for-each-from r-first-duplicate r-for-each-value r-for-each-all
          r-range-for-each r-range-count
          ave-prefix eav-key ave-key u64 bytes->u64 u32 meta-get r-exists-many)
 
@@ -230,6 +230,18 @@
           (define-values (v _) (read-value b (+ ks w 4)))
           (proc e a v (bytes->u64 b vs))
           #t)))
+
+;; (proc e a v) for every datom from entity lo on (#f: from the first), in the
+;; order of the eav keys; stops when proc gives #f
+(define (r-for-each-from r lo proc)
+  (define kind (reader-kind r))
+  (define w (eid-width kind))
+  (scan r "eav" (and lo (eid->bytes lo kind)) #f #f
+        (lambda (b ks ke vs)
+          (define e (read-eid b ks kind))
+          (define a (attr-of-id r (integer-bytes->integer b #f #t (+ ks w) (+ ks w 4))))
+          (define-values (v _) (read-value b (+ ks w 4)))
+          (proc e a v))))
 
 ;; ---------------------------------------------------------------- ranges
 ;; lo / hi: #f, or (cons value inclusive?)

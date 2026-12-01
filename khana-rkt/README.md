@@ -134,7 +134,22 @@ khana-transact    handle tx-edn         ; => [:ok {tempid id …}]
 khana-query       handle query-edn args-edn   ; args の %activitypub / %matrix はそのルール
 khana-query-async handle query-edn args-edn reply tag   ; => [:ok tag]。答えはあとで reply に
 khana-close       handle                ; 読み手が受けた問いに答え終わってから閉じる
+khana-op          handle request-edn    ; hosigraph の khana がする操作(下)
 ```
+
+**hosigraph の khana として。** `khana-op` は、hosigraph の khana がする操作を一つずつ受けます。`{:op :entity :e 7}`、`{:op :page :lo 7 :n 100}`、`{:op :highest :a :at :cur [v e] :n 20}`、`{:op :transact :ops [[:db/add …] …]}` などで、一覧は `khana/hosi.rkt` の頭にあります。
+
+* Datalevin の khana が Clojure でしていることを、ここでします。答えの形は、hosigraph がそちらから読む形と同じです。
+* 一意の値の衝突は、Datalevin と同じ言い方で断ります。hosigraph はその文から属性と持ち主を読みます。
+* EDN で書けないキーワード(IRI など)は、入りは `#hosi/kw "…"`、出は `(hosi/kw "…")` です。ルールは `#hosi/rules "[…]"` で入ります。
+
+hosigraph の `KhanaRacket` が、これをプロセスの中から使います(`docs/guide.md` の「khana-rkt inside the process」)。
+
+**どのスレッドからでも呼ぶ。** `embed/khana_host.c` は、Racket を専用のスレッドで起動して、ほかのどのスレッドからの呼び出しも、そのスレッドに渡して答えを待ちます。
+
+* 呼び出しは一つずつ、来た順に走ります。
+* 待っている間、そのスレッドは deactivate しておくので、読み手の place は GC できます。
+* 8 スレッドから同時に、それぞれ別のファイルに書いて読むテストが `make -C embed host-test` です。
 
 **スレッド。** Racket は、起動した OS スレッド一本から呼びます。書き込みと `khana-query` はそこで走ります。書き込みはハンドルごとに一つずつで、`khana-query` は書き込みを待たずに、いちばん新しい db の値を読みます。
 
@@ -159,7 +174,7 @@ C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問�
 
 `embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`。Ubuntu の `racket` と `liblz4-dev` で確かめました)。
 1 回の問いは、C から呼んで **56〜74 µs** でした(2 回測って)。いまの JVM の khana へのパイプの往復は約 100 µs、`dtlv` は 2〜6 ms です。
-Haskell からは、同じ関数を FFI で呼べば入ります(hosigraph にはまだつないでいません)。
+Haskell からは、`embed/khana_host.c` の関数を FFI で呼びます(hosigraph の `KhanaRacket` がそうしています)。
 C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
 
 ## どう動くか
@@ -212,6 +227,7 @@ racket bench.rkt              # 上の表
 racket bench-sns.rkt          # タイムラインの表(--disk でディスクに置いて)
 racket bench-vs-datalevin.rkt PATH/dtlv   # 同じデータと同じ問いを、Datalevin の dtlv repl でも
 make -C embed run             # C に埋め込んで呼ぶ(ディスクと読み手も)
+make -C embed host-test       # 専用スレッドの Racket を、8 スレッドから呼ぶ
 racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読み手 1・2・4 で
 ```
 
@@ -220,7 +236,10 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 
 ## まだないもの
 
-* **hosigraph とのつなぎ**:イベント(seq つきの Create/Delete)から畳む書き込み口、テールログを重ねて読むこと、Haskell からの FFI。埋め込みは C までです。
+* **hosigraph とのつなぎ**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。
+  * `fulltext` はまだ受けません。
+  * 呼び出しは一つずつです。読み手の place はまだ使っていません。
+  * libhosi(C ABI)には入っていません。Ubuntu の `libracketcs.a` は位置独立でないので、共有ライブラリには入れられません。
 * **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません(place どうしの GC の待ち合わせと見ていますが、測っていません)。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
@@ -252,4 +271,5 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 | `store/` | redb を包む Rust の層:読むたびのチェックサム、順番と範囲の確認、表ごとの要約、panic を捕まえる |
 | `storage-eval/` | LMDB 1.0、libmdbx、redb、独自 mmap をくらべた記録 |
 | `khana/main.rkt` | 外に見せるもの |
-| `embed/` | C に埋め込む例 |
+| `embed/` | C に埋め込む例と、Racket を専用のスレッドで動かす `khana_host.c` |
+| `khana/hosi.rkt` | hosigraph の khana がする操作(`khana-op`) |

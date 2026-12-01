@@ -118,6 +118,9 @@ runTests = do
   mexe  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_DTLV"
   mjar  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_DATALEVIN_JAR"
   mjava <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_JAVA"
+  mrkt  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_KHANA_RKT"
+  -- the Racket the program is linked with, when it is not Ubuntu's package: its install prefix
+  mrktPrefix <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_RACKET_PREFIX"
   let java = maybe "java" id mjava
       tag t = map (\(n, a) -> (t ++ " " ++ n, a))
       replRun = case mexe of
@@ -129,9 +132,16 @@ runTests = do
       mixedRun = case (mexe, mjar) of
         (Just exe, Just jar) -> tag "[dtlv-repl+jvm]" (mixedTests exe java jar)
         _                    -> []
-      dtlvRun = replRun ++ jvmRun ++ mixedRun
+      dtlvRun = replRun ++ jvmRun ++ mixedRun ++ rktRun
+      -- khana-rkt inside the process: HOSIGRAPH_KHANA_RKT names the khana-rkt directory (its door compiled, its store built),
+      -- in a hosigraph built with the khana-racket flag.  Racket's own files are where Ubuntu's racket package puts them.
+      rktRun = case mrkt of
+        Just dir -> let be = KhanaRacket (maybe (racketPathsUnder dir) (\p -> racketPathsIn p dir) mrktPrefix)
+                    in tag "[rkt]" (hosiTests be ++ uuidHosiTests be ++ formatHosiTests be ++ rktTests be)
+        Nothing  -> []
   when (null replRun) $ putStrLn "  (dtlv repl tests skipped: set HOSIGRAPH_DTLV to the path of the dtlv executable)"
   when (null jvmRun) $ putStrLn "  (jvm tests skipped: set HOSIGRAPH_DATALEVIN_JAR to the Datalevin standalone jar, and HOSIGRAPH_JAVA to java)"
+  when (null rktRun) $ putStrLn "  (khana-rkt tests skipped: set HOSIGRAPH_KHANA_RKT to the khana-rkt directory, in a build with -f khana-racket)"
   -- HOSIGRAPH_TEST_ONLY=text runs only the tests whose name has that text in it (for trying one thing; a full run is the one that counts)
   only <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_ONLY"
   let wanted (name, _) = maybe True (`isInfixOf` name) only
@@ -2479,6 +2489,28 @@ pureTests =
   , ("dtlv edn: a finite double is written so that a reader gives the same number back (QuickCheck)", prop 300 $
       forAll (arbitrary :: Gen Double) $ \d ->
         not (isNaN d || isInfinite d) ==> (ednVal (VDouble d) >>= readEdn) === Right (EFloat d))
+  ]
+
+-- | What only KhanaRacket says.
+rktTests :: KhanaBackend -> [Test]
+rktTests be =
+  [ ("legacy replay: a pre-rc.2 world's coerced values are a refusal of the schema, with or without hcLegacyReplay, and nothing is cut from the log", withTmp $ \dir -> do
+      let cfg = backendCfg be
+          sch = M.fromList [("old/d", attr TDouble), ("old/l", attr TLong), ("old/k", attr TKeyword)]
+          ops = [Create (Tmp 1) a (Lit v) | (a,v) <- [("old/d", VInt 2), ("old/l", VDouble 3.5), ("old/k", VStr "ready")]]
+      ev <- Ev.openEvents Ev.defaultEventsConfig (dir </> "events")
+      _ <- Ev.withEventsLock ev (do r <- Ev.record ev ops; Ev.commit ev r; pure r)
+      Ev.closeEvents ev
+      tailBefore <- getFileSize (dir </> "events" </> "tail.log")
+      strict <- try (openHosiWith cfg dir sch)
+      check "strict: refused, and told of hcLegacyReplay" (case strict of
+        Left (SchemaRefused msg) -> "hcLegacyReplay" `isInfixOf` msg
+        _ -> False)
+      legacy <- try (openHosiWith cfg { hcLegacyReplay = True } dir sch)
+      check "legacy: refused too, and told to recover with a Datalevin backend" (case legacy of
+        Left (SchemaRefused msg) -> "Datalevin backend" `isInfixOf` msg
+        _ -> False)
+      checkEq "the batch is still in the log" tailBefore =<< getFileSize (dir </> "events" </> "tail.log"))
   ]
 
 -- | Tests that tell a story through a whole hosigraph, against the khana of the given backend.
