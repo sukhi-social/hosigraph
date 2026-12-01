@@ -101,8 +101,9 @@ library
   if flag(khana-racket)
     cpp-options:     -DKHANA_RACKET
     c-sources:       khana-rkt/embed/khana_host.c
+    -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket and /usr/lib (on the
+    -- linker's path).  Another Racket (one built with -fPIC, for a shared library): --extra-include-dirs and --extra-lib-dirs.
     include-dirs:    khana-rkt/embed /usr/include/racket
-    extra-lib-dirs:  /usr/lib
     extra-libraries: racketcs lz4 z ncurses m dl pthread
     -- Racket finds its own C entry points in the program (as Racket's own embedding examples link it)
     ld-options:      -rdynamic

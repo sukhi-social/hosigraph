@@ -408,6 +408,14 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 * **Build.** It is behind the cabal flag `khana-racket`, off by default: `cabal build -f khana-racket --disable-shared`.
   It links Racket CS (`libracketcs.a`, with its headers; Ubuntu's `racket` package has both, in `/usr/lib` and `/usr/include/racket`), and also `liblz4`, `zlib` and `ncurses`.
   `--disable-shared` is needed because that `libracketcs.a` is not position-independent, so it cannot go into a shared library. A program built without the flag stops with `BackendMissing` at open, before it touches anything.
+  * **No prebuilt position-independent Racket was found for Linux.** Racket's own Linux builds and Ubuntu's package have a static `libracketcs.a` only: Racket CS turns `--enable-shared` off.
+  * A Racket built from its source with `-fPIC` goes into a shared library. Racket 8.10 CS, from `racket-minimal-8.10-src-builtpkgs.tgz`, was built with `CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix=…`, `make` and `make install`. With it, hosigraph builds with its shared library, and the 67 `[rkt]` tests pass:
+
+    ```sh
+    cabal build -f khana-racket --extra-lib-dirs=PREFIX/lib --extra-include-dirs=PREFIX/include/racket ...
+    ```
+
+    Then give `racketPathsIn PREFIX khanaRktDir`, so that the boot files are that Racket's own (they must match the library). The tests take `HOSIGRAPH_RACKET_PREFIX=PREFIX`.
 * **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
   `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
 * **How it runs.**

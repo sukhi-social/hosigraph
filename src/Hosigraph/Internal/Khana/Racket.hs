@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), racketPathsUnder, RacketError(..), racketAvailable
+  ( RacketPaths(..), racketPathsUnder, racketPathsIn, RacketError(..), racketAvailable
   , startRacket
   , Rkt, rktSchema, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -64,6 +64,13 @@ data RacketPaths = RacketPaths
 -- | The paths of Ubuntu's @racket@ package, and khana-rkt at the given directory.
 racketPathsUnder :: FilePath -> RacketPaths
 racketPathsUnder khanaRkt = RacketPaths "/usr/lib/racket" "/usr/share/racket/collects" "/etc/racket" (khanaRkt </> "khana" </> "embed.rkt")
+
+-- | The paths of a Racket installed under a prefix (@./configure --prefix=…@, then @make install@), and khana-rkt at
+-- the given directory.
+racketPathsIn :: FilePath -> FilePath -> RacketPaths
+racketPathsIn prefix khanaRkt =
+  RacketPaths (prefix </> "lib" </> "racket") (prefix </> "share" </> "racket" </> "collects") (prefix </> "etc" </> "racket")
+              (khanaRkt </> "khana" </> "embed.rkt")
 
 -- | What khana-rkt said when it refused (its words as they are, so that a unique-constraint refusal reads as
 -- Datalevin's does), or that the host could not run.

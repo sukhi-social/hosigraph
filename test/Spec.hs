@@ -119,6 +119,8 @@ runTests = do
   mjar  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_DATALEVIN_JAR"
   mjava <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_JAVA"
   mrkt  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_KHANA_RKT"
+  -- the Racket the program is linked with, when it is not Ubuntu's package: its install prefix
+  mrktPrefix <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_RACKET_PREFIX"
   let java = maybe "java" id mjava
       tag t = map (\(n, a) -> (t ++ " " ++ n, a))
       replRun = case mexe of
@@ -134,7 +136,7 @@ runTests = do
       -- khana-rkt inside the process: HOSIGRAPH_KHANA_RKT names the khana-rkt directory (its door compiled, its store built),
       -- in a hosigraph built with the khana-racket flag.  Racket's own files are where Ubuntu's racket package puts them.
       rktRun = case mrkt of
-        Just dir -> let be = KhanaRacket (racketPathsUnder dir)
+        Just dir -> let be = KhanaRacket (maybe (racketPathsUnder dir) (\p -> racketPathsIn p dir) mrktPrefix)
                     in tag "[rkt]" (hosiTests be ++ uuidHosiTests be ++ formatHosiTests be)
         Nothing  -> []
   when (null replRun) $ putStrLn "  (dtlv repl tests skipped: set HOSIGRAPH_DTLV to the path of the dtlv executable)"
