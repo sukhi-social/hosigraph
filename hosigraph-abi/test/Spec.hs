@@ -686,7 +686,9 @@ openTests =
       checkEq "dtlv is not a way any more" True (either (const True) (const False) (khana "[:dtlv \"/bin/dtlv\"]"))
       checkEq "dtlv-repl" (Right (KhanaDtlvRepl "/bin/dtlv")) (khana "[:dtlv-repl \"/bin/dtlv\"]")
       checkEq "jvm" (Right (KhanaDatalevinJvm "java" "/opt/d.jar")) (khana "[:jvm \"java\" \"/opt/d.jar\"]")
-      forM_ ["[:dtlv-repl]", "[:dtlv-repl \"a\" \"b\"]", "[:dtlv-repl 1]", ":dtlv-repl"] $ \txt ->
+      checkEq "racket: a bundle" (Right (KhanaRacket (racketPathsBundle "/opt/b"))) (khana "[:racket \"/opt/b\"]")
+      checkEq "racket: the bundle's door" "/opt/b/khana-rkt/khana/embed.rkt" (rpEmbedRkt (racketPathsBundle "/opt/b"))
+      forM_ ["[:dtlv-repl]", "[:dtlv-repl \"a\" \"b\"]", "[:dtlv-repl 1]", ":dtlv-repl", "[:racket]", "[:racket 1]"] $ \txt ->
         case khana txt of
           Left e  -> check ("the message names khana: " ++ e) ("khana" `T.isInfixOf` T.pack e)
           Right b -> throwIO (userError ("accepted " ++ T.unpack txt ++ " as " ++ show b)))

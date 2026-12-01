@@ -429,7 +429,6 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
   * `fulltext` attributes are refused (`SchemaRefused`): khana-rkt's search is not Datalevin's.
   * Rules can be given as text (`InRulesEdn`), not as parsed rules.
   * Calls are one at a time. khana-rkt's reader places (parallel reads) are not used from here yet.
-  * Inside libhosi (the C ABI) it is not available. That needs a Racket built position-independent.
 * **Tested.** The tests that every backend runs (`[rkt]`, 67 of them: writes, reads, history, erase, clean, backfill, schema changes, UUIDs, the 0.1.0 files) pass:
 
   ```sh
@@ -438,6 +437,35 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
   ```
 
   The speed of one operation has not been measured yet.
+
+#### In libhosi: a database with no other process
+
+libhosi (the C ABI, `hosigraph-abi`) can carry khana-rkt inside it. Opened with `:khana [:racket DIR]`, the world, its khana and Racket all live in the host's process: nothing is started, no JVM, no `dtlv`.
+
+```clojure
+{:dir "/var/lib/hosi"
+ :schema {:p/name {:type :string}}
+ :config {:primary-key {:attr :p/id :type :string} :khana [:racket "/opt/myapp/racket"]}}
+```
+
+It takes three steps to build, and gives two directories to ship:
+
+1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 8.10's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
+2. **The Racket bundle**: `khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 80 MB). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
+3. **libhosi with the flag**:
+
+   ```sh
+   cabal build -f khana-racket --extra-include-dirs=PREFIX/include/racket --extra-lib-dirs=PREFIX/lib hosigraph-abi:flib:hosi
+   hosigraph-ex/scripts/bundle-libhosi.sh dist-newstyle/…/libhosi.so LIBDIR
+   ```
+
+   `LIBDIR` is libhosi with every library it needs. Racket is in it, linked in, so `LIBDIR` and `DIR` are all there is.
+
+A libhosi built without the flag answers an open with `:racket` with `:backend-missing`, as it does when `DIR` has no khana-rkt in it.
+
+`hosigraph-abi/test/abi_racket.py LIBDIR/libhosi.so DIR` drives it from Python (ctypes). It writes, reads and queries from 8 threads at once, checks a conflict and a refused value, closes, opens again, and rebuilds the khana, and it checks that the process started no other process. CI (`rkt-abi`) runs it after moving both directories elsewhere. It has been run on Linux (x86_64) only.
+
+Everything said above holds here too: one Racket per process, calls one at a time, no `fulltext`.
 ## Writing only if
 
 Read-then-write has a hole: between your read and your write another writer can go in, and your write is made

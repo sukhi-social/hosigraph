@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), racketPathsUnder, racketPathsIn, RacketError(..), racketAvailable
+  ( RacketPaths(..), racketPathsUnder, racketPathsIn, racketPathsBundle, RacketError(..), racketAvailable
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -72,6 +72,15 @@ racketPathsIn :: FilePath -> FilePath -> RacketPaths
 racketPathsIn prefix khanaRkt =
   RacketPaths (prefix </> "lib" </> "racket") (prefix </> "share" </> "racket" </> "collects") (prefix </> "etc" </> "racket")
               (khanaRkt </> "khana" </> "embed.rkt")
+
+-- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
+-- khana-rkt (compiled, with its store) in one directory that can be moved anywhere.
+--
+-- > dir/boot/{petite,scheme,racket}.boot   dir/collects/   dir/etc/config.rktd
+-- > dir/khana-rkt/khana/embed.rkt (and the rest, compiled)   dir/khana-rkt/store/target/release/libkhana_store.so
+racketPathsBundle :: FilePath -> RacketPaths
+racketPathsBundle dir =
+  RacketPaths (dir </> "boot") (dir </> "collects") (dir </> "etc") (dir </> "khana-rkt" </> "khana" </> "embed.rkt")
 
 -- | What khana-rkt said when it refused (its words as they are, so that a unique-constraint refusal reads as
 -- Datalevin's does), or that the host could not run.

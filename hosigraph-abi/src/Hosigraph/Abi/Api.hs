@@ -44,7 +44,9 @@
 --
 -- @:khana@ is how the khana is run: @[:jvm java jar]@ (a resident JVM, the default), or @[:dtlv-repl exe]@
 -- (one resident native @dtlv repl@).  They open the same
--- files.  Only the JVM has fulltext through this door (the native khanas have it with a tokenizer, 'Hosigraph.hcTokenizer', which
+-- files.  @[:racket dir]@ runs khana-rkt inside this process, from a bundle made by
+-- @khana-rkt/scripts/bundle-racket.sh@ (no other process at all); only a libhosi built with the cabal flag
+-- @khana-racket@ has it (another says so when it is opened), and its khana is a file of its own.  Only the JVM has fulltext through this door (the native khanas have it with a tokenizer, 'Hosigraph.hcTokenizer', which
 -- is not an option here).
 --
 -- @:primary-key@ in @:config@ is required.  It declares the host-owned primary id, say
@@ -328,4 +330,4 @@ openTy = TMap
       , Field "legacy-replay"     (TOpt TBool)
       , Field "reader-cache-bytes" (TOpt TInt)
       , Field "primary-key"       (TOpt (TMap [Field "attr" TKw, Field "type" (TEnum ["string", "uuid"])]))
-      , Field "khana" (TOpt (TTag [Variant "dtlv" [TStr], Variant "dtlv-repl" [TStr], Variant "jvm" [TStr, TStr]])) ]
+      , Field "khana" (TOpt (TTag [Variant "dtlv" [TStr], Variant "dtlv-repl" [TStr], Variant "jvm" [TStr, TStr], Variant "racket" [TStr]])) ]
