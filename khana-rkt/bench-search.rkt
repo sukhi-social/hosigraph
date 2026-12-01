@@ -184,7 +184,9 @@
 ;; an answer, or 'timeout / (cons 'error message)
 (define (dl-ask qs args)
   (set-box! err-lines '())
-  (define r (send (format "(datalevin.core/q (quote ~a) (datalevin.core/db conn) ~a)" qs (string-join args " "))))
+  ;; inputs are data: quoted, or Clojure would call (below ?a ?b) in a rules vector
+  (define r (send (format "(datalevin.core/q (quote ~a) (datalevin.core/db conn) ~a)" qs
+                          (string-join (for/list ([a args]) (format "(quote ~a)" a)) " "))))
   (cond [(string=? r "") (if (ormap (lambda (l) (regexp-match? #rx"(?i:took too long|timeout)" l)) (unbox err-lines))
                              'timeout
                              (cons 'error (string-join (reverse (unbox err-lines)) " ")))]

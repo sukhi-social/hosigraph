@@ -93,7 +93,8 @@
                 (set (vector "c"))))
 
 (test-case "the planner starts from the narrow clause"
-  (define plan (explain-plan (E "[:find ?n :where [?e :age ?a] [?e :name ?n] [?e :name \"b\"]]") people))
+  (define plan (filter (lambda (l) (not (string-prefix? l "  running"))) 
+                       (explain-plan (E "[:find ?n :where [?e :age ?a] [?e :name ?n] [?e :name \"b\"]]") people)))
   (check-true (string-prefix? (first plan) "[?e :name \"b\"]")))
 
 (test-case ":timeout"
@@ -204,3 +205,24 @@
   (check-equal? (Q "[:find (count ?a) . :where [?e :age ?a]]" d) 2)
   (check-equal? (Q "[:find (sum ?x) . :in $ [?x ...]]" d (list 1 1 2)) 3)
   (check-equal? (Q "[:find (count ?e) . :in $ % :where (knows ?e _)]" d "[[(knows ?a ?b) [?a :friend ?b]]]") 1))
+
+;; ---------------------------------------------------------------- planner and time
+
+(test-case ":timeout stops a query inside a large step, not only between clauses"
+  (define big (db-with d0 (for/list ([i 400]) (hash (kw "age") i))))
+  (define t0 (current-inexact-milliseconds))
+  (check-exn #rx"too long"
+             (lambda () (Q "[:find ?a ?b ?c :where [_ :age ?a] [_ :age ?b] [_ :age ?c] :timeout 100]" big)))
+  (check-true (< (- (current-inexact-milliseconds) t0) 1500)
+              "it stops within a little of the limit"))
+
+(test-case "a branch that only has to exist is a semi-join, with the same answer"
+  ;; 300 people, each following 30; ?x is only there to exist
+  (define d (db-with d0 (for/list ([i 300])
+                          (hash (kw "db/id") (- -1 i) (kw "name") (format "n~a" i) (kw "age") (modulo i 7)
+                                (kw "friend") (for/list ([j 30]) (- -1 (modulo (+ i (* 7 j)) 300)))))))
+  (define as-exists "[:find ?n :where [?a :age 3] [?a :friend ?b] [?b :friend ?x] [?x :age 5] [?a :name ?n]]")
+  (define written-out "[:find ?n :where [?a :age 3] [?a :name ?n] [(identity ?a) ?a2] [?a2 :friend ?b] [?b :friend ?x] [?x :age 5]]")
+  (check-equal? (Q as-exists d) (Q written-out d))
+  (check-true (for/or ([l (explain-plan (E as-exists) d)]) (string-prefix? l "(exists"))
+              "the branch ran as a semi-join"))

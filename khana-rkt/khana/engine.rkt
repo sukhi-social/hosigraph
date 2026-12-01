@@ -30,9 +30,20 @@
 (define (rel-empty? r) (zero? (rel-n r)))
 (define (pos-of vars) (for/hasheq ([v vars] [i (in-naturals)]) (values v i)))
 
+;; The time limit, looked at every few thousand rows in the loops that can run
+;; long (not only between clauses): #f, or the deadline in ms.
+(define current-deadline (make-parameter #f))
+(define ticks 0)
+(define (tick!)
+  (set! ticks (add1 ticks))
+  (when (and (zero? (bitwise-and ticks 4095))
+             (current-deadline)
+             (> (current-inexact-milliseconds) (current-deadline)))
+    (raise (exn:fail "Query and/or pull expression took too long to run." (current-continuation-marks)))))
+
 (define (dedupe rows)
   (define seen (make-hash))
-  (for/list ([x rows] #:unless (hash-ref seen x #f))
+  (for/list ([x rows] #:unless (begin (tick!) (hash-ref seen x #f)))
     (hash-set! seen x #t)
     x))
 
@@ -41,6 +52,7 @@
   (define pos (pos-of (rel-vars r)))
   (define is (for/list ([v vars]) (hash-ref pos v)))
   (for/list ([row (rel-rows r)])
+    (tick!)
     (for/vector #:length (length is) ([i is]) (vector-ref row i))))
 
 (define (distinct-project r vars) (make-rel vars (dedupe (project-rows r vars))))
@@ -137,6 +149,7 @@
 ;; Extend every row of r by binding b to (value-of row): the new columns are
 ;; the binding's variables that r does not have yet.
 (define (row+1 row v)
+  (tick!)
   (define n (vector-length row))
   (define out (make-vector (add1 n) v))
   (vector-copy! out 0 row)
@@ -330,11 +343,24 @@
 ;; drop every variable that neither `keep` nor a pending clause mentions, and
 ;; equal rows become one: a variable that is only there to exist then costs
 ;; nothing, in place of a product with everything else.
-(define (eval-clauses c clauses r keep)
-  (let loop ([pending clauses] [r r])
+(define (eval-clauses c clauses r keep #:as-group? [as-group? #f])
+  ;; as-group?: these clauses are a semi-join's group; on the first step they
+  ;; must not be taken as an existential group again (that is what they are)
+  (let loop ([pending clauses] [r r] [first? #t])
     (cond
       [(null? pending) r]
       [(rel-empty? r) r]
+      [(and (pair? (cdr pending))
+            (existential-group pending (list->seteq (rel-vars r)) keep (not (and as-group? first?))))
+       => (lambda (group)
+            (check-time c)
+            (define have (list->seteq (rel-vars r)))
+            (define j (filter (lambda (v) (set-member? have v)) (remove-duplicates (append-map clause-vars group))))
+            (define label (format "(exists ~a)" (string-join (map clause->string group) " ")))
+            (trace! c "  running ~a on ~a rows" label (rel-n r))
+            (define out (semi-join c group r j #t))
+            (trace! c "~a  rows ~a -> ~a" label (rel-n r) (rel-n out))
+            (loop (filter (lambda (p) (not (memq p group))) pending) out #f))]
       [else
        (check-time c)
        (define bound (list->seteq (rel-vars r)))
@@ -343,6 +369,7 @@
          (if (c-pattern? cl) (pattern-range c cl pending bound) (values #f #f '())))
        (define rest (for/list ([p pending] #:unless (or (eq? p cl) (memq p used))) p))
        (define live (set-union keep (list->seteq (append-map clause-vars rest))))
+       (trace! c "  running ~a on ~a rows" (string-join (map clause->string (cons cl used)) " ") (rel-n r))
        (define out
          (if (c-pattern? cl)
              (eval-pattern c (blank-dead cl bound live) r (and (pair? used) (cons lo hi)))
@@ -350,7 +377,7 @@
        (define out* (narrow out live))
        (trace! c "~a  rows ~a -> ~a" (string-join (map clause->string (cons cl used)) " ")
                (rel-n r) (rel-n out*))
-       (loop rest out*)])))
+       (loop rest out* #f)])))
 
 ;; ---------------------------------------------------------------- clauses
 
@@ -376,18 +403,8 @@
      (define have (list->seteq (rel-vars r)))
      (define j (filter (lambda (v) (set-member? have v))
                        (remove-duplicates (or join (append-map clause-vars cs)))))
-     (define start (distinct-project r j))
      ;; rules under not get their own fixed point
-     (define res (parameterize ([fixpoint #f]) (eval-clauses c cs start (list->seteq j))))
-     (define hit (make-hash))
-     (unless (rel-empty? res)
-       (for ([k (project-rows res j)]) (hash-set! hit k #t)))
-     (define pos (pos-of (rel-vars r)))
-     (define is (for/list ([v j]) (hash-ref pos v)))
-     (make-rel (rel-vars r)
-               (for/list ([row (rel-rows r)]
-                          #:unless (hash-ref hit (for/vector #:length (length is) ([i is]) (vector-ref row i)) #f))
-                 row))]
+     (parameterize ([fixpoint #f]) (semi-join c cs r j #f))]
     [(c-or src join _ branches)
      (define w (remove-duplicates (or join (clause-vars cl))))
      (define have (list->seteq (rel-vars r)))
@@ -407,6 +424,47 @@
               (project-rows res w)])))))
      (hash-join r j (make-rel w found))]))
 
+;; The rows of r for which `clauses`, started from their values of j, find
+;; something (keep? #t: exists) or nothing (keep? #f: not).  The clauses run
+;; once for each distinct value of j, not once for each row.
+(define (semi-join c clauses r j keep?)
+  (define start (distinct-project r j))
+  (define res (eval-clauses c clauses start (list->seteq j) #:as-group? #t))
+  (define hit (make-hash))
+  (unless (rel-empty? res)
+    (for ([k (project-rows res j)]) (hash-set! hit k #t)))
+  (define pos (pos-of (rel-vars r)))
+  (define is (for/list ([v j]) (hash-ref pos v)))
+  (make-rel (rel-vars r)
+            (for/list ([row (rel-rows r)]
+                       #:when (eq? keep? (hash-ref hit (for/vector #:length (length is) ([i is]) (vector-ref row i)) #f)))
+              row)))
+
+;; Clauses whose free variables nobody else asks for: given the values bound
+;; so far, they only say whether something exists.  Running them inline would
+;; multiply the rows by every way they can be satisfied (and by every other
+;; such group); as a semi-join they only keep or drop rows.  Groups are the
+;; clauses tied together by variables not bound yet; a group qualifies when
+;; none of its free variables is wanted (`keep`) and it has a clause that joins.
+(define (existential-group pending bound keep whole-ok?)
+  (define groups '())                   ; list of (cons free-vars clauses)
+  (for ([cl pending])
+    (define fv (filter (lambda (v) (not (set-member? bound v))) (clause-vars cl)))
+    (define-values (touching apart)
+      (partition (lambda (g) (for/or ([v fv]) (memq v (car g)))) groups))
+    (set! groups (cons (cons (remove-duplicates (append fv (append-map car touching)))
+                             (cons cl (append-map cdr touching)))
+                       apart)))
+  (for/first ([g groups]
+              ;; a group that is all that is left is the rest of the query: only
+              ;; when it is not the very group a semi-join was asked to run
+              #:when (and (or whole-ok? (< (length (cdr g)) (length pending)))
+                          (pair? (car g))
+                          (not (for/or ([v (car g)]) (set-member? keep v)))
+                          (for/or ([cl (cdr g)]) (or (c-pattern? cl) (c-rule? cl) (c-or? cl) (c-fn? cl)))))
+    ;; in the order they were written
+    (filter (lambda (cl) (memq cl (cdr g))) pending)))
+
 ;; Rows of r joined with rows of s on the variables js (in both); the new
 ;; columns are those of s that r does not have.
 (define (hash-join r js s)
@@ -423,6 +481,7 @@
   (make-rel (append (rel-vars r) new)
             (for*/list ([row (rel-rows r)]
                         [m (hash-ref index (for/vector #:length (length rj) ([i rj]) (vector-ref row i)) '())])
+              (tick!)
               (if (null? sn)
                   row
                   (vector-append row (for/vector #:length (length sn) ([i sn]) (vector-ref m i)))))))
@@ -460,6 +519,7 @@
     (define v (caddr want))
     (define out '())
     (define (take! vals)                 ; vals: the n values of one datom / tuple
+      (tick!)
       (define nv (make-vector k #f))
       (when (for/and ([slot slots] [x vals])
               (cond [(and (pair? slot) (eq? (car slot) 'new)) (vector-set! nv (cdr slot) x) #t]
@@ -1006,7 +1066,10 @@
 ;; The order the planner ran the clauses in, with row counts.
 (define (explain-plan query-form . args)
   (define tr (box '()))
-  (run query-form args tr)
+  ;; a query that fails or runs out of time still shows how far it got
+  (with-handlers ([exn:fail? (lambda (e)
+                               (set-box! tr (cons (format "stopped: ~a" (exn-message e)) (unbox tr))))])
+    (run query-form args tr))
   (reverse (unbox tr)))
 
 (define (run query-form args trace)
@@ -1035,6 +1098,7 @@
                  (make-hash) (mutable-set) trace consts))
   (define keep (list->seteq (append (append-map find-element-vars (query-find qy))
                                     (query-with qy))))
-  (define r (or (ordered-read c qy start keep)
-                (eval-clauses c (query-where qy) start keep)))
-  (shape qy (run-find c qy r)))
+  (parameterize ([current-deadline (ctx-deadline c)])
+    (define r (or (ordered-read c qy start keep)
+                  (eval-clauses c (query-where qy) start keep)))
+    (shape qy (run-find c qy r))))
