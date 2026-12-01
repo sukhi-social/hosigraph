@@ -28,13 +28,21 @@
 //! is allowed); an out pointer points at writable memory of its type; a path
 //! is a NUL-terminated string; a buffer given back is freed once, with
 //! `khs_free` and the length that came with it.  `khs_snap_exists`'s `out`
-//! points at as many writable bytes as there are prefixes.
+//! points at as many writable bytes as there are prefixes, and `khs_open`'s
+//! `err`, when it is not null and `err_len` is not 0, at `err_len` writable
+//! bytes.
 //!
 //! Calls on one store may come from several threads, except that
 //! `khs_verify` and `khs_verify2` need the store to themselves: no other call
 //! on it may run while they do.  `khs_close` comes after every other call on
 //! the store has returned, and the store is not used after it; its snapshots
-//! may still be used, and are freed with `khs_snapshot_close`.
+//! may still be used, and are freed with `khs_snapshot_close`, which likewise
+//! comes after every other call on the snapshot has returned.
+//!
+//! The text `khs_last_error` (or `khs_snapshot_last_error`) gives belongs to
+//! the store (or snapshot), and the next failing call on it frees it: copy it
+//! before another call on that store (or snapshot) can start, from this
+//! thread or any other.
 use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
            TableDefinition, TableHandle};
 use std::collections::HashMap;
@@ -545,7 +553,8 @@ pub unsafe extern "C" fn khs_close(s: *mut Store) {
     }
 }
 
-/// The last error of this store, as text (valid until the next call on it).
+/// The last error of this store, as text: copy it before another call on
+/// the store can start (see the crate's Safety section).
 ///
 /// # Safety
 ///
