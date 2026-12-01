@@ -4,10 +4,9 @@
 ;;
 ;;   racket conformance/run.rkt
 ;;
-;; The answers in expected.edn were first taken, on 2026-12-01, from a
-;; Datomic-style engine (dtlv 1.2.11), so that khana's Datalog means what that
-;; family of languages means.  They are khana's own now: nothing here asks
-;; another engine.  A new query gets its answer written into expected.edn by
+;; The answers in expected.edn were taken, on 2026-12-01, from Datalevin
+;; (dtlv 1.2.11), so that khana's Datalog means the same, and are kept as
+;; khana's own.  A new query gets its answer written into expected.edn by
 ;; hand, after checking it.  An entry with :diverges carries khana's answer
 ;; where it chose differently, with the reason.
 (require racket/list racket/set racket/match
