@@ -20,7 +20,7 @@
 (provide (struct-out kstore) (struct-out reader) (struct-out ainfo)
          open-kstore close-kstore make-reader
          attr-info attr-of-id
-         r-entity r-es r-has? r-count-av r-for-each-attr r-for-each-value r-for-each-all
+         r-entity r-es r-has? r-count-av r-for-each-attr r-first-duplicate r-for-each-value r-for-each-all
          r-range-for-each r-range-count
          ave-prefix eav-key ave-key u64 bytes->u64 u32 meta-get r-exists-many)
 
@@ -194,6 +194,25 @@
             (define-values (v j) (read-value b (+ ks 4)))
             (proc (read-eid b j kind) v)
             #t))))
+
+;; a box of the first value of a that two entities have (the value may be
+;; #f), or #f when there is none.  The ave keys run by value then entity, so
+;; two entities with one value are next to each other.
+(define (r-first-duplicate r a)
+  (define info (attr-info r a))
+  (define kind (reader-kind r))
+  (define found #f)
+  (when info
+    (define p (ave-prefix (ainfo-id info) #f))
+    (define prev-e #f)
+    (define prev-v #f)
+    (scan r "ave" p (prefix-end p) #f
+          (lambda (b ks ke vs)
+            (define-values (v j) (read-value b (+ ks 4)))
+            (define e (read-eid b j kind))
+            (cond [(and prev-e (equal? v prev-v) (not (equal? e prev-e))) (set! found (box v)) #f]
+                  [else (set! prev-e e) (set! prev-v v) #t]))))
+  found)
 
 ;; (proc e a) for every datom with value v, whatever its attribute
 (define (r-for-each-value r v proc)

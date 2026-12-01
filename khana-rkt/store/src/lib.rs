@@ -17,6 +17,33 @@
 //! * notes when redb ran its repair on open, so the caller can verify all.
 //!
 //! Keys and values are bytes; what they mean is khana-rkt's business.
+//!
+//! # Safety
+//!
+//! The `khs_*` functions are the C ABI, and each is `unsafe`: it reads and
+//! writes through the pointers it is given.  A `Store` or `Snapshot` pointer
+//! is one this library gave and has not freed (a snapshot may outlive its
+//! store); a byte pointer with a length points at that many readable bytes
+//! (any pointer when the length is 0, or a length of `usize::MAX` where "open"
+//! is allowed); an out pointer points at writable memory of its type; a path
+//! is a NUL-terminated string; a buffer given back is freed once, with
+//! `khs_free` and the length that came with it.  `khs_snap_exists`'s `out`
+//! points at as many writable bytes as there are prefixes, and `khs_open`'s
+//! `err`, when it is not null and `err_len` is not 0, at `err_len` writable
+//! bytes.
+//!
+//! Calls on one store may come from several threads, except that
+//! `khs_verify` and `khs_verify2` need the store to themselves: no other call
+//! on it may run while they do.  `khs_close` comes after every other call on
+//! the store has returned, and the store is not used after it; its snapshots
+//! may still be used, and are freed with `khs_snapshot_close`, which likewise
+//! comes after every other call on the snapshot has returned.
+//!
+//! The text `khs_last_error` (or `khs_snapshot_last_error`) gives belongs to
+//! the store (or snapshot), and the next failing call on it frees it.  So from
+//! the call to `khs_last_error` until the text is copied, no other call on that
+//! store (or snapshot) is running, from this thread or any other: none that
+//! began earlier and has not returned, and none that starts.
 use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
            TableDefinition, TableHandle};
 use std::collections::HashMap;
@@ -26,6 +53,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use xxhash_rust::xxh3::Xxh3;
+
+/// A key and its value.
+pub type Record = (Vec<u8>, Vec<u8>);
+type RangeItem<'a> = Result<(redb::AccessGuard<'a, &'static [u8]>, redb::AccessGuard<'a, &'static [u8]>), redb::StorageError>;
 
 pub const KHS_OK: i32 = 0;
 pub const KHS_NOT_FOUND: i32 = 1;
@@ -220,7 +251,7 @@ impl Store {
     /// Up to `limit` records with lo <= key < hi (None: open), in key order or
     /// reversed; each checked, and their order and bounds checked.
     pub fn range(&self, table: &str, lo: Option<&[u8]>, hi: Option<&[u8]>, reverse: bool, limit: usize)
-                 -> Result<Vec<(Vec<u8>, Vec<u8>)>, Fail> {
+                 -> Result<Vec<Record>, Fail> {
         check_table_name(table)?;
         let tx = self.db.begin_read().map_err(from_redb)?;
         let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new(table);
@@ -318,7 +349,7 @@ fn range_in<T: ReadableTable<&'static [u8], &'static [u8]>>(
     let range = t.range((lob, hib)).map_err(from_redb)?;
     let mut prev: Vec<u8> = Vec::new();
     let mut n = 0usize;
-    let mut take = |item: Result<(redb::AccessGuard<&[u8]>, redb::AccessGuard<&[u8]>), redb::StorageError>|
+    let mut take = |item: RangeItem|
                     -> Result<bool, Fail> {
         let (k, v) = item.map_err(from_redb)?;
         let key = k.value();
@@ -486,8 +517,12 @@ fn give(buf: Vec<u8>, out: *mut *mut u8, out_len: *mut usize) {
 }
 
 /// Open (or make) the file at `path`.  `*repaired` is 1 when redb had to repair it.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_open(path: *const c_char, out: *mut *mut Store, repaired: *mut i32,
+pub unsafe extern "C" fn khs_open(path: *const c_char, out: *mut *mut Store, repaired: *mut i32,
                            err: *mut c_char, err_len: usize) -> i32 {
     let (code, message) = guard_msg(|| {
         let p = unsafe { CStr::from_ptr(path) }.to_str().map_err(|_| Fail::BadArg("path is not UTF-8".into()))?;
@@ -509,16 +544,24 @@ pub extern "C" fn khs_open(path: *const c_char, out: *mut *mut Store, repaired: 
     code
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_close(s: *mut Store) {
+pub unsafe extern "C" fn khs_close(s: *mut Store) {
     if !s.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(s)) }));
     }
 }
 
-/// The last error of this store, as text (valid until the next call on it).
+/// The last error of this store, as text: copy it before another call on
+/// the store can start (see the crate's Safety section).
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_last_error(s: *const Store) -> *const c_char {
+pub unsafe extern "C" fn khs_last_error(s: *const Store) -> *const c_char {
     let s = unsafe { &*s };
     match s.last_error.lock() {
         Ok(e) => e.as_ptr(),
@@ -526,8 +569,11 @@ pub extern "C" fn khs_last_error(s: *const Store) -> *const c_char {
     }
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_free(p: *mut u8, n: usize) {
+pub unsafe extern "C" fn khs_free(p: *mut u8, n: usize) {
     if !p.is_null() {
         unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n))) }
     }
@@ -561,8 +607,11 @@ fn parse_ops(b: &[u8]) -> Result<Vec<Op<'_>>, Fail> {
     Ok(ops)
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_write(s: *mut Store, ops: *const u8, ops_len: usize, durable: i32) -> i32 {
+pub unsafe extern "C" fn khs_write(s: *mut Store, ops: *const u8, ops_len: usize, durable: i32) -> i32 {
     let store = unsafe { &*s };
     guard(Some(store), || {
         let b = unsafe { slice(ops, ops_len) };
@@ -571,8 +620,11 @@ pub extern "C" fn khs_write(s: *mut Store, ops: *const u8, ops_len: usize, durab
     })
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_get(s: *mut Store, table: *const u8, table_len: usize, key: *const u8, key_len: usize,
+pub unsafe extern "C" fn khs_get(s: *mut Store, table: *const u8, table_len: usize, key: *const u8, key_len: usize,
                           out: *mut *mut u8, out_len: *mut usize) -> i32 {
     let store = unsafe { &*s };
     guard(Some(store), || {
@@ -585,8 +637,12 @@ pub extern "C" fn khs_get(s: *mut Store, table: *const u8, table_len: usize, key
 }
 
 /// lo / hi with length usize::MAX mean "open".
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
+pub unsafe extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
                             lo: *const u8, lo_len: usize, hi: *const u8, hi_len: usize,
                             reverse: i32, limit: u32, out: *mut *mut u8, out_len: *mut usize) -> i32 {
     let store = unsafe { &*s };
@@ -609,16 +665,24 @@ pub extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
 
 /// Verify everything (see Store::verify); `*records` is how many were read,
 /// `*whole` 1 when redb's own check ran too.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_verify2(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
+pub unsafe extern "C" fn khs_verify2(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
     verify_into(s, records, whole)
 }
 
 /// The first form, kept as it was: `*records` is how many were read, and it
 /// fails (KHS_ERROR) when redb's own check could not run because a snapshot
 /// is open, so a caller of this form never takes a partial check for a whole one.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64) -> i32 {
+pub unsafe extern "C" fn khs_verify(s: *mut Store, records: *mut u64) -> i32 {
     verify_into(s, records, std::ptr::null_mut())
 }
 
@@ -646,8 +710,12 @@ fn verify_into(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
 
 /// prefixes: [u32 LE length][bytes] …; out: one byte per prefix, 1 when some
 /// key starts with it.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snap_exists(p: *mut Snapshot, table: *const u8, table_len: usize,
+pub unsafe extern "C" fn khs_snap_exists(p: *mut Snapshot, table: *const u8, table_len: usize,
                                   prefixes: *const u8, prefixes_len: usize, out: *mut u8, n: usize) -> i32 {
     let snap = unsafe { &*p };
     guard_into(Some(&snap.last_error), || {
@@ -668,8 +736,12 @@ pub extern "C" fn khs_snap_exists(p: *mut Snapshot, table: *const u8, table_len:
 }
 
 /// A snapshot of what is committed now; freed with khs_snapshot_close.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snapshot(s: *mut Store, out: *mut *mut Snapshot) -> i32 {
+pub unsafe extern "C" fn khs_snapshot(s: *mut Store, out: *mut *mut Snapshot) -> i32 {
     let store = unsafe { &*s };
     guard(Some(store), || {
         let snap = store.snapshot()?;
@@ -678,15 +750,21 @@ pub extern "C" fn khs_snapshot(s: *mut Store, out: *mut *mut Snapshot) -> i32 {
     })
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snapshot_close(p: *mut Snapshot) {
+pub unsafe extern "C" fn khs_snapshot_close(p: *mut Snapshot) {
     if !p.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(p)) }));
     }
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snapshot_last_error(p: *const Snapshot) -> *const c_char {
+pub unsafe extern "C" fn khs_snapshot_last_error(p: *const Snapshot) -> *const c_char {
     let snap = unsafe { &*p };
     match snap.last_error.lock() {
         Ok(e) => e.as_ptr(),
@@ -698,8 +776,11 @@ unsafe fn bound<'a>(p: *const u8, n: usize) -> Option<&'a [u8]> {
     if n == usize::MAX { None } else { Some(slice(p, n)) }
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snap_get(p: *mut Snapshot, table: *const u8, table_len: usize, key: *const u8, key_len: usize,
+pub unsafe extern "C" fn khs_snap_get(p: *mut Snapshot, table: *const u8, table_len: usize, key: *const u8, key_len: usize,
                                out: *mut *mut u8, out_len: *mut usize) -> i32 {
     let snap = unsafe { &*p };
     guard_into(Some(&snap.last_error), || {
@@ -711,8 +792,11 @@ pub extern "C" fn khs_snap_get(p: *mut Snapshot, table: *const u8, table_len: us
     })
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snap_range(p: *mut Snapshot, table: *const u8, table_len: usize,
+pub unsafe extern "C" fn khs_snap_range(p: *mut Snapshot, table: *const u8, table_len: usize,
                                  lo: *const u8, lo_len: usize, hi: *const u8, hi_len: usize,
                                  reverse: i32, limit: u32, out: *mut *mut u8, out_len: *mut usize) -> i32 {
     let snap = unsafe { &*p };
@@ -725,8 +809,11 @@ pub extern "C" fn khs_snap_range(p: *mut Snapshot, table: *const u8, table_len: 
     })
 }
 
+/// # Safety
+///
+/// See the crate's Safety section.
 #[no_mangle]
-pub extern "C" fn khs_snap_count(p: *mut Snapshot, table: *const u8, table_len: usize,
+pub unsafe extern "C" fn khs_snap_count(p: *mut Snapshot, table: *const u8, table_len: usize,
                                  lo: *const u8, lo_len: usize, hi: *const u8, hi_len: usize,
                                  cap: u64, n: *mut u64) -> i32 {
     let snap = unsafe { &*p };
@@ -799,6 +886,7 @@ mod tests {
     #[test]
     fn a_snapshot_outlives_its_store() {
         let p = std::ffi::CString::new(tmp("outlive")).unwrap();
+        unsafe {
         let open = || {
             let (mut s, mut rep) = (std::ptr::null_mut(), 0i32);
             assert_eq!(khs_open(p.as_ptr(), &mut s, &mut rep, std::ptr::null_mut(), 0), KHS_OK);
@@ -823,6 +911,7 @@ mod tests {
         assert_eq!(w, 0);
         khs_snapshot_close(snap);
         khs_close(s);
+        }
     }
 
     #[test]

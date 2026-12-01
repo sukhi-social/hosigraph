@@ -11,7 +11,7 @@
 ;; (disk.rkt) and the db value holds a snapshot of them; the hashes above stay
 ;; empty.  Every read below goes one way or the other.
 (require racket/list racket/set racket/string racket/match "edn.rkt" "sorted.rkt" "id.rkt"
-         "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify snap-close))
+         "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify store-verified-whole? snap-close))
 
 (provide (struct-out db) (struct-out datom) (struct-out tx-report)
          empty-db db-with transact db-datoms datom->vector db-id-kind eid?
@@ -20,7 +20,7 @@
          attr-many? attr-ref? attr-unique attr-component? attr-fulltext? attr-auto-domain? attr-tuple-attrs
          attr-reverse? reverse->forward
          fulltext-search tokenize
-         open-db close-db db-on-disk? db-seq db-sync! db-verify
+         open-db close-db db-on-disk? db-seq db-sync! db-verify verify-db-file
          KW-DB-ID)
 
 (define KW-DB-ID (kw "db/id"))
@@ -661,9 +661,9 @@
 ;; ids: 'uuidv7 or 'long, kept with the file.
 (define (open-db path [schema #hash()] #:ids [ids #f])
   (define ks (open-kstore path))
-  (with-handlers ([(lambda (e) #t) (lambda (e) (close-kstore ks) (raise e))])
-    (define r0 (make-reader ks 'uuidv7))
-    (define snap (reader-snap r0))
+  (define snap #f)
+  (with-handlers ([(lambda (e) #t) (lambda (e) (when snap (snap-close snap)) (close-kstore ks) (raise e))])
+    (set! snap (reader-snap (make-reader ks 'uuidv7)))
     (define kept-ids (let ([b (meta-get snap "ids")]) (and b (string->symbol (bytes->string/utf-8 b)))))
     (when (and ids kept-ids (not (eq? ids kept-ids)))
       (error 'open-db "~a keeps ~a ids, not ~a" path kept-ids ids))
@@ -674,6 +674,21 @@
     (define (num k dflt) (let ([b (meta-get snap k)]) (if b (bytes->u64 b) dflt)))
     (define max-tx (num "max-tx" 1))
     (define max-eid (num "max-eid" 0))
+    ;; an attribute made unique now must not have a value two entities share
+    (define (unique-of h a) (hash-ref (props h a) (kw "db/unique") #f))
+    (define newly-unique
+      (for/list ([(a p) (in-hash sch)] #:when (and (unique-of sch a) (not (unique-of kept-schema a)))) a))
+    (unless (null? newly-unique)
+      (define r (make-reader ks kind))
+      (dynamic-wind
+       void
+       (lambda ()
+         (for ([a (in-list newly-unique)])
+           (define dup (r-first-duplicate r a))
+           (when dup
+             (error 'open-db "~a cannot be made unique: more than one entity has ~a"
+                    (edn->string a) (edn->string (unbox dup))))))
+       (lambda () (snap-close (reader-snap r)))))
     (unless (and kept-ids (equal? sch kept-schema))
       (store-write! (kstore-st ks)
                     (list (list 'put "meta" #"ids" (string->bytes/utf-8 (symbol->string kind)))
@@ -697,10 +712,32 @@
   (define r (db-disk d))
   (when r (store-write! (kstore-st (reader-ks r)) '() #:durable? #t)))
 
-;; read and check every record (see store-verify): the number of records
+;; read and check every record (see store-verify): the number of records.
+;; Only the records: this db holds a snapshot, and redb checks its own
+;; structure only when none is open (see verify-db-file).
 (define (db-verify d)
   (define r (db-disk d))
   (and r (store-verify (kstore-st (reader-ks r)))))
+
+;; read and check a file that is not open: every record, and redb's own check
+;; of its structure, which cannot run while a db of the file is open (each db
+;; holds a snapshot).  The number of records.  A file that is not there is an
+;; error, not an empty khana.  What is checked is the file as redb opens it:
+;; when it was not closed cleanly, redb repairs it first, and this checks the
+;; repaired file.
+(define (verify-db-file path)
+  (unless (file-exists? path)
+    (raise-argument-error 'verify-db-file "an existing khana file" path))
+  (define ks (open-kstore path))
+  (dynamic-wind
+   void
+   (lambda ()
+     (define st (kstore-st ks))
+     (define n (store-verify st))
+     (unless (store-verified-whole? st)
+       (error 'verify-db-file "~a: redb could not check its structure" path))
+     n)
+   (lambda () (close-kstore ks))))
 
 (define (db-with d tx-data) (tx-report-db-after (transact d tx-data)))
 
