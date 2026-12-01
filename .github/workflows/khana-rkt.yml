@@ -1,0 +1,42 @@
+# khana-rkt/: hosigraph's "now" as a Datalog engine in Racket.
+#
+# Its unit tests (the engine, and the ActivityPub and Matrix vocabularies), and the
+# 120 queries of conformance/ whose answers are pinned in conformance/expected.edn.
+name: khana-rkt
+
+on:
+  pull_request:
+    paths:
+      - "khana-rkt/**"
+      - ".github/workflows/khana-rkt.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "khana-rkt/**"
+      - ".github/workflows/khana-rkt.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: khana-rkt-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: khana-rkt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Bogdanp/setup-racket@v1.11
+        with:
+          version: "8.10"
+          variant: CS
+      - name: Unit tests
+        run: raco test tests/
+      - name: The pinned answers
+        run: racket conformance/run.rkt

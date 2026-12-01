@@ -1,0 +1,163 @@
+;; Each entry: {:id "…" :q <query> :args [inputs after $]} — the database is always the first input.
+;; :error true means both engines must refuse it.
+[
+ ;; ------------------------------------------------ patterns and joins
+ {:id "pattern/one"        :q [:find ?n :where [_ :person/name ?n]]}
+ {:id "pattern/join"       :q [:find ?n ?a :where [?e :person/name ?n] [?e :person/age ?a]]}
+ {:id "pattern/const-v"    :q [:find ?e :where [?e :person/age 76]]}
+ {:id "pattern/ref-join"   :q [:find ?n1 ?n2 :where [?a :person/friend ?b] [?a :person/name ?n1] [?b :person/name ?n2]]}
+ {:id "pattern/two-hops"   :q [:find ?n3 :where [?a :person/name "Ada"] [?a :person/friend ?b] [?b :person/friend ?c] [?c :person/name ?n3]]}
+ {:id "pattern/attr-var"   :q [:find ?a :where [?e :person/name "Frege"] [?e ?a _]]}
+ {:id "pattern/many"       :q [:find ?n ?t :where [?e :person/tags ?t] [?e :person/name ?n]]}
+ {:id "pattern/kw-value"   :q [:find ?n :where [?e :person/tags :logic] [?e :person/name ?n]]}
+ {:id "pattern/missing"    :q [:find ?e :where [?e :person/name "Nobody"]]}
+ {:id "pattern/lookup-ref" :q [:find ?a :where [[:person/name "Curry"] :person/age ?a]]}
+ {:id "pattern/self-join"  :q [:find ?n :where [?e :person/best ?b] [?b :person/friend ?e] [?e :person/name ?n]]}
+ {:id "pattern/cartesian"  :q [:find ?x ?y :where [?a :person/name "Ada"] [?a :person/age ?x] [?b :tree/name "root"] [?b :tree/name ?y]]}
+ {:id "pattern/tuple-attr" :q [:find ?at :where [?p :person/name "Frege"] [?n :note/by+at ?t] [(untuple ?t) [?p ?at]]]}
+ {:id "pattern/tuple-const" :q [:find ?e :in $ ?p :where [?e :note/by+at ?t] [(= ?t [?p 150])]] :args [6]}
+
+ ;; ------------------------------------------------ inputs
+ {:id "in/scalar"          :q [:find ?a :in $ ?n :where [?e :person/name ?n] [?e :person/age ?a]] :args ["Euler"]}
+ {:id "in/coll"            :q [:find ?n ?a :in $ [?n ...] :where [?e :person/name ?n] [?e :person/age ?a]] :args [["Ada" "Curry" "Zed"]]}
+ {:id "in/tuple"           :q [:find ?e :in $ [?n ?a] :where [?e :person/name ?n] [?e :person/age ?a]] :args [["Euler" 76]]}
+ {:id "in/rel"             :q [:find ?n ?c :in $ [[?n ?c]] :where [?e :person/name ?n] [?e :person/city ?c]] :args [[["Ada" "London"] ["Ada" "Paris"] ["Euler" "Basel"]]]}
+ {:id "in/no-where"        :q [:find ?x ?y :in $ [?x ...] ?y] :args [[1 2] "k"]}
+ {:id "in/blank"           :q [:find ?n :in $ [_ ?n] :where [_ :person/name ?n]] :args [["x" "Ada"]]}
+
+ ;; ------------------------------------------------ predicates and functions
+ {:id "pred/gt"            :q [:find ?n :where [?e :person/age ?a] [(> ?a 80)] [?e :person/name ?n]]}
+ {:id "pred/range"         :q [:find ?n :where [?e :person/age ?a] [(<= 76 ?a 84)] [?e :person/name ?n]]}
+ {:id "pred/not="          :q [:find ?n1 ?n2 :where [?a :person/age ?x] [?b :person/age ?x] [(not= ?a ?b)] [?a :person/name ?n1] [?b :person/name ?n2]]}
+ {:id "pred/string<"       :q [:find ?n :where [_ :person/name ?n] [(< ?n "C")]]}
+ {:id "pred/starts-with"   :q [:find ?n :where [_ :person/name ?n] [(clojure.string/starts-with? ?n "E")]]}
+ {:id "pred/re-find"       :q [:find ?n :where [_ :person/name ?n] [(re-find #"r.*r" ?n)]]}
+ {:id "fn/arith"           :q [:find ?n ?y :where [?e :person/name ?n] [?e :person/age ?a] [(- 2000 ?a) ?y] [(< ?y 1920)]]}
+ {:id "fn/str"             :q [:find ?s :where [?e :person/name ?n] [?e :person/age 76] [(str ?n "-" ?e) ?s]]}
+ {:id "fn/get-else"        :q [:find ?n ?c :where [?e :person/name ?n] [(get-else $ ?e :person/city "nowhere") ?c]]}
+ {:id "fn/missing"         :q [:find ?n :where [?e :person/name ?n] [(missing? $ ?e :person/best)] [(missing? $ ?e :person/tags)]]}
+ {:id "fn/ground"          :q [:find ?x :in $ :where [(ground [1 2 3]) [?x ...]]]}
+ {:id "fn/tuple"           :q [:find ?t :where [?e :person/name "Ada"] [?e :person/age ?a] [(tuple ?a "x") ?t]]}
+ {:id "fn/bind-rel"        :q [:find ?a ?b :in $ :where [(ground [[1 :x] [2 :y]]) [[?a ?b]]]]}
+ {:id "fn/bind-tuple-blank" :q [:find ?b :in $ :where [(ground [1 2 3]) [_ ?b]]]}
+ {:id "fn/identity"        :q [:find ?m :where [_ :person/age ?a] [(identity ?a) ?m] [(< ?m 40)]]}
+ {:id "fn/quot"            :q [:find ?n ?d :where [?e :person/age ?a] [?e :person/name ?n] [(quot ?a 10) ?d] [(= ?d 8)]]}
+
+ ;; ------------------------------------------------ not / or
+ {:id "not/simple"         :q [:find ?n :where [?e :person/name ?n] (not [?e :person/friend _])]}
+ {:id "not/join-var"       :q [:find ?n :where [?e :person/name ?n] (not [?e :person/age ?a] [(> ?a 80)])]}
+ {:id "not-join"           :q [:find ?n :where [?e :person/name ?n] (not-join [?e] [?x :person/friend ?e])]}
+ {:id "not/two"            :q [:find ?n :where [?e :person/name ?n] (not [?e :person/tags :math]) (not [?e :person/tags :logic])]}
+ {:id "or/simple"          :q [:find ?n :where [?e :person/name ?n] (or [?e :person/city "Basel"] [?e :person/city "Wismar"])]}
+ {:id "or/and"             :q [:find ?n :where [?e :person/name ?n] (or (and [?e :person/tags :code] [?e :person/age 36]) [?e :person/city "Basel"])]}
+ {:id "or-join"            :q [:find ?n :where [?e :person/name ?n] (or-join [?e] [?e :person/tags :logic] (and [?n2 :note/by ?e] [?n2 :note/at 100]))]}
+ {:id "or-join/required"   :q [:find ?n :where [?e :person/name ?n] (or-join [[?e]] [?e :person/best _] [?e :person/age 85])]}
+ {:id "or/not-inside"      :q [:find ?n :where [?e :person/name ?n] (or [?e :person/age 35] (not [?e :person/city _]))]}
+
+ ;; ------------------------------------------------ rules
+ {:id "rule/simple"        :q [:find ?n :in $ % :where (oldie ?e) [?e :person/name ?n]]
+  :args [[[(oldie ?e) [?e :person/age ?a] [(> ?a 80)]]]]}
+ {:id "rule/two-defs"      :q [:find ?n :in $ % :where (logical ?e) [?e :person/name ?n]]
+  :args [[[(logical ?e) [?e :person/tags :logic]] [(logical ?e) [?e :person/city "London"]]]]}
+ {:id "rule/recursive"     :q [:find ?d :in $ % :where [?r :tree/name "root"] (below ?r ?x) [?x :tree/name ?d]]
+  :args [[[(below ?a ?b) [?b :tree/parent ?a]] [(below ?a ?b) [?m :tree/parent ?a] (below ?m ?b)]]]}
+ {:id "rule/recursive-free" :q [:find ?a ?b :in $ % :where (anc ?x ?y) [?x :tree/name ?a] [?y :tree/name ?b]]
+  :args [[[(anc ?x ?y) [?y :tree/parent ?x]] [(anc ?x ?y) [?y :tree/parent ?m] (anc ?x ?m)]]]}
+ {:id "rule/cycle"         :q [:find ?n :in $ % :where [?a :person/name "Ada"] (reach ?a ?b) [?b :person/name ?n]]
+  :args [[[(reach ?x ?y) [?x :person/friend ?y]] [(reach ?x ?y) [?x :person/friend ?z] (reach ?z ?y)]]]}
+ {:id "rule/with-not"      :q [:find ?n :in $ % :where (leaf ?e) [?e :tree/name ?n]]
+  :args [[[(leaf ?e) [?e :tree/name _] (not [_ :tree/parent ?e])]]]}
+ {:id "rule/nested"        :q [:find ?n :in $ % :where (deep-leaf ?e) [?e :tree/name ?n]]
+  :args [[[(child ?p ?c) [?c :tree/parent ?p]]
+          [(deep-leaf ?e) (child ?p ?e) (child ?g ?p) (not (child ?e ?k))]]]}
+ {:id "rule/required"      :q [:find ?c :in $ % :where [?e :person/name "Curry"] (city-of ?e ?c)]
+  :args [[[(city-of [?e] ?c) [?e :person/city ?c]]]]}
+ {:id "rule/const-arg"     :q [:find ?n :in $ % :where (tagged ?e :code) [?e :person/name ?n]]
+  :args [[[(tagged ?e ?t) [?e :person/tags ?t]]]]}
+
+ ;; ------------------------------------------------ find shapes
+ {:id "find/scalar"        :q [:find ?a . :where [?e :person/name "Ada"] [?e :person/age ?a]]}
+ {:id "find/scalar-none"   :q [:find ?a . :where [?e :person/name "Nobody"] [?e :person/age ?a]]}
+ {:id "find/coll"          :q [:find [?n ...] :where [?e :person/age 76] [?e :person/name ?n]]}
+ {:id "find/tuple"         :q [:find [?n ?a] :where [?e :person/name "Euler"] [?e :person/name ?n] [?e :person/age ?a]]}
+ {:id "find/keys"          :q [:find ?n ?a :keys name age :where [?e :person/name ?n] [?e :person/age ?a] [(> ?a 83)]]}
+ {:id "find/map-form"      :q {:find [?n] :where [[?e :person/age 76] [?e :person/name ?n]]}}
+
+ ;; ------------------------------------------------ aggregates
+ {:id "agg/count"          :q [:find (count ?e) . :where [?e :person/name]]}
+ {:id "agg/count-group"    :q [:find ?a (count ?e) :where [?e :person/age ?a]]}
+ {:id "agg/count-distinct" :q [:find (count-distinct ?a) . :where [_ :person/age ?a]]}
+ {:id "agg/sum-with"       :q [:find (sum ?a) . :with ?e :where [?e :person/age ?a]]}
+ {:id "agg/sum-no-with"    :q [:find (sum ?a) . :where [?e :person/age ?a]]}
+ {:id "agg/min-max"        :q [:find (min ?a) (max ?a) :where [_ :person/age ?a]]}
+ {:id "agg/min-string"     :q [:find (min ?n) . :where [_ :person/name ?n]]}
+ {:id "agg/max-n"          :q [:find (max 2 ?a) . :where [_ :person/age ?a]]}
+ {:id "agg/min-n"          :q [:find (min 3 ?a) . :where [_ :person/age ?a]]}
+ {:id "agg/avg"            :q [:find (avg ?a) . :with ?e :where [?e :person/age ?a]]}
+ {:id "agg/median"         :q [:find (median ?a) . :with ?e :where [?e :person/age ?a]]}
+ {:id "agg/distinct"       :q [:find ?n (distinct ?t) :where [?e :person/tags ?t] [?e :person/name ?n]]}
+ {:id "agg/group-ref"      :q [:find ?n (count ?note) :where [?note :note/by ?p] [?p :person/name ?n]]}
+ {:id "agg/empty"          :q [:find (count ?e) :where [?e :person/name "Nobody"]]}
+ {:id "agg/max-time"       :q [:find ?n (max ?at) :where [?x :note/by ?p] [?x :note/at ?at] [?p :person/name ?n]]}
+
+ ;; ------------------------------------------------ order, limit, offset
+ {:id "order/asc"          :q [:find ?n ?a :where [?e :person/name ?n] [?e :person/age ?a] :order-by [?a ?n]] :ordered true}
+ {:id "order/desc-limit"   :q [:find ?e ?at :where [?e :note/at ?at] :order-by [?at :desc ?e :desc] :limit 3] :ordered true}
+ {:id "order/offset"       :q [:find ?n :where [_ :person/name ?n] :order-by [?n] :offset 2 :limit 3] :ordered true}
+ {:id "order/keyed"        :q [:find ?e ?v :in $ [?author ...] :where [?e :note/at ?v] [?e :note/by ?author] :order-by [?v :desc ?e :desc] :limit 20] :args [[1 6]] :ordered true}
+
+ ;; ------------------------------------------------ pull
+ {:id "pull/attrs"         :q [:find (pull ?e [:person/name :person/age]) . :where [?e :person/name "Ada"]]}
+ {:id "pull/ref"           :q [:find (pull ?e [:person/name :person/best]) . :where [?e :person/name "Ada"]]}
+ {:id "pull/nested"        :q [:find (pull ?e [:person/name {:person/friend [:person/name]}]) . :where [?e :person/name "Curry"]]}
+ {:id "pull/star"          :q [:find (pull ?e [*]) . :where [?e :person/name "Frege"]]}
+ {:id "pull/reverse"       :q [:find (pull ?e [:tree/name {:tree/_parent [:tree/name]}]) . :where [?e :tree/name "a"]]}
+ {:id "pull/db-id"         :q [:find (pull ?e [:db/id :tree/name]) . :where [?e :tree/name "b1"]]}
+ {:id "pull/recursive"     :q [:find (pull ?e [:tree/name {:tree/_parent ...}]) . :where [?e :tree/name "a"]]}
+ {:id "pull/many"          :q [:find ?n (pull ?e [:person/tags]) :where [?e :person/name ?n] [?e :person/age 76]]}
+ {:id "pull/input-pattern" :q [:find (pull ?e ?p) . :in $ ?p :where [?e :person/name "Gentzen"]] :args [[:person/age]]}
+
+ ;; ------------------------------------------------ fulltext
+ {:id "ft/attr"            :q [:find ?e :in $ ?q :where [(fulltext $ :note/body ?q) [[?e ?a ?v]]]] :args ["engine"]}
+ {:id "ft/any-attr"        :q [:find ?v :in $ ?q :where [(fulltext $ ?q) [[?e _ ?v]]]] :args ["logic"]}
+ {:id "ft/join"            :q [:find ?n :in $ ?q :where [(fulltext $ :note/body ?q) [[?x]]] [?x :note/by ?p] [?p :person/name ?n]] :args ["engine"]}
+
+ ;; ------------------------------------------------ more
+ {:id "rule/blank-arg"     :q [:find ?n :in $ % :where [?e :tree/name ?n] (not (child ?e _))]
+  :args [[[(child ?p ?c) [?c :tree/parent ?p]]]]
+  :diverges "_ in a rule call is 'anything', as in a pattern (dtlv 1.2.11 matched it as the symbol _, so this not removed nothing)"
+  :khana #{["a1x"] ["a2"] ["b1"]}}
+ {:id "rule/calls-rule"    :q [:find ?n :in $ % :where (grandchild ?r ?x) [?r :tree/name "root"] [?x :tree/name ?n]]
+  :args [[[(child ?p ?c) [?c :tree/parent ?p]] [(grandchild ?g ?c) (child ?g ?p) (child ?p ?c)]]]}
+ {:id "rule/same-gen"      :q [:find ?a ?b :in $ % :where (sg ?x ?y) [?x :tree/name ?a] [?y :tree/name ?b] [(< ?a ?b)]]
+  :args [[[(sg ?x ?y) [?x :tree/parent ?p] [?y :tree/parent ?p]]
+          [(sg ?x ?y) [?x :tree/parent ?px] [?y :tree/parent ?py] (sg ?px ?py)]]]}
+ {:id "fn/get-some"        :q [:find ?n ?a ?v :where [?e :person/name ?n] [?e :person/age 76] [(get-some $ ?e :person/best :person/city) [?a ?v]]]}
+ {:id "fn/like"            :q [:find ?n :where [_ :person/name ?n] [(like ?n "%e%er")]]}
+ {:id "fn/in"              :q [:find ?n :where [?e :person/name ?n] [?e :person/age ?a] [(in ?a [35 36])]]}
+ {:id "fn/count-str"       :q [:find ?n :where [_ :person/name ?n] [(count ?n) ?c] [(> ?c 6)]]}
+ {:id "not/or-inside"      :q [:find ?n :where [?e :person/name ?n] (not (or [?e :person/tags :math] [?e :person/tags :logic]))]}
+ {:id "not-join/two-vars"  :q [:find ?n1 ?n2 :where [?a :person/friend ?b] (not-join [?a ?b] [?b :person/friend ?a]) [?a :person/name ?n1] [?b :person/name ?n2]]}
+ {:id "or-join/two-vars"   :q [:find ?n ?x :where [?e :person/name ?n] (or-join [?e ?x] (and [?e :person/best ?b] [?b :person/name ?x]) (and [?e :person/age 35] [(ground "none") ?x]))]}
+ {:id "agg/scalar-empty"   :q [:find (max ?a) . :where [?e :person/name "Nobody"] [?e :person/age ?a]]}
+ {:id "agg/with-two"       :q [:find ?t (count ?e) :with ?n :where [?e :person/tags ?t] [?e :person/name ?n]]}
+ {:id "agg/sum-group"      :q [:find ?c (sum ?a) :with ?e :where [?e :person/age ?a] [?e :person/tags ?t] [(= ?t :code)] [?e :person/city ?c]]}
+ {:id "find/keys-scalar"   :q [:find ?n ?c :keys n c :where [?e :person/name ?n] [?e :person/city ?c] [?e :person/age 36]]}
+ {:id "find/coll-agg"      :q [:find [(count ?e) ...] :where [?e :person/tags _]]}
+ {:id "order/limit-only-count" :q [:find (count ?n) . :where [_ :person/name ?n]]}
+ {:id "pattern/ref-lookup-v" :q [:find ?n :where [?e :person/best [:person/name "Brouwer"]] [?e :person/name ?n]]}
+ {:id "pattern/tx-var"     :q [:find ?n :where [?e :person/name ?n ?tx] [?e :person/age 85]]}
+ {:id "in/rel-empty"       :q [:find ?n :in $ [[?n ?c]] :where [?e :person/name ?n]] :args [[]]}
+ {:id "pull/limit"         :q [:find (pull ?e [[:person/friend :limit 1]]) . :where [?e :person/name "Ada"]]}
+ {:id "pull/default"       :q [:find (pull ?e [:person/name [:person/city :default "?"]]) . :where [?e :person/name "Gentzen"]]}
+ {:id "pull/as"            :q [:find (pull ?e [[:person/name :as :who]]) . :where [?e :person/name "Gentzen"]]}
+ {:id "pull/nothing"       :q [:find (pull ?e [:tree/name]) . :where [?e :person/name "Gentzen"]]}
+ {:id "pull/depth"         :q [:find (pull ?e [:person/name {:person/friend 1}]) . :where [?e :person/name "Euler"]]}
+
+ ;; ------------------------------------------------ errors
+ {:id "err/unbound-find"   :q [:find ?x :where [?e :person/name ?n]] :error true}
+ {:id "err/insufficient"   :q [:find ?e :where [(> ?a 1)] [?e :person/name ?n]] :error true}
+ {:id "err/unknown-rule"   :q [:find ?e :where (nope ?e)] :error true}
+ {:id "err/or-vars"        :q [:find ?e :where (or [?e :person/name ?n] [?e :person/age ?a])] :error true}
+ {:id "err/arity"          :q [:find ?e :in $ ?x :where [?e :person/name ?x]] :error true}
+]

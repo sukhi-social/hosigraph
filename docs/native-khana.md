@@ -53,3 +53,11 @@ Compiling it with jank would mean rewriting those parts against C/C++ (LMDB's C 
 
 When jank has protocols, records and `deftype`. Even then, start with something small and pure-Clojure from the khana's side (the query parser, say), not with storage.
 The C++ interop in jank is the interesting part for hosigraph: a khana in the same process, over LMDB's C API, would answer the open question in `TODO.md` ("how strongly to say 'embedded'"). That would be a new khana written for jank, not Datalevin compiled by it.
+
+## A khana of hosigraph's own, in Racket
+
+[khana-rkt/](../khana-rkt/README.md) is a Datalog engine written for the khana's daily work, not a build or a copy of Datalevin: it reads no Datalevin files and does not follow Datalevin's answers.
+It is in Racket, which embeds in a C (so a Haskell) process through `libracketcs`; `khana-rkt/embed/` does that from C, 56 to 74 µs a query (two runs).
+It speaks the Datomic-style query language hosigraph's hosts already write, gives new entities UUIDv7 ids, and carries vocabularies for ActivityPub and Matrix (schema, rules, JSON in).
+It is tuned for the fixed shapes an SNS asks all day (a timeline, the next page, a lookup by IRI); Datalevin stays the better tool for ad-hoc analysis.
+It is not wired into hosigraph yet: the fold of events into it, reading the tail log over it, and the Haskell FFI are still to come.

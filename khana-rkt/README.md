@@ -1,0 +1,178 @@
+# khana-rkt
+
+hosigraph の「いま」(khana)のための Datalog エンジンです。Racket で書いてあり、プロセスの中に埋め込めます。
+ねらいは SNS の毎日の仕事です。ActivityPub と Matrix で毎回くりかえされる、決まった形の問い(タイムライン、次のページ、IRI での参照、スレッド、部屋のいまの状態)を、数ミリ秒で返します。
+
+クエリは Datomic 系の書き方(`:find` `:in` `:where`、ルール、`pull`、集約)です。
+
+khana-rkt は [Datalevin](https://github.com/datalevin/datalevin) にインスパイアされました。クエリの書き方も、`fulltext` も、ソートされた索引を範囲で読む考え方も、Datalevin から学んだものです。
+Datalevin は大好きなプロジェクトです。ぜひ見てみてね。
+
+## 使いかた
+
+Racket 8.10 以上。
+
+```racket
+(require "khana/main.rkt" "khana/vocab/activitypub.rkt" json)
+
+;; JSON で届いたものを、そのまま入れる
+(define db (for/fold ([db (empty-db ap-schema)]) ([activity inbox])   ; inbox: string->jsexpr したもの
+             (db-with db (ap->tx db activity))))
+
+;; 決まった形の問いは、一度だけ準備する
+(define home
+  (prepare "[:find ?n ?at :in $ % ?me
+             :where (follows ?me ?a) [?n :ap/attributedTo ?a] [?n :ap/published ?at]
+                    (visible ?n ?me)
+             :order-by [?at :desc ?n :desc] :limit 20]"))
+
+(home db ap-rules me)          ; => (#(#uuid "01a2…" 1800000000000) …)  新しい順に 20 件
+```
+
+次のページは、カーソルを比較として書くだけです。`[(< ?at ?before)]` は索引の範囲として読まれます。
+
+## ID は UUIDv7
+
+新しいエンティティには UUIDv7(RFC 9562)が付きます。先頭 48 ビットがミリ秒の時刻なので、ID の順は作られた順です。ノードどうしが相談しなくても重なりません。
+
+* `(empty-db schema)` は UUIDv7。いままでどおりの整数がよければ `(empty-db schema #:ids 'long)`。
+* ホストが決めた ID(イベントログが持つ UUID など)は、そのまま受けとります。ちがう種類の ID は断ります。
+* クエリの中では `uuid-ms`(作られたミリ秒)、`uuidv7-floor` / `uuidv7-ceiling`(あるミリ秒の最小・最大の ID)が使えます。たとえば「この 1 分で作られたもの」は `[(uuidv7-floor ?since) ?lo] [(>= ?e ?lo)]` です。
+* UUID は 128 ビットの数として持ち、ハッシュは作るときに一度だけ計算します。整数 ID とくらべて、書き込みで 1.4 倍、読みでは同じくらいです(下の表)。
+
+## ActivityPub と Matrix
+
+`khana/vocab/` に、それぞれのスキーマ、毎回の問いのためのルール、受けとった JSON をトランザクションにする関数があります。
+
+**ActivityPub**(`activitypub.rkt`:`ap-schema` `ap-rules` `ap->tx`)
+
+* 属性は ActivityStreams の名前に `:ap/` を付けたもの(`:ap/attributedTo` `:ap/inReplyTo` `:ap/to` …)。時刻は Unix ミリ秒の数です。
+* IRI を持つものは一つのエンティティで、`:ap/id` で引けます。名前だけ出てきた IRI にも、そのぶんのエンティティができるので、本体より先に参照が届いても困りません。
+* khana は「いま」なので、アクティビティは「いま」を変えます。Create と Update は入れ、Delete は消し、Undo は取り消されたものを消します。Follow への Accept は、その follow を承認ずみにします。
+* ルール:`(public ?o)`、`(follows ?a ?b)`、`(follow-requested ?a ?b)`、`(visible ?o ?viewer)`(公開、自分のもの、宛先、フォロワー限定でフォローしている)、`(in-thread ?root ?x)`、`(reply-to ?r ?p)`、`(liked ?o ?who)`、`(boosted ?o ?who)`、`(mentions ?o ?actor)`。
+* `:ap/attributedTo+published` を持つので、ある人の投稿を新しい順に読むときは、その人のぶんだけ索引を読みます。
+
+**Matrix**(`matrix.rkt`:`matrix-schema` `matrix-rules` `matrix->tx`)
+
+* イベントは `:m/event-id`、部屋は `:m/room-id`、ユーザーは `:m/user-id` で引けます。
+* `:m/room+ts` を持つので、「この部屋の新しい 50 件」はその部屋の索引を後ろから読むだけで、`from` トークンは `[(< ?ts ?from)]` です。
+* ルール:`(state ?room ?type ?key ?ev)`、`(member ?room ?user ?membership)`、`(joined ?room ?user)`、`(room-name ?room ?n)`、`(room-topic ?room ?t)`、`(message ?room ?ev)`、`(reaction ?target ?key ?sender)`、`(in-thread ?root ?ev)`、`(reply-to ?ev ?parent)`。
+* redaction は、消された中身を「いま」から外します(全文検索からも)。
+* **いまの状態**は「(type, state key) ごとに、origin_server_ts が一番新しい状態イベント(同じならエンティティ ID が大きいほう)」です。一つのサーバーが順に見た状態であって、サーバーをまたぐ Matrix の state resolution(イベントのグラフが要る)ではありません。
+
+**関数**:`iri-host`(IRI のホスト、小文字)、`mxid-server` / `mxid-localpart`(`@alice:example.org` の部分)、`starts-with?` `ends-with?` `includes?`、ほか(下の「できること」)。
+**集約**:`(argmax ?key ?x)` / `(argmin ?key ?x)` は、`?key` が一番大きい(小さい)行の `?x` です。「最後に更新したもの」「一番古いメンバー」のような問いに使います。
+
+## 決まった形の問いを速く
+
+* **`prepare`**:クエリを一度だけ読み、関数にして返します。`q` も、同じクエリの読みとり結果は覚えておきます。
+* **順に読んで止まる**:`:order-by [?at :desc …] :limit n` で、`?at` があるパターン `[?n :attr ?at]` の値なら、その属性のソートされた索引を新しい順に読みます。残りの句を少しずつまとめて当て、`offset + limit` 行がそろい、順番の値がそこを過ぎたら止まります。
+  まとめる量は、それまでの当たりの割合から決めます。条件がめったに当たらず読む量がふくらんだら、あきらめてふつうの評価にもどります。
+  スキーマに `[:k :attr]` のタプルがあり、`:k` が `:in` で与えられていれば(部屋、投稿者)、キーごとにタプルの索引を読みます。
+* **比較は範囲に**:`<` `>` `<=` `>=`(定数か `:in` の値とくらべるもの)と `starts-with?`(IRI の前方一致、たとえば `"https://khana.example/"`)は、ソートされた索引の範囲になります。
+
+2,000 人(それぞれ 100 人をフォロー)、10 万件の投稿で、`racket bench-sns.rkt`(5 回の中央値。右は、同じ問いを順に読む道を使わずに答えたとき):
+
+| | 時間 | ふつうの評価 |
+|---|---|---|
+| ホーム、新しい 20 件 | 4.6 ms | 52 ms |
+| ホーム、次のページ | 6.2 ms | 58 ms |
+| ある人の新しい 20 件 | 0.2 ms | 0.6 ms |
+| サーバー全体の新しい 20 件 | 0.1 ms | 773 ms |
+
+## 埋め込む
+
+`khana/embed.rkt` が、ホスト向けの入口です。UTF-8 の EDN を bytes で受けて bytes で返し、答えは `[:ok 値]` か `[:error "…"]` です(例外は外へ出しません)。
+
+```
+khana-open      schema-edn ids        ; "activitypub" / "matrix" でその語彙
+khana-transact  handle tx-edn         ; => [:ok {tempid id …}]
+khana-query     handle query-edn args-edn   ; args の %activitypub / %matrix はそのルール
+khana-close     handle
+```
+
+`embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`。Ubuntu の `racket` と `liblz4-dev` で確かめました)。
+1 回の問いは、C から呼んで **56〜74 µs** でした(2 回測って)。いまの JVM の khana へのパイプの往復は約 100 µs、`dtlv` は 2〜6 ms です。
+Haskell からは、同じ関数を FFI で呼べば入ります(hosigraph にはまだつないでいません)。
+C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
+
+## どう動くか
+
+データの置き方(DOD)を先に決めて、そこから組んでいます。
+
+* **索引**:datom を `e → a → v` と `a → v → e` の不変ハッシュに入れます(「この値ちょうど」)。さらに属性ごとに、`[v e]` を値の順に並べた二本の平たい配列(ソートされた AVE)を、はじめて範囲や順番を聞かれたときに作ります。書き込みは小さな差分に入り、配列の 1/8 を超えたら読むときに畳みます。古い配列は変えないので、db は値のままです。
+* **関係は列と行**:途中の結果は、変数の並びひとつと平たいベクタの行です。句は、どの列を読むかを先に一度だけ決めてから、行を回します。`not` `or` ルール呼び出しは、結合する値の組(重複なし)ごとに一度だけ走らせ、ハッシュで元の行と結びます。
+* **プランナ**:句を書いた順には走らせず、毎回いちばん安いものを選びます(述語と `not` は走れるようになったらすぐ。見積もりは索引から。範囲の件数は正確に数えます)。もう誰も使わない変数は、句のたびに行から落とします。`explain-plan` で、選んだ順と行数が見られます。
+* **ルール**:呼ばれ方ごとの表を作り、上から評価して、表が育たなくなるまで繰り返します。呼び出しが自分に出会わなければ一回りで終わります。`not` の中のルールは、そこで独立に不動点まで回します(層に分けられる否定)。
+
+20,000 人(友だち 3 人ずつ)、20,000 のノート、20,000 節の木で、`racket bench.rkt`(UUIDv7、5 回の中央値。カッコは `#:ids 'long`):
+
+| | |
+|---|---|
+| 60,000 エンティティの transact | 1.4 秒(1.0 秒) |
+| 一点の lookup、二歩の join | 1 ms 未満 |
+| 絞り込み + join | 1.9 ms(1.6 ms) |
+| 範囲 `[(>= ?a 98)]` | 0.4 ms |
+| 範囲 + join | 1.2 ms(1.0 ms) |
+| 年齢でのグループ化(20,000 行) | 30 ms(23 ms) |
+| 大きな join(範囲 → 友だち → 範囲) | 21 ms(17 ms) |
+| `not` | 1.7 ms(1.2 ms) |
+| 新しい順に 20 件(20,000 件から) | 0.1 ms |
+| 200 人の、新しい順に 20 件 | 1.3 ms |
+| 再帰ルールで部分木(5,460 節) | 213 ms(193 ms) |
+
+## できること
+
+| | |
+|---|---|
+| `:find` | 変数、`.`、`[?x ...]`、`[?x ?y]`、`:keys` `:syms` `:strs`、`:with` |
+| 集約 | `count` `count-distinct` `sum` `avg` `min` `max` `(min n ?x)` `(max n ?x)` `argmin` `argmax` `distinct` `median` `variance` `stddev` `rand` `sample` `(aggregate ?f ?x)`、それに自分の関数 |
+| `pull` | 属性、`*`、`:db/id`、入れ子、`...` と深さの数での再帰、逆向き `:ns/_attr`、`:limit` `:default` `:as`、パターンを `:in` から渡す |
+| `:in` | `$` と `$名前`(タプルの集まりもソースにできる)、`%`(ルール。データでも文字列でも)、`?x`、`[?x ...]`、`[?a ?b]`、`[[?a ?b]]` |
+| `:where` | データパターン(lookup ref も)、述語 `[(f ...)]`、関数 `[(f ...) 束縛]`、`not` `not-join` `or` `or-join`(`[[?必須] ...]` も)`and`、ルール(再帰あり) |
+| 関数 | 比較・算術、`str` `subs` `get-else` `get-some` `missing?` `ground` `tuple` `untuple` `identity` `re-find` `re-matches` `like` `in` `not-in`、`clojure.string/*` と `starts-with?` `ends-with?` `includes?` `lower-case`、`iri-host` `mxid-server` `mxid-localpart`、`uuid-ms` `uuidv7-floor` `uuidv7-ceiling`。`current-query-functions` で足せて、`:in` で関数を渡してもよい |
+| `fulltext` | `[(fulltext $ :attr ?q {:top n}) [[?e ?a ?v]]]`、`(fulltext $ ?q)`。`:db/fulltext true` の属性(属性を指すなら `:db.fulltext/autoDomain true` も)。BM25 で並べます |
+| ほか | `:order-by [?a :desc ?e]` `:limit` `:offset` `:timeout`(ミリ秒)、マップ形式のクエリ |
+
+書き込みは `transact` と `db-with` です。エンティティのマップ、`:db/add` `:db/retract` `:db/retractEntity`、tempid(負の数・文字列)、`:db.unique/identity` での upsert、`:db.unique/value` の検査、lookup ref、ネストしたマップ、逆向きの属性、`:db/isComponent`、合成タプル(`:db/tupleAttrs`)が使えます。
+
+## テスト
+
+```sh
+raco test tests/              # エンジン(transact、範囲、順に読む道、UUIDv7 …)と、ActivityPub・Matrix の語彙
+racket conformance/run.rkt    # クエリ言語の意味:120 の問いと、決めてある答え
+racket bench.rkt              # 上の表
+racket bench-sns.rkt          # タイムラインの表
+make -C embed run             # C に埋め込んで呼ぶ
+```
+
+`conformance/expected.edn` の答えは、2026-12-01 に Datomic 系のエンジン(dtlv 1.2.11)から取ったものです。khana の Datalog が、その系統の言葉と同じ意味になるように取りました。いまは khana 自身の基準で、ほかのエンジンには問い合わせません。問いを足したら、確かめたうえで答えを手で書き足します。
+わざと違えたところは一つです。ルール呼び出しの `_` は、パターンと同じく「なんでも」です(`rule/blank-arg`)。
+
+## まだないもの
+
+* **hosigraph とのつなぎ**:イベント(seq つきの Create/Delete)から畳む書き込み口、テールログを重ねて読むこと、Haskell からの FFI。埋め込みは C までです。
+* **永続化**:メモリの中だけです。イベントから作り直す前提です。「いま」が RAM に収まる必要があります。
+* **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
+* **全文検索**:BM25 で、ストップワードや語幹の処理、日本語・韓国語の分かち書きはありません(hosigraph の tokenizer をつなぐ予定の場所です)。
+* **プランナ**:貪欲に一つずつ選ぶだけです。AEV(エンティティ順の索引)とマージ join もありません。
+* **密でサイクルの多いグラフでの右再帰**:呼ばれ方ごとの表が「節の数 × 届く数」に育ち、メモリが二乗で増えます。
+* 型(`:db/valueType`)は `ref` と `tuple` のほかは見ていません。`:db/ident`、`as-of`、`entity` API はありません。
+
+## なか
+
+| ファイル | |
+|---|---|
+| `khana/edn.rkt` | EDN の読み書き(`#:ns{…}` も)、値の全順序、UUID |
+| `khana/id.rkt` | UUIDv7 を作る、時刻を読む |
+| `khana/store.rkt` | 索引、スキーマ、`transact`、全文検索 |
+| `khana/sorted.rkt` | ソートされた AVE(平たい配列と差分) |
+| `khana/parse.rkt` | クエリとルールを EDN から読みとる |
+| `khana/engine.rkt` | 関係(列と行)、プランナ、範囲、順に読む道、ルールの表、集約、`prepare` |
+| `khana/builtins.rkt` | クエリから呼べる関数 |
+| `khana/pull.rkt` | `pull` |
+| `khana/vocab/activitypub.rkt` | ActivityPub のスキーマ、ルール、JSON から |
+| `khana/vocab/matrix.rkt` | Matrix のスキーマ、ルール、JSON から |
+| `khana/embed.rkt` | 埋め込むホストのための入口 |
+| `khana/main.rkt` | 外に見せるもの |
+| `embed/` | C に埋め込む例 |

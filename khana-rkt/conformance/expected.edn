@@ -1,0 +1,123 @@
+;; The answers queries.edn must give. First taken on 2026-12-01 from dtlv 1.2.11 (a Datomic-style engine); khana's own since.
+[
+{:id "pattern/one", :result #{["Ada"] ["Brouwer"] ["Curry"] ["Dedekind"] ["Euler"] ["Frege"] ["Gentzen"]}}
+{:id "pattern/join", :result #{["Ada" 36] ["Brouwer" 85] ["Curry" 82] ["Dedekind" 84] ["Euler" 76] ["Frege" 76] ["Gentzen" 35]}}
+{:id "pattern/const-v", :result #{[5] [6]}}
+{:id "pattern/ref-join", :result #{["Ada" "Brouwer"] ["Ada" "Curry"] ["Brouwer" "Dedekind"] ["Curry" "Dedekind"] ["Curry" "Euler"] ["Dedekind" "Ada"] ["Euler" "Frege"]}}
+{:id "pattern/two-hops", :result #{["Dedekind"] ["Euler"]}}
+{:id "pattern/attr-var", :result #{[:person/age] [:person/city] [:person/name] [:person/tags]}}
+{:id "pattern/many", :result #{["Ada" :code] ["Ada" :math] ["Brouwer" :math] ["Curry" :code] ["Curry" :logic] ["Dedekind" :math] ["Frege" :logic] ["Gentzen" :logic]}}
+{:id "pattern/kw-value", :result #{["Curry"] ["Frege"] ["Gentzen"]}}
+{:id "pattern/missing", :result #{}}
+{:id "pattern/lookup-ref", :result #{[82]}}
+{:id "pattern/self-join", :result #{}}
+{:id "pattern/cartesian", :result #{[36 "root"]}}
+{:id "pattern/tuple-attr", :result #{[110] [150]}}
+{:id "pattern/tuple-const", :result #{[12]}}
+{:id "in/scalar", :result #{[76]}}
+{:id "in/coll", :result #{["Ada" 36] ["Curry" 82]}}
+{:id "in/tuple", :result #{[5]}}
+{:id "in/rel", :result #{["Ada" "London"] ["Euler" "Basel"]}}
+{:id "in/no-where", :result #{[1 "k"] [2 "k"]}}
+{:id "in/blank", :result #{["Ada"]}}
+{:id "pred/gt", :result #{["Brouwer"] ["Curry"] ["Dedekind"]}}
+{:id "pred/range", :result #{["Curry"] ["Dedekind"] ["Euler"] ["Frege"]}}
+{:id "pred/not=", :result #{["Euler" "Frege"] ["Frege" "Euler"]}}
+{:id "pred/string<", :result #{["Ada"] ["Brouwer"]}}
+{:id "pred/starts-with", :result #{["Euler"]}}
+{:id "pred/re-find", :result #{["Brouwer"] ["Curry"]}}
+{:id "fn/arith", :result #{["Brouwer" 1915] ["Curry" 1918] ["Dedekind" 1916]}}
+{:id "fn/str", :result #{["Euler-5"] ["Frege-6"]}}
+{:id "fn/get-else", :result #{["Ada" "London"] ["Brouwer" "Amsterdam"] ["Curry" "Millis"] ["Dedekind" "Braunschweig"] ["Euler" "Basel"] ["Frege" "Wismar"] ["Gentzen" "nowhere"]}}
+{:id "fn/missing", :result #{["Euler"]}}
+{:id "fn/ground", :result #{[1] [2] [3]}}
+{:id "fn/tuple", :result #{[[36 "x"]]}}
+{:id "fn/bind-rel", :result #{[1 :x] [2 :y]}}
+{:id "fn/bind-tuple-blank", :result #{[2]}}
+{:id "fn/identity", :result #{[35] [36]}}
+{:id "fn/quot", :result #{["Brouwer" 8] ["Curry" 8] ["Dedekind" 8]}}
+{:id "not/simple", :result #{["Frege"] ["Gentzen"]}}
+{:id "not/join-var", :result #{["Ada"] ["Euler"] ["Frege"] ["Gentzen"]}}
+{:id "not-join", :result #{["Gentzen"]}}
+{:id "not/two", :result #{["Euler"]}}
+{:id "or/simple", :result #{["Euler"] ["Frege"]}}
+{:id "or/and", :result #{["Ada"] ["Euler"]}}
+{:id "or-join", :result #{["Ada"] ["Curry"] ["Frege"] ["Gentzen"]}}
+{:id "or-join/required", :result #{["Ada"] ["Brouwer"] ["Curry"]}}
+{:id "or/not-inside", :result #{["Gentzen"]}}
+{:id "rule/simple", :result #{["Brouwer"] ["Curry"] ["Dedekind"]}}
+{:id "rule/two-defs", :result #{["Ada"] ["Curry"] ["Frege"] ["Gentzen"]}}
+{:id "rule/recursive", :result #{["a"] ["a1"] ["a1x"] ["a2"] ["b"] ["b1"]}}
+{:id "rule/recursive-free", :result #{["a" "a1"] ["a" "a1x"] ["a" "a2"] ["a1" "a1x"] ["b" "b1"] ["root" "a"] ["root" "a1"] ["root" "a1x"] ["root" "a2"] ["root" "b"] ["root" "b1"]}}
+{:id "rule/cycle", :result #{["Ada"] ["Brouwer"] ["Curry"] ["Dedekind"] ["Euler"] ["Frege"]}}
+{:id "rule/with-not", :result #{["a1x"] ["a2"] ["b1"]}}
+{:id "rule/nested", :result #{["a1x"] ["a2"] ["b1"]}}
+{:id "rule/required", :result #{["Millis"]}}
+{:id "rule/const-arg", :result #{["Ada"] ["Curry"]}}
+{:id "find/scalar", :result 36}
+{:id "find/scalar-none", :result nil}
+{:id "find/coll", :result ["Frege" "Euler"]}
+{:id "find/tuple", :result ["Euler" 76]}
+{:id "find/keys", :result #{{:age 84, :name "Dedekind"} {:age 85, :name "Brouwer"}}}
+{:id "find/map-form", :result #{["Euler"] ["Frege"]}}
+{:id "agg/count", :result 7}
+{:id "agg/count-group", :result ([85 1] [35 1] [84 1] [36 1] [82 1] [76 2])}
+{:id "agg/count-distinct", :result 6}
+{:id "agg/sum-with", :result 474}
+{:id "agg/sum-no-with", :result 398}
+{:id "agg/min-max", :result ([35 85])}
+{:id "agg/min-string", :result "Ada"}
+{:id "agg/max-n", :result [84 85]}
+{:id "agg/min-n", :result [35 36 76]}
+{:id "agg/avg", :result 67.71428571428571}
+{:id "agg/median", :result 76}
+{:id "agg/distinct", :result (["Brouwer" #{:math}] ["Curry" #{:code :logic}] ["Frege" #{:logic}] ["Dedekind" #{:math}] ["Ada" #{:code :math}] ["Gentzen" #{:logic}])}
+{:id "agg/group-ref", :result (["Curry" 2] ["Frege" 2] ["Ada" 2] ["Gentzen" 1])}
+{:id "agg/empty", :result ()}
+{:id "agg/max-time", :result (["Curry" 160] ["Frege" 150] ["Ada" 140] ["Gentzen" 130])}
+{:id "order/asc", :result (["Gentzen" 35] ["Ada" 36] ["Euler" 76] ["Frege" 76] ["Curry" 82] ["Dedekind" 84] ["Brouwer" 85])}
+{:id "order/desc-limit", :result [[14 160] [12 150] [9 140]]}
+{:id "order/offset", :result [["Curry"] ["Dedekind"] ["Euler"]]}
+{:id "order/keyed", :result [[12 150] [9 140] [11 110] [8 100]]}
+{:id "pull/attrs", :result {:person/age 36, :person/name "Ada"}}
+{:id "pull/ref", :result {:person/best {:db/id 2}, :person/name "Ada"}}
+{:id "pull/nested", :result {:person/friend [{:person/name "Dedekind"} {:person/name "Euler"}], :person/name "Curry"}}
+{:id "pull/star", :result {:db/id 6, :person/age 76, :person/city "Wismar", :person/name "Frege", :person/tags [:logic]}}
+{:id "pull/reverse", :result {:tree/_parent [{:tree/name "a1"} {:tree/name "a2"}], :tree/name "a"}}
+{:id "pull/db-id", :result {:db/id 21, :tree/name "b1"}}
+{:id "pull/recursive", :result {:tree/_parent [{:tree/_parent [{:tree/name "a1x"}], :tree/name "a1"} {:tree/name "a2"}], :tree/name "a"}}
+{:id "pull/many", :result (["Frege" {:person/tags [:logic]}] ["Euler" nil])}
+{:id "pull/input-pattern", :result {:person/age 35}}
+{:id "ft/attr", :result #{[8] [9] [14]}}
+{:id "ft/any-attr", :result #{["Combinatory logic without variables"] ["Logic for engine design"]}}
+{:id "ft/join", :result #{["Ada"] ["Curry"]}}
+{:id "rule/blank-arg", :result #{["a"] ["a1"] ["a1x"] ["a2"] ["b"] ["b1"] ["root"]}}
+{:id "rule/calls-rule", :result #{["a1"] ["a2"] ["b1"]}}
+{:id "rule/same-gen", :result #{["a" "b"] ["a1" "a2"] ["a1" "b1"] ["a2" "b1"]}}
+{:id "fn/get-some", :result #{["Euler" :person/city "Basel"] ["Frege" :person/city "Wismar"]}}
+{:id "fn/like", :result #{}}
+{:id "fn/in", :result #{["Ada"] ["Gentzen"]}}
+{:id "fn/count-str", :result #{["Brouwer"] ["Dedekind"] ["Gentzen"]}}
+{:id "not/or-inside", :result #{["Euler"]}}
+{:id "not-join/two-vars", :result #{["Ada" "Brouwer"] ["Ada" "Curry"] ["Brouwer" "Dedekind"] ["Curry" "Dedekind"] ["Curry" "Euler"] ["Dedekind" "Ada"] ["Euler" "Frege"]}}
+{:id "or-join/two-vars", :result #{["Ada" "Brouwer"] ["Curry" "Dedekind"] ["Gentzen" "none"]}}
+{:id "agg/scalar-empty", :result nil}
+{:id "agg/with-two", :result ([:math 3] [:code 2] [:logic 3])}
+{:id "agg/sum-group", :result (["Millis" 82] ["London" 36])}
+{:id "find/keys-scalar", :result #{{:c "London", :n "Ada"}}}
+{:id "find/coll-agg", :result [6]}
+{:id "order/limit-only-count", :result 7}
+{:id "pattern/ref-lookup-v", :result #{["Ada"]}}
+{:error "java.lang.IndexOutOfBoundsException", :id "pattern/tx-var"}
+{:id "in/rel-empty", :result #{}}
+{:id "pull/limit", :result {:person/friend [{:db/id 2}]}}
+{:id "pull/default", :result {:person/city "?", :person/name "Gentzen"}}
+{:id "pull/as", :result {:who "Gentzen"}}
+{:id "pull/nothing", :result nil}
+{:id "pull/depth", :result {:person/friend [{:person/name "Frege"}], :person/name "Euler"}}
+{:error "Query for unknown vars: [?x]", :id "err/unbound-find"}
+{:error "Insufficient bindings: #{?a} not bound in [(> ?a 1)]", :id "err/insufficient"}
+{:error "Missing rules var '%' in :in", :id "err/unknown-rule"}
+{:error "All clauses in 'or' must use same set of free vars, had [#{?n ?e} #{?a ?e}] in (or [?e :person/name ?n] [?e :person/age ?a])", :id "err/or-vars"}
+{:error "Too few inputs passed, expected: [$ ?x], got: 1", :id "err/arity"}
+]
