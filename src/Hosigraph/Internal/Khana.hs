@@ -38,7 +38,7 @@ module Hosigraph.Internal.Khana
   , KhanaRuntime, newKhanaRuntime, newKhanaRuntimeWith, closeKhanaRuntime
   , Tokenizer(..)
   , metaEntity, foldedSeqAttr, eraseGenAttr, schemaMarkAttr, schemaMark, schemaMarkIn, khanaSchema
-  , forReplay, openKhana, closeKhana, foldedSeq, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
+  , forReplay, openKhana, closeKhana, foldedSeq, khanaStanding, applyEvents, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
   , khanaFoldedAndCount
     -- * Erasing
   , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
@@ -218,6 +218,13 @@ closeKhana k = case k of
 foldedSeq :: Khana -> IO Word64
 foldedSeq k = case k of
   DtlvKhana d -> seqIn <$> dtlvEntity d metaEntity
+
+-- | Where an open khana stands: the seq of the last event folded in, and the number of the last erase it has followed.
+-- (The folded seq is written in the same transaction as the facts, so it says exactly which batches the khana holds,
+-- even when the answer to the write that carried them was lost.)
+khanaStanding :: Khana -> IO (Word64, Int)
+khanaStanding k = case k of
+  DtlvKhana d -> (\m -> (seqIn m, genIn m)) <$> dtlvEntity d metaEntity
 
 seqIn :: M.Map Keyword [Value] -> Word64
 seqIn m = case M.lookup foldedSeqAttr m of

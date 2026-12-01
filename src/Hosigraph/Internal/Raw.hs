@@ -259,7 +259,7 @@ openHosiWithRuntime :: Maybe KhanaRuntime -> HosiConfig -> FilePath -> Schema ->
 openHosiWithRuntime lent cfg dir schema0 = do
   schema <- either (throwIO . BadArgument) pure (schemaWithPrimaryKey cfg schema0)
   checkBackend (hcKhanaBackend cfg)
-  createDirectoryIfMissing True dir
+  createDirectoryDurable dir
   -- the world first: an opener that comes second is refused here ('WorldBusy'), before it starts a JVM or touches a khana
   ev <- E.openEvents (eventsConfig cfg) (dir </> "events")
   rt <- maybe (newKhanaRuntimeWith (hcKhanaBackend cfg) (hcTokenizer cfg)) pure lent `onException` E.closeEvents ev
@@ -417,7 +417,7 @@ data WriteReport = WriteReport
 --    'WriteRejected': the log never keeps a batch the khana cannot take.  Otherwise 'E.commit'.
 --    A refusal is one the khana reported (a bad value, a taken unique); a transport failure is
 --    /not/ a refusal.  It may still have committed, so its events stay in the log (step 1 already
---    made them durable) and the khana is rebuilt from them at the next read ('markRecovery'):
+--    made them durable) and the khana is made to agree with them at the next call ('markRecovery'):
 --    committed facts are never left without the events that replay them.
 --
 -- A crash between 1 and 2 is repaired at the next 'openHosi' (the batch is folded then,
@@ -697,7 +697,7 @@ writeLocked h ops0 = do
         then do
           -- A transport failure is not a refusal: the khana may have committed the batch before its
           -- answer was lost.  The events are already durable, and they are the truth a recovery
-          -- folds from, so they stay in the log; the next read rebuilds the khana to agree with
+          -- folds from, so they stay in the log; the next call makes the khana agree with
           -- them.  (If they were cut instead, committed facts would have no retained events, and
           -- the rebuilt khana would silently diverge.)  The batch was never acknowledged, so its
           -- seqs are remembered: if a rebuild finds the khana still refuses it, it was never the
@@ -738,10 +738,54 @@ uncertainWrite ex =
   where
     msg = displayException ex
 
+-- | If a failed exchange left the khana in doubt, make it agree with the log again.  The caller holds the events lock.
+--
+-- First in place ('catchUpLocked'): the khana says which batches it holds, so only what it lacks is folded, and that
+-- costs the tail, not the world.  Only when that cannot be done (the khana holds a batch the log does not, has not
+-- followed an erase, is empty, or refuses a batch it should take) is it made again from every event
+-- ('rebuildKhanaLocked').  A backend that still does not answer is the caller's error, and the next call tries again.
 ensureKhanaLocked :: Hosi -> IO ()
 ensureKhanaLocked h = do
   pending <- readIORef (hNeedsRecovery h)
-  when pending (rebuildKhanaLocked h)
+  when pending $ do
+    r <- try (catchUpLocked h)
+    case r of
+      Right True  -> pure ()
+      Right False -> rebuildKhanaLocked h
+      Left (ex :: SomeException)
+        | uncertainWrite ex -> throwIO ex             -- still not answering (or we are being stopped): nothing to decide yet
+        | otherwise         -> rebuildKhanaLocked h
+
+-- | Make the live khana agree with the log in place, after a lost reply.  'True' when it agrees now; 'False' when it
+-- cannot be done in place, and nothing was cut from the log.
+--
+-- Why this is enough: 'applyEvents' moves the folded seq in the same transaction as the facts, so after a lost reply
+-- the folded seq says whether that transaction committed.  The batches kept after a lost reply are in the log (they
+-- were never cut), so "everything after the folded seq" is exactly what the khana lacks.  A khana whose folded seq is
+-- /ahead/ of the log holds a batch the log does not: that one is made again from the events.
+--
+-- The tail goes in as /one/ transaction, all of it or none.  If the khana refuses it, the full rebuild sorts out which
+-- batch it refuses (beside the live khana).  Folding batch by batch here could commit a later batch over a refused
+-- earlier one, and the folded seq would then step over the refused one at the next try, if this one were interrupted
+-- before the cut.
+catchUpLocked :: Hosi -> IO Bool
+catchUpLocked h = do
+  conn <- readIORef (hKhana h)
+  (fs, gen) <- khanaStanding conn
+  lastS <- E.lastSeq ev
+  mgen <- E.eraseGeneration ev
+  if fs > lastS || gen /= mgen || (fs == 0 && lastS > 0) then pure False else do
+    let replay = forReplay (hcLegacyReplay (hCfg h)) conn
+    top <- newIORef fs
+    E.eventsAfterEach ev fs (foldGroup top replay)
+    batches <- E.tailBatches ev
+    fs' <- readIORef top
+    applyEvents replay (concat [ b | b <- batches, evSeq (last b) > fs' ])   -- a refusal goes up, and 'ensureKhanaLocked' rebuilds
+    writeIORef (hNeedsRecovery h) False
+    writeIORef (hUncertainSeqs h) S.empty
+    pure True
+  where
+    ev = hEvents h
 
 readKhana :: Hosi -> IO Khana
 readKhana h = do
@@ -811,7 +855,7 @@ writeManyBatched h opss = do
           if uncertainWrite ex
             then do
               -- As in 'writeLocked': the transaction may have committed before its answer was lost,
-              -- so the recorded batches stay in the log and the next read rebuilds the khana to
+              -- so the recorded batches stay in the log and the next call makes the khana
               -- agree.  (The transaction applies all of them or none.)  None was acknowledged, so
               -- their seqs are remembered: a rebuild that still refuses one may cut it, not corrupt.
               mapM_ (E.commit ev) good

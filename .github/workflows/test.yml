@@ -1,8 +1,9 @@
 # The tests, on every change.
 #
 # hosigraph, with its khana on Datalevin in a resident JVM: the standalone jar, checked against a
-# pinned sha256. The native `dtlv` is not used here, so the tests that need it print that they
-# skipped them (see "Run the tests against Datalevin" in docs/guide.md).
+# pinned sha256 (job `test`).  The native `dtlv` (Datalevin's own GraalVM native-image build, checked
+# against a pinned sha256 too) runs the same suite in a job of its own, `dtlv` (see "Run the tests
+# against Datalevin" in docs/guide.md).
 # takka/ (the words hosigraph shares with Datalevin) is built along with it.
 #
 # setu/ (writes the doors other languages use) and hosigraph-abi/ (hosigraph behind a C ABI) are
@@ -31,6 +32,10 @@ env:
   DATALEVIN_VERSION: "1.2.10"
   # sha256 of datalevin-1.2.10-standalone.jar, from the release page of datalevin/datalevin
   DATALEVIN_JAR_SHA256: "0e8aba6d4022e63e9b34eafc39e257d1efa8ec2a920f089836c459e987605513"
+  # the native dtlv (GraalVM native-image); 1.2.11 is the first with (max ?x)/(min ?x) right
+  DTLV_VERSION: "1.2.11"
+  # sha256 of dtlv-1.2.11-linux-amd64.zip, from the release page of datalevin/datalevin
+  DTLV_ZIP_SHA256: "bbca10326690b5b1b2f7fa9a83892c3412629332626191d4b57641bb1e60d410"
 
 jobs:
   # The Haskell side, built once: hosigraph, takka, setu, hosigraph-abi and libhosi.  What it builds is
@@ -118,6 +123,50 @@ jobs:
 
       - name: Are the generated files up to date?
         run: cabal run hosigraph-abi:exe:hosigraph-abi-gen -- --check hosigraph-abi/gen
+
+  # The same suite on the native khana: one resident `dtlv repl` (KhanaDtlvRepl), no JVM.
+  # First run on Linux x86_64 by hand on 2026-12-01 (dtlv 1.2.11, GHC 9.10.3): 196 passed, 0 failed.
+  dtlv:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: cabal-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}-${{ github.sha }}
+          restore-keys: |
+            cabal-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}-
+
+      - name: Fetch the native dtlv
+        run: |
+          zip="$RUNNER_TEMP/dtlv-${DTLV_VERSION}-linux-amd64.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/datalevin/datalevin/releases/download/${DTLV_VERSION}/dtlv-${DTLV_VERSION}-linux-amd64.zip"
+          echo "${DTLV_ZIP_SHA256}  ${zip}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/dtlv"
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/dtlv"
+          chmod +x "$RUNNER_TEMP/dtlv/dtlv"
+          "$RUNNER_TEMP/dtlv/dtlv" help | head -3
+          echo "HOSIGRAPH_DTLV=$RUNNER_TEMP/dtlv/dtlv" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cabal update
+          cabal build --enable-tests hosigraph:test:spec
+
+      - name: Test
+        run: cabal test hosigraph:spec --test-show-details=direct
 
   # libhosi: the shared library, tried through ctypes with a fake database (no JVM here).
   abi:
