@@ -34,8 +34,13 @@ store=$here/store/target/release/libkhana_store.so
 [ -r "$store" ] || { echo "bundle: no $store (cargo build --release in khana-rkt/store)" >&2; exit 1; }
 [ -e "$out" ] && { echo "bundle: $out is there already" >&2; exit 1; }
 
+# Made beside OUT_DIR and moved there only when whole: OUT_DIR is never a bundle half made.
+mkdir -p "$(dirname "$out")"
+final=$(cd "$(dirname "$out")" && pwd)/$(basename "$out")
+out=$(mktemp -d "$final.partial.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+chmod 755 "$out"
 mkdir -p "$out"/boot "$out"/etc "$out"/khana-rkt/khana "$out"/khana-rkt/store/target/release
-out=$(cd "$out" && pwd)
 
 cp -p "$boot"/petite.boot "$boot"/scheme.boot "$boot"/racket.boot "$out"/boot/
 cp -rp "$collects" "$out"/collects
@@ -63,4 +68,6 @@ cp -p "$store" "$out"/khana-rkt/store/target/release/
 find "$out" -name '*.zo' -exec touch {} +
 
 [ -r "$out"/khana-rkt/khana/compiled/embed_rkt.zo ] || { echo "bundle: embed.rkt did not compile" >&2; exit 1; }
-echo "bundled Racket and khana-rkt into $out ($(du -sh "$out" | cut -f1))"
+mv "$out" "$final"
+trap - EXIT
+echo "bundled Racket and khana-rkt into $final ($(du -sh "$final" | cut -f1))"
