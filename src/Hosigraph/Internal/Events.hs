@@ -212,7 +212,7 @@ lastReservedId = 1
 -- 'eventsAfter' and 'tailBatches'.)
 openEvents :: EventsConfig -> FilePath -> IO Events
 openEvents cfg dir = do
-  createDirectoryIfMissing True (dir </> "chunks")
+  createDirectoryDurable (dir </> "chunks")                    -- the world's directories are kept at a power cut, as its files are
   held <- tryWorldLock (dir </> lockFile) >>= maybe (throwIO (WorldBusy (busyMessage dir))) pure
   openHeld held cfg dir `onException` releaseWorldLock held
 

@@ -1,13 +1,18 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE CPP #-}
+#if defined(darwin_HOST_OS)
+{-# LANGUAGE CApiFFI #-}
+#endif
 -- |
 -- Module      : Hosigraph.Internal.Sync
 -- Description : fsync for files and directories (durability, not just flushing).
-module Hosigraph.Internal.Sync (syncFile, syncDir, atomicReplace) where
+module Hosigraph.Internal.Sync (syncFile, syncDir, atomicReplace, createDirectoryDurable) where
 
-import Control.Exception (bracket)
-import System.Directory (renameFile)
-import System.FilePath (takeDirectory)
+import Control.Exception (bracket, catch, throwIO)
+import Control.Monad (unless, when)
+import System.Directory (createDirectory, doesDirectoryExist, renameFile)
+import System.FilePath (dropTrailingPathSeparator, takeDirectory)
+import System.IO.Error (isAlreadyExistsError)
 #if defined(mingw32_HOST_OS)
 import Data.Bits ((.|.))
 import System.Win32.File
@@ -16,6 +21,10 @@ import System.Win32.File
 #else
 import System.Posix.IO (OpenMode(ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
+#endif
+#if defined(darwin_HOST_OS)
+import Foreign.C.Types (CInt(..))
+import System.Posix.Types (Fd(..))
 #endif
 
 -- | Make a file's bytes durable.
@@ -43,9 +52,36 @@ fsyncPath p = bracket open closeHandle flushFileBuffers
   where
     open  = createFile p gENERIC_WRITE share Nothing oPEN_EXISTING fILE_ATTRIBUTE_NORMAL Nothing
     share = fILE_SHARE_READ .|. fILE_SHARE_WRITE .|. fILE_SHARE_DELETE
+#elif defined(darwin_HOST_OS)
+-- On macOS @fsync@ hands the bytes to the drive and does not wait for the drive to keep them (its cache may still
+-- lose them at a power cut); @F_FULLFSYNC@ does wait.  A file system that does not know it (some network and FUSE ones)
+-- refuses it, and then plain @fsync@ is all there is.
+fsyncPath p = bracket (openFd p ReadOnly defaultFileFlags) closeFd fullSync
+  where
+    fullSync fd@(Fd n) = do
+      r <- c_fcntl n f_FULLFSYNC 0
+      when (r == -1) (fileSynchronise fd)
+
+-- fcntl takes variadic arguments; capi calls it through C, so the arguments are passed the way the platform wants them.
+-- @safe@: it can take long, and the other Haskell threads must go on meanwhile.
+foreign import capi safe "fcntl.h fcntl" c_fcntl :: CInt -> CInt -> CInt -> IO CInt
+foreign import capi "fcntl.h value F_FULLFSYNC" f_FULLFSYNC :: CInt
 #else
 fsyncPath p = bracket (openFd p ReadOnly defaultFileFlags) closeFd fileSynchronise
 #endif
+
+-- | 'System.Directory.createDirectoryIfMissing' @True@, and each directory it makes is made durable (its parent is
+-- synced): a file synced inside a directory that was just made is not kept at a power cut if the directory's own
+-- name was not.
+createDirectoryDurable :: FilePath -> IO ()
+createDirectoryDurable d0 = do
+  let d = dropTrailingPathSeparator d0
+  there <- doesDirectoryExist d
+  unless there $ do
+    let parent = takeDirectory d
+    when (parent /= d) (createDirectoryDurable parent)
+    createDirectory d `catch` \e -> unless (isAlreadyExistsError e) (throwIO e)
+    syncDir parent
 
 -- | The "write new, then swap" step: @tmp@ must already be fully written.
 -- fsync the new file, rename it over the target (atomic on POSIX), fsync the directory.

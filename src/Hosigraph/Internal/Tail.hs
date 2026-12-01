@@ -28,7 +28,7 @@ module Hosigraph.Internal.Tail
   , readTail, tailFile
   ) where
 
-import           Control.Exception (throwIO)
+import           Control.Exception (onException, throwIO)
 import           Control.Monad
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
@@ -70,7 +70,10 @@ tailSize = readIORef . tlSize
 openTail :: FilePath -> Bool -> IO TailLog
 openTail dir sync = do
   let path = dir </> tailFile
+  existed <- doesFileExist path
   h <- openBinaryFile path ReadWriteMode
+  -- a new log: its name must be kept too, or a synced write could be lost with the file at a power cut
+  unless existed (syncDir dir) `onException` hClose h
   size <- hFileSize h
   marked <- (== uuidMark) <$> B.hGet h (B.length uuidMark)
   hSeek h SeekFromEnd 0

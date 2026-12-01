@@ -4373,6 +4373,8 @@ replTests exe =
       callProcess "chmod" ["+x", wrapper]
       h <- openHosiWith ((backendCfg (KhanaDtlvRepl wrapper)) { hcClock = clock }) (dir </> "db") schema
       a <- person h "Frege" 70
+      let sentinel = dir </> "db" </> "khana-dtlv" </> "still-the-same-khana"
+      writeFile sentinel ""                                                      -- a rebuild puts a new directory in its place
       pids <- lines <$> readFile pidFile
       callProcess "kill" ["-9", last pids]                                       -- the repl is the last process started
       r <- try (person h "Peirce" 75) :: IO (Either SomeException HosiId)
@@ -4380,6 +4382,9 @@ replTests exe =
       b <- person h "Boole" 49                                                   -- a new repl
       checkEq "Frege survived" (Just [VInt 70]) =<< ageOf h a
       checkEq "Boole is in" (Just [VInt 49]) =<< ageOf h b
+      checkEq "the write whose reply was lost is kept in the log, and folded in" [[VInt 75]]
+        =<< query h "[:find ?a :where [?e :person/name \"Peirce\"] [?e :person/age ?a]]" []
+      check "the khana was caught up in place, not made again from every event" =<< doesFileExist sentinel
       checkEq "verify" [] =<< verify h
       closeHosi h)
 
@@ -4741,6 +4746,8 @@ jvmTests java jar =
       callProcess "chmod" ["+x", wrapper]
       h <- openHosiWith ((backendCfg (KhanaDatalevinJvm wrapper jar)) { hcClock = clock }) (dir </> "db") schema
       a <- person h "Frege" 70
+      let sentinel = dir </> "db" </> "khana-dtlv" </> "still-the-same-khana"
+      writeFile sentinel ""                                                      -- a rebuild puts a new directory in its place
       pid <- takeWhile (/= '\n') <$> readFile pidFile
       callProcess "kill" ["-9", pid]
       r <- try (person h "Peirce" 75) :: IO (Either SomeException HosiId)
@@ -4748,6 +4755,9 @@ jvmTests java jar =
       b <- person h "Boole" 49                                                   -- a new JVM
       checkEq "Frege survived" (Just [VInt 70]) =<< ageOf h a
       checkEq "Boole is in" (Just [VInt 49]) =<< ageOf h b
+      checkEq "the write whose reply was lost is kept in the log, and folded in" [[VInt 75]]
+        =<< query h "[:find ?a :where [?e :person/name \"Peirce\"] [?e :person/age ?a]]" []
+      check "the khana was caught up in place, not made again from every event" =<< doesFileExist sentinel
       checkEq "verify" [] =<< verify h
       closeHosi h)
 
