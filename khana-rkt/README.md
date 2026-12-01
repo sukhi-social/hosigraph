@@ -143,6 +143,7 @@ khana-close       handle                ; 読み手が受けた問いに答え�
 * `khana-query-async` は問いを読み手に渡して、すぐ戻ります。
 * 読み手は、問いを受けた時点でいちばん新しいコミットを、互いに並んで、書き込みとも並んで読みます。同じ redb のストアを、番地を渡して共有しています(`db-view`)。
 * 答えは C の関数 `void reply(int64_t tag, const uint8_t *bytes, size_t len)` に、読み手のスレッドの上で届きます。`reply` はその番地(数)で渡します。bytes は呼ばれている間だけ有効なので、写してすぐ戻ってください。
+* `reply` は、読み手たちがそれぞれのスレッドから、同時に呼ぶことがあります。どのスレッドから同時に呼ばれても安全に作ってください。`reply` の中から Racket を呼んではいけません(Racket を起動したスレッドではないからです)。
 * `khana-query-async` を使うホストは、Racket を呼んでいない間、起動したスレッドを `Sdeactivate_thread()` しておきます(次に呼ぶ前に `Sactivate_thread()`)。動いているのに Racket を走らせていないスレッドがあると、ほかの place は次の GC でそこを待って止まります。`embed/embed-demo.c` がその形です。
 
 2 万人のディスクの khana に 400 問(年齢の幅と町で数える)を聞いたときは、次のとおりでした(4 コア、`racket bench-embed.rkt`)。

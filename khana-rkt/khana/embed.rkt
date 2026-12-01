@@ -22,7 +22,10 @@
 ;; when it starts.  The answer goes to reply: a C function
 ;;   void reply(int64_t tag, const uint8_t *bytes, size_t len)
 ;; called on the reader's thread with the tag (the bytes live only during the
-;; call: copy them, and return soon), given as its address (a number).
+;; call: copy them, and return soon), given as its address (a number).  The
+;; readers call it from their own threads, several at the same time, so it is
+;; safe to call from any thread at once; and it does not call into Racket (its
+;; thread is not the one that booted it).
 ;;
 ;; A host that calls khana-query-async must let the readers collect garbage:
 ;; between its calls into Racket, the booting thread is deactivated
