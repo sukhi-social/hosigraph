@@ -9,6 +9,10 @@ defmodule Mix.Tasks.Hosi.Doctor do
       mix hosi.doctor -r MyApp.Repo
 
   It exits with an error when something is missing.
+
+  It looks at files, and at each Repo alone: a pass does not say that the Repos can start together.
+  With `khana: [racket: dir]`, Racket is booted once per BEAM, with the bundle of the first Repo that
+  opens, so every such Repo must name the same bundle.
   """
 
   use Mix.Task

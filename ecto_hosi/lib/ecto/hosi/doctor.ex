@@ -76,10 +76,24 @@ defmodule Ecto.Hosi.Doctor do
     e in ArgumentError -> [{:fail, "Datalevin", Exception.message(e)}]
   end
 
+  # as the Repo would take it: khana: and open: %{config: %{khana: ...}} that differ are refused at start, so here too
   defp khana(config) do
-    case Config.khana(config) do
-      nil -> config |> Keyword.get(:open, %{}) |> Map.new() |> get_in([:config, :khana])
-      khana -> khana
+    nested = config |> Keyword.get(:open, %{}) |> Map.new() |> get_in([:config, :khana])
+
+    case {Config.khana(config), nested} do
+      {nil, nested} ->
+        nested
+
+      {short, nil} ->
+        short
+
+      {same, same} ->
+        same
+
+      {short, nested} ->
+        raise ArgumentError,
+              "the Repo says where \"now\" is kept twice: khana: (#{inspect(short)}) and open: %{config: %{khana: " <>
+                "#{inspect(nested)}}} do not agree. Keep one of them"
     end
   end
 
@@ -127,8 +141,11 @@ defmodule Ecto.Hosi.Doctor do
     wanted = ["boot/petite.boot", "boot/scheme.boot", "boot/racket.boot", "collects", "khana-rkt/khana/embed.rkt"]
 
     case Enum.reject(wanted, &File.exists?(Path.join(bundle, &1))) do
+      # only that the files are there: Racket is booted once per BEAM, with the bundle of the first Repo that opens,
+      # so every Repo with racket: must name the same one (another is refused when it opens)
       [] ->
-        {:ok, "Racket bundle", Path.expand(bundle)}
+        {:ok, "Racket bundle",
+         "#{Path.expand(bundle)} (its files; one Racket per BEAM: every Repo with racket: must name this bundle)"}
 
       missing ->
         {:fail, "Racket bundle",

@@ -72,6 +72,17 @@ defmodule Ecto.Hosi.TasksTest do
     assert {:fail, "Racket bundle", message} = check(checks, "Racket bundle")
     assert message =~ "boot/racket.boot" and message =~ "bundle-racket.sh"
 
+    checks =
+      Doctor.checks(
+        schemas: [],
+        dir: file,
+        khana: [racket: "/a"],
+        open: %{config: %{khana: [:racket, "/b"]}}
+      )
+
+    assert {:fail, "Datalevin", message} = check(checks, "Datalevin")
+    assert message =~ "twice"
+
     checks = Doctor.checks(schemas: [], dir: file, khana: [what: 1])
     assert {:warn, "views", _} = check(checks, "views")
     assert {:fail, "Datalevin", message} = check(checks, "Datalevin")

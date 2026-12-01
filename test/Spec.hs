@@ -2541,8 +2541,16 @@ hosiTests be =
         r <- try (write h [Create (Id e) "note/by+at" (Lit (VInt 1))])
         check "WriteRejected, naming the tuple" (case r of Left (WriteRejected m) -> "tuple" `isInfixOf` m; _ -> False)
         checkEq "nothing was logged" before =<< getFileSize (dir </> "events" </> "tail.log")
-        rs <- writeMany h [[Create (Id e) "note/by+at" (Lit (VInt 1))], [Create (Id e) "note/at" (Lit (VInt 2))]]
+        -- the refused batch also holds an ordinary write, to another entity, before the tuple: none of it goes in
+        s0 <- stats h
+        rs <- writeMany h [ [Create (Tmp 1) "note/by" (Lit (VStr "bob")), Create (Id e) "note/by+at" (Lit (VInt 1))]
+                          , [Create (Id e) "note/at" (Lit (VInt 2))] ]
         check "in a write-many, that batch alone is refused" (case rs of [Left (WriteRejected m), Right _] -> "tuple" `isInfixOf` m; _ -> False)
+        s1 <- stats h
+        checkEq "the refused batch took no seq (the other took one)" (stNextSeq s0 + 1) (stNextSeq s1)
+        checkEq "its ordinary write is nowhere" [] =<< query h "[:find ?e :where [?e :note/by \"bob\"]]" []
+        [ent] <- getEntities h [e]
+        checkEq "the other batch went in" (Just [VInt 2]) (M.lookup "note/at" ent)
         checkEq "the khana agrees with the log" [] =<< verify h)
 
   , ("events alone: record, commit, rollback, seal, history, reopen (no khana at all)", withTmp $ \dir -> do
