@@ -14,11 +14,22 @@
 ;;   (store-get st "ave" key)                         -> bytes or #f
 ;;   (store-range st "ave" lo hi #:reverse? #t #:limit 20)  -> list of (cons key value)
 ;;   (store-verify st)                                -> how many records were read
+;;   (store-verified-whole? st)                       -> did redb's check_integrity run too
 ;;   (store-close st)
+;;
+;; A snapshot reads what was committed when it was taken, however long it is
+;; kept (a redb read transaction); it is freed with snap-close, or when it is
+;; garbage.
+;;
+;;   (define s (store-snapshot st))
+;;   (snap-get s "eav" key)  (snap-range s "ave" lo hi)  (snap-count s "ave" lo hi 10000)
+;;   (snap-range-each s "ave" lo hi #:reverse? #f #:limit 512 proc)
+;;       proc gets (buffer key-start key-end value-start value-end) for each record
 (require ffi/unsafe racket/runtime-path)
 
-(provide store-open store-close store-write! store-get store-range store-verify store-repaired?
+(provide store-open store-close store-write! store-get store-range store-verify store-verified-whole? store-repaired?
          store-available?
+         store-snapshot snap-close snap-get snap-range snap-range-each snap-count snap-exists
          (struct-out exn:khana-store))
 
 (define-runtime-path lib-dir "../store/target/release")
@@ -48,9 +59,9 @@
 (define c-range (fn "khs_range" (_fun _pointer _bytes _size _bytes _size _bytes _size _int _uint32
                                       (o : (_ptr o _pointer)) (n : (_ptr o _size))
                                       -> (r : _int) -> (values r o n))))
-(define c-verify (fn "khs_verify" (_fun _pointer (n : (_ptr o _uint64)) -> (r : _int) -> (values r n))))
+(define c-verify (fn "khs_verify2" (_fun _pointer (n : (_ptr o _uint64)) (w : (_ptr o _int)) -> (r : _int) -> (values r n w))))
 
-(struct store ([ptr #:mutable] repaired?))
+(struct store ([ptr #:mutable] repaired? [whole? #:mutable #:auto]) #:auto-value #f)
 
 (define (kind-of code) (case code [(2) 'corrupted] [(3) 'panic] [(5) 'bad-arg] [else 'error]))
 
@@ -134,6 +145,112 @@
           (loop (+ j 4 vl) (cons (cons k v) acc))))))
 
 (define (store-verify st)
-  (define-values (r n) (c-verify (live st 'store-verify)))
+  (define-values (r n w) (c-verify (live st 'store-verify)))
   (unless (zero? r) (fail 'store-verify st r))
+  (set-store-whole?! st (= w 1))
   n)
+
+;; did the last store-verify run redb's own check too (no snapshot was open)?
+(define (store-verified-whole? st) (store-whole? st))
+
+;; ---------------------------------------------------------------- snapshots
+
+(define c-snapshot (fn "khs_snapshot" (_fun _pointer (o : (_ptr o _pointer)) -> (r : _int) -> (values r o))))
+(define c-snapshot-close (fn "khs_snapshot_close" (_fun _pointer -> _void)))
+(define c-snap-error (fn "khs_snapshot_last_error" (_fun _pointer -> _bytes)))
+(define c-snap-get (fn "khs_snap_get" (_fun _pointer _bytes _size _bytes _size (o : (_ptr o _pointer)) (n : (_ptr o _size))
+                                           -> (r : _int) -> (values r o n))))
+(define c-snap-range (fn "khs_snap_range" (_fun _pointer _bytes _size _bytes _size _bytes _size _int _uint32
+                                               (o : (_ptr o _pointer)) (n : (_ptr o _size))
+                                               -> (r : _int) -> (values r o n))))
+(define c-snap-count (fn "khs_snap_count" (_fun _pointer _bytes _size _bytes _size _bytes _size _uint64
+                                               (n : (_ptr o _uint64)) -> (r : _int) -> (values r n))))
+
+(struct snap ([ptr #:mutable] store))
+
+(define (store-snapshot st)
+  (define-values (r p) (c-snapshot (live st 'store-snapshot)))
+  (unless (zero? r) (fail 'store-snapshot st r))
+  (define s (snap p st))
+  (register-finalizer s snap-close)
+  s)
+
+(define (snap-close s)
+  (define p (snap-ptr s))
+  (when p
+    (set-snap-ptr! s #f)
+    ;; the snapshot owns its read transaction (and redb keeps what it needs
+    ;; alive for it), so it is freed even after the store is closed
+    (c-snapshot-close p)))
+
+(define (snap-live s who)
+  (or (and (store-ptr (snap-store s)) (snap-ptr s))
+      (raise (exn:khana-store (format "~a: the snapshot (or its store) is closed" who)
+                              (current-continuation-marks) 'error))))
+
+(define (snap-fail who s code)
+  (define msg (let ([b (and (snap-ptr s) (c-snap-error (snap-ptr s)))])
+                (if b (bytes->string/utf-8 b #\?) "")))
+  (raise (exn:khana-store (format "~a: ~a (~a)" who msg (kind-of code))
+                          (current-continuation-marks) (kind-of code))))
+
+(define table-names (make-weak-hash))
+(define (tname t) (or (hash-ref table-names t #f)
+                      (let ([b (string->bytes/utf-8 t)]) (hash-set! table-names t b) b)))
+
+(define (snap-get s table key)
+  (define t (tname table))
+  (define-values (r p n) (c-snap-get (snap-live s 'snap-get) t (bytes-length t) key (bytes-length key)))
+  (case r
+    [(0) (take-buffer p n)]
+    [(1) #f]
+    [else (snap-fail 'snap-get s r)]))
+
+;; lo <= key < hi (#f open).  Calls (proc buf ks ke vs ve) for each record,
+;; and returns how many there were.
+(define (snap-range-each s table lo hi proc #:reverse? [reverse? #f] #:limit [limit 512])
+  (define t (tname table))
+  (define-values (r p n)
+    (c-snap-range (snap-live s 'snap-range) t (bytes-length t)
+                  lo (if lo (bytes-length lo) OPEN) hi (if hi (bytes-length hi) OPEN)
+                  (if reverse? 1 0) limit))
+  (unless (zero? r) (snap-fail 'snap-range s r))
+  (define b (take-buffer p n))
+  (let loop ([i 0] [k 0])
+    (if (>= i (bytes-length b))
+        k
+        (let* ([kl (integer-bytes->integer b #f #f i (+ i 4))]
+               [ks (+ i 4)]
+               [j (+ ks kl)]
+               [vl (integer-bytes->integer b #f #f j (+ j 4))]
+               [vs (+ j 4)])
+          (proc b ks j vs (+ vs vl))
+          (loop (+ vs vl) (add1 k))))))
+
+(define (snap-range s table lo hi #:reverse? [reverse? #f] #:limit [limit 1000])
+  (define acc '())
+  (snap-range-each s table lo hi #:reverse? reverse? #:limit limit
+                   (lambda (b ks ke vs ve) (set! acc (cons (cons (subbytes b ks ke) (subbytes b vs ve)) acc))))
+  (reverse acc))
+
+(define (snap-count s table lo hi cap)
+  (define t (tname table))
+  (define-values (r n)
+    (c-snap-count (snap-live s 'snap-count) t (bytes-length t)
+                  lo (if lo (bytes-length lo) OPEN) hi (if hi (bytes-length hi) OPEN) cap))
+  (unless (zero? r) (snap-fail 'snap-count s r))
+  n)
+
+(define c-snap-exists (fn "khs_snap_exists" (_fun _pointer _bytes _size _bytes _size _bytes _size -> _int)))
+
+;; prefixes: a list of bytes -> a list of booleans, is there a key that starts with each
+(define (snap-exists s table prefixes)
+  (define t (tname table))
+  (define out (open-output-bytes))
+  (for ([p (in-list prefixes)]) (write-bytes (u32 (bytes-length p)) out) (write-bytes p out))
+  (define b (get-output-bytes out))
+  (define n (length prefixes))
+  (define found (make-bytes (max 1 n) 0))
+  (define r (c-snap-exists (snap-live s 'snap-exists) t (bytes-length t) b (bytes-length b) found n))
+  (unless (zero? r) (snap-fail 'snap-exists s r))
+  (for/list ([i n]) (= 1 (bytes-ref found i))))

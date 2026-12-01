@@ -2,8 +2,20 @@
 ;; Timelines at SNS scale: 2,000 actors, each following 100, and 100,000 notes.
 ;; Each query runs 5 times; the median is shown.  "ordinary" is the same query
 ;; with the time passed through identity, so the ordered read cannot be used.
-;;   racket bench-sns.rkt
-(require racket/list racket/string racket/sequence "khana/main.rkt")
+;;   racket bench-sns.rkt          the db in memory
+;;   racket bench-sns.rkt --disk   the db on disk (redb), in a temporary file
+(require racket/list racket/string racket/sequence racket/file "khana/main.rkt")
+(define disk? (member "--disk" (vector->list (current-command-line-arguments))))
+(define the-path #f)
+(define (start schema)
+  (cond
+    [disk?
+     (define p (make-temporary-file "khana-bench-~a.redb"))
+     (set! the-path (path->string p))
+     (delete-file p)
+     (plumber-add-flush! (current-plumber) (lambda (_) (when (file-exists? p) (delete-file p))))
+     (open-db (path->string p) schema)]
+    [else (empty-db schema)]))
 (random-seed 11)
 (define A 2000)
 (define N 100000)
@@ -19,7 +31,7 @@
 (define notes (for/list ([i N])
                 (hash (kw "by") (vector-immutable (kw "handle") (format "a~a" (random A))) (kw "at") (+ 1800000000000 (* 1000 i) (random 1000)))))
 (define t0 (current-inexact-milliseconds))
-(define d (for/fold ([d (db-with (empty-db schema) (append actors follows))])
+(define d (for/fold ([d (db-with (start schema) (append actors follows))])
                     ([chunk (in-slice 10000 notes)])
             (db-with d chunk)))
 (printf "transact ~a actors, ~a follows, ~a notes: ~a ms\n" A (* 100 A) N (round (- (current-inexact-milliseconds) t0)))
@@ -51,3 +63,17 @@
   (printf "~a: ~a ms (ordinary ~a ms)~a\n" (car c) fast slow (if (equal? r1 r2) "" "  ANSWERS DIFFER")))
 (define-values (p _2) (time-it (lambda () (home-prepared d me))))
 (printf "home, prepared: ~a ms\n" p)
+
+;; on disk: each query once right after opening the file again, with nothing
+;; in khana's caches (the OS may still have the file's pages)
+(when disk?
+  (close-db d)
+  (for ([c (list (list "home, newest 20" home (list me))
+                 (list "home, next page" page2 (list me before))
+                 (list "one actor's newest 20" outbox (list me))
+                 (list "whole server, newest 20" global '()))])
+    (define d2 (open-db the-path))
+    (define t (current-inexact-milliseconds))
+    (apply q (cadr c) d2 (caddr c))
+    (printf "~a, first run after opening: ~a ms\n" (car c) (/ (round (* 10 (- (current-inexact-milliseconds) t))) 10))
+    (close-db d2)))

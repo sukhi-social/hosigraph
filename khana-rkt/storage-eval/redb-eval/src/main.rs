@@ -125,10 +125,12 @@ fn main() {
             Err(e) => println!("redb: open failed: {e}"),
         },
         "check" => match Database::open(&path) {
-            Ok(mut db) => {
-                let ok = db.check_integrity();
-                println!("check_integrity: {ok:?}; {}", scan(&db));
-            }
+            Ok(mut db) => match db.check_integrity() {
+                // only an undamaged file goes on to the scan (and its "read to the end" line)
+                Ok(true) => println!("check_integrity: Ok(true); {}", scan(&db)),
+                Ok(false) => println!("check_integrity: damage found and repaired"),
+                Err(e) => println!("check_integrity: {e}"),
+            },
             Err(e) => println!("redb: open failed: {e}"),
         },
         _ => eprintln!("usage: redb-eval bench|build|scan|check DIR [MODE]"),

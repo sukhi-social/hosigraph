@@ -88,7 +88,7 @@ redb を khana の下に置くことにしました(2026-12-01)。読むとき�
 * redb の panic は境界で捕まえて、「壊れた」として返します(abort は捕まえられないので、限界として残ります)。
 * 開くときに redb が修復を走らせたら、それを知らせます。そのときは全体の確認を呼びます。
 
-Racket からは `../khana/redb.rkt` で使います。上と同じ破損の試験を、この層に対して 3 回(90 個のコピー)行いました(`khana-store-corrupt.rkt`、20 万件)。
+Racket からは `../khana/redb.rkt` で使い、エンジンの索引はこの上にあります(`../khana/disk.rkt`、`open-db`)。上と同じ破損の試験を、この層に対して 3 回(90 個のコピー)行いました(`khana-store-corrupt.rkt`、20 万件)。
 
 | | 気づいた | 落ちた | 無害 | 黙って違う |
 |---|---|---|---|---|
@@ -103,6 +103,7 @@ Racket からは `../khana/redb.rkt` で使います。上と同じ破損の試�
 ```sh
 make                              # kv_eval_lmdb, kv_eval_mdbx(Makefile の LMDB= MDBX= に、ビルドした場所を)
 (cd redb-eval && cargo build --release)
+mkdir -p DIR                      # LMDB と libmdbx は、ある場所にしか開けない
 ./kv_eval_lmdb bench DIR nosync [sum|sumremap]
 ./kv_eval_mdbx bench DIR safe_nosync
 redb-eval/target/release/redb-eval bench DIR none

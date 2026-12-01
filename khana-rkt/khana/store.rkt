@@ -6,7 +6,12 @@
 ;;   cnt : a -> number of datoms  (what the planner guesses with)
 ;;
 ;; A db is a value: transact returns a new one and the old one stays as it was.
-(require racket/list racket/set racket/string racket/match "edn.rkt" "sorted.rkt" "id.rkt")
+;;
+;; A db can also live on disk (open-db): then the indexes are in redb
+;; (disk.rkt) and the db value holds a snapshot of them; the hashes above stay
+;; empty.  Every read below goes one way or the other.
+(require racket/list racket/set racket/string racket/match "edn.rkt" "sorted.rkt" "id.rkt"
+         "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify snap-close))
 
 (provide (struct-out db) (struct-out datom) (struct-out tx-report)
          empty-db db-with transact db-datoms datom->vector db-id-kind eid?
@@ -15,6 +20,7 @@
          attr-many? attr-ref? attr-unique attr-component? attr-fulltext? attr-auto-domain? attr-tuple-attrs
          attr-reverse? reverse->forward
          fulltext-search tokenize
+         open-db close-db db-on-disk? db-seq db-sync! db-verify
          KW-DB-ID)
 
 (define KW-DB-ID (kw "db/id"))
@@ -25,7 +31,8 @@
 ;; views: a box of hasheq attr -> sorted view (sorted.rkt), made when first asked for
 ;; ids: 'uuidv7 (new entities get a UUIDv7) or 'long (new entities get the next integer)
 ;; ecnt: a -> how many entities have a value of a (for "values per entity")
-(struct db (schema eav ave cnt max-eid max-tx cache views ids ecnt))
+;; disk: #f, or the reader of the snapshot this db value sees (disk.rkt)
+(struct db (schema eav ave cnt max-eid max-tx cache views ids ecnt disk))
 (struct tx-report (db-before db-after tx-data tempids))
 
 ;; "No value here": unbound in a match, so #f and nil stay ordinary values.
@@ -61,24 +68,65 @@
 
 (define (empty-db [schema #hash()] #:ids [ids 'uuidv7])
   (unless (memq ids '(uuidv7 long)) (raise-argument-error 'empty-db "'uuidv7 or 'long" ids))
-  (db (for/hash ([(k v) schema]) (values k v)) #hash() #hash() #hash() 0 1 (box #f) (box (hasheq)) ids #hash()))
+  (db (for/hash ([(k v) schema]) (values k v)) #hash() #hash() #hash() 0 1 (box #f) (box (hasheq)) ids #hash() #f))
 (define (db-id-kind d) (db-ids d))
 
 ;; ---------------------------------------------------------------- reading
 
-(define (db-values d e a)
-  (hash-keys (hash-ref (hash-ref (db-eav d) e #hash()) a #hash())))
-(define (db-entity d e) (hash-ref (db-eav d) e #f))
-(define (db-attrs-of d e) (hash-keys (hash-ref (db-eav d) e #hash())))
-(define (db-entity-count d) (hash-count (db-eav d)))
-(define (db-attr-count d a) (hash-ref (db-cnt d) a 0))
-(define (db-attr-distinct d a) (hash-count (hash-ref (db-ave d) a #hash())))
+(define (db-on-disk? d) (and (db-disk d) #t))
+(define (right-kind? d e) (if (eq? (db-ids d) 'uuidv7) (uuid? e) (exact-integer? e)))
+
+(define (db-entity d e)
+  (define r (db-disk d))
+  (if r
+      (and (eid? e) (right-kind? d e) (r-entity r e))
+      (hash-ref (db-eav d) e #f)))
+(define (db-values d e a) (hash-keys (hash-ref (or (db-entity d e) #hash()) a #hash())))
+(define (db-attrs-of d e) (hash-keys (or (db-entity d e) #hash())))
+(define (db-entity-count d)
+  (define r (db-disk d))
+  (if r (reader-ents r) (hash-count (db-eav d))))
+(define (db-attr-count d a)
+  (define r (db-disk d))
+  (if r (let ([i (attr-info r a)]) (if i (ainfo-cnt i) 0)) (hash-ref (db-cnt d) a 0)))
+(define (db-attr-distinct d a)
+  (define r (db-disk d))
+  (if r (let ([i (attr-info r a)]) (if i (ainfo-distinct i) 0)) (hash-count (hash-ref (db-ave d) a #hash()))))
+(define (db-attr-entities d a)
+  (define r (db-disk d))
+  (if r (let ([i (attr-info r a)]) (if i (ainfo-ecnt i) 0)) (hash-ref (db-ecnt d) a 0)))
+(define (db-all-attrs d)
+  (define r (db-disk d))
+  (if r (hash-keys (reader-attrs r)) (hash-keys (db-ave d))))
+;; the entities with value v of a
+(define (db-es d a v)
+  (define r (db-disk d))
+  (if r (r-es r a v) (hash-keys (hash-ref (hash-ref (db-ave d) a #hash()) v #hash()))))
+;; (proc e v) for every datom of a
+(define (db-for-each-of-attr d a proc)
+  (define r (db-disk d))
+  (if r
+      (r-for-each-attr r a proc)
+      (for* ([(v es) (in-hash (hash-ref (db-ave d) a #hash()))] [e (in-hash-keys es)]) (proc e v))))
 
 (define (db-datoms d)
-  (for*/list ([(e av) (db-eav d)] [(a vs) av] [(v tx) vs]) (datom e a v tx #t)))
+  (define r (db-disk d))
+  (cond
+    [r (define acc '())
+       (r-for-each-all r (lambda (e a v tx) (set! acc (cons (datom e a v tx #t) acc))))
+       (reverse acc)]
+    [else (for*/list ([(e av) (db-eav d)] [(a vs) av] [(v tx) vs]) (datom e a v tx #t))]))
 
 ;; Every datom [e a v tx] that agrees with the given parts; ANY matches all.
 (define (db-match d e a v)
+  (cond
+    [(db-disk d)
+     (define acc '())
+     (db-for-each-match d e a v (lambda (e a v) (set! acc (cons (datom e a v 0 #t) acc))))
+     (reverse acc)]
+    [else (db-match/mem d e a v)]))
+
+(define (db-match/mem d e a v)
   (define eav (db-eav d))
   (define ave (db-ave d))
   (define (from-e e)
@@ -104,6 +152,29 @@
 
 ;; Like db-match, but calls (proc e a v) for each datom instead of making a list.
 (define (db-for-each-match d e a v proc)
+  (define r (db-disk d))
+  (cond
+    [(and r (not (ANY? e)))
+     (define av (db-entity d e))
+     (when av
+       (cond
+         [(not (ANY? a))
+          (define vs (hash-ref av a #f))
+          (when vs
+            (if (ANY? v)
+                (for ([v (in-hash-keys vs)]) (proc e a v))
+                (when (hash-has-key? vs v) (proc e a v))))]
+         [else (for* ([(a vs) (in-hash av)] [v2 (in-hash-keys vs)] #:when (or (ANY? v) (equal? v v2)))
+                 (proc e a v2))]))]
+    [(and r (not (ANY? a)))
+     (if (ANY? v)
+         (r-for-each-attr r a (lambda (e v) (proc e a v)))
+         (for ([e (in-list (r-es r a v))]) (proc e a v)))]
+    [(and r (not (ANY? v))) (r-for-each-value r v (lambda (e a) (proc e a v)))]
+    [r (r-for-each-all r (lambda (e a v tx) (proc e a v)))]
+    [else (db-for-each-match/mem d e a v proc)]))
+
+(define (db-for-each-match/mem d e a v proc)
   (define eav (db-eav d))
   (define ave (db-ave d))
   (cond
@@ -131,25 +202,37 @@
 
 ;; How many datoms a pattern would give.  Each part is ANY (free), 'bound (known
 ;; at run time, value unknown now), or a value.
+(define (db-total-datoms d)
+  (define r (db-disk d))
+  (if r
+      (for/sum ([(a i) (in-hash (reader-attrs r))]) (ainfo-cnt i))
+      (for/sum ([(a n) (db-cnt d)]) n)))
+
+;; how many entities have value v of a (on disk, counted up to a cap)
+(define ESTIMATE-CAP 100000)
+(define (db-count-av d a v)
+  (define r (db-disk d))
+  (if r (r-count-av r a v ESTIMATE-CAP) (hash-count (hash-ref (hash-ref (db-ave d) a #hash()) v #hash()))))
+
 (define (db-estimate d e a v)
-  (define total (max 1 (for/sum ([(a n) (db-cnt d)]) n)))
+  (define total (max 1 (db-total-datoms d)))
   (define ents (max 1 (db-entity-count d)))
   (define (known? x) (not (or (ANY? x) (eq? x 'bound))))
   (cond
     [(known? a)
      (define n (db-attr-count d a))
-     (define per-e (if (zero? n) 0 (/ n (max 1 (hash-count (hash-ref (db-ave d) a #hash()))))))
+     (define per-e (if (zero? n) 0 (/ n (max 1 (db-attr-distinct d a)))))
      (cond
-       [(and (known? e) (known? v)) (if (null? (db-match d e a v)) 0 1)]
+       [(and (known? e) (known? v)) (if (member v (db-values d e a)) 1 0)]
        [(known? e) (length (db-values d e a))]
-       [(known? v) (hash-count (hash-ref (hash-ref (db-ave d) a #hash()) v #hash()))]
+       [(known? v) (db-count-av d a v)]
        [(and (eq? e 'bound) (eq? v 'bound)) (min 1 n)]
-       [(eq? e 'bound) (if (zero? n) 0 (max 1 (/ n (max 1 (hash-ref (db-ecnt d) a 1)))))]
+       [(eq? e 'bound) (if (zero? n) 0 (max 1 (/ n (max 1 (let ([k (db-attr-entities d a)]) (if (zero? k) 1 k))))))]
        [(eq? v 'bound) (if (zero? n) 0 (max 1 per-e))]
        [else n])]
-    [(known? e) (for/sum ([(a vs) (hash-ref (db-eav d) e #hash())]) (hash-count vs))]
+    [(known? e) (for/sum ([(a vs) (or (db-entity d e) #hash())]) (hash-count vs))]
     [(eq? e 'bound) (/ total ents)]
-    [(known? v) (for/sum ([(a vs) (db-ave d)]) (hash-count (hash-ref vs v #hash())))]
+    [(known? v) (for/sum ([a (db-all-attrs d)]) (db-count-av d a v))]
     [else total]))
 
 ;; An entity id from an id, a lookup ref [attr value], or a :db/ident keyword.
@@ -160,10 +243,10 @@
      (define a (vector-ref x 0))
      (unless (attr-unique d a)
        (error 'khana "Lookup ref attribute should be marked as :db/unique: ~a" (edn->string x)))
-     (define es (hash-keys (hash-ref (hash-ref (db-ave d) a #hash()) (vector-ref x 1) #hash())))
+     (define es (db-es d a (vector-ref x 1)))
      (if (null? es) #f (car es))]
     [(keyword? x)
-     (define es (hash-keys (hash-ref (hash-ref (db-ave d) (kw "db/ident") #hash()) x #hash())))
+     (define es (db-es d (kw "db/ident") x))
      (if (null? es) #f (car es))]
     [else #f]))
 
@@ -237,9 +320,15 @@
 ;; Each [e v] of attribute a with v inside lo..hi, in value order (desc? reverses);
 ;; (proc e v) gives #f to stop.  lo / hi: #f or (cons value inclusive?).
 (define (db-range-for-each d a lo hi desc? proc)
-  (view-for-range (attr-view d a) lo hi desc? (lambda (v e) (proc e v))))
+  (define r (db-disk d))
+  (if r
+      (r-range-for-each r a lo hi desc? proc)
+      (view-for-range (attr-view d a) lo hi desc? (lambda (v e) (proc e v)))))
 (define (db-range-count d a lo hi)
-  (view-count-range (attr-view d a) lo hi))
+  (define r (db-disk d))
+  (if r
+      (r-range-count r a lo hi)
+      (view-count-range (attr-view d a) lo hi)))
 
 ;; An entity id must be of the db's kind: a UUID in a 'uuidv7 db, an integer in a 'long one.
 (define (check-kind d x)
@@ -304,16 +393,46 @@
 (define (sequence->list* v)
   (cond [(list? v) v] [(vector? v) (vector->list v)] [(set? v) (set->list v)] [else (list v)]))
 
-(define (transact d tx-data)
+;; The state a transact works on: the memory db (as raw-add / raw-retract make
+;; new values of it), or, on disk, the snapshot with the entities it touches
+;; loaded and changed in memory (an overlay), written back as one redb
+;; transaction at the end.
+(struct work (values attrs es add! retract! finish fresh!))
+
+(define (memory-work d)
+  (define cur d)
+  (work (lambda (e a) (db-values cur e a))
+        (lambda (e) (db-attrs-of cur e))
+        (lambda (a v) (db-es cur a v))
+        (lambda (e a v tx) (define-values (d2 dm) (raw-add cur e a v tx)) (set! cur d2) dm)
+        (lambda (e a v tx) (define-values (d2 dm) (raw-retract cur e a v tx)) (set! cur d2) dm)
+        (lambda (max-tx max-eid seq durable?)
+          (struct-copy db cur [max-tx max-tx] [max-eid (max max-eid (db-max-eid cur))]))
+        void))
+
+(define (transact d tx-data #:seq [seq #f] #:durable? [durable? #f])
+  (define r (db-disk d))
+  (cond
+    [r
+     ;; one writer at a time per file, and the head is checked under that lock,
+     ;; so two transacts on the same db cannot both pass and both commit
+     (call-with-semaphore (kstore-lock (reader-ks r))
+       (lambda () (check-head d) (transact* d tx-data seq durable?)))]
+    [else (transact* d tx-data seq durable?)]))
+
+(define (transact* d tx-data seq durable?)
   (define-values (ops order) (expand d tx-data))
   (define tx (db-max-tx d))
+  (define w (if (db-disk d) (disk-work d) (memory-work d)))
+  (define (w-values e a) ((work-values w) e a))
+  (define (w-es a v) ((work-es w) a v))
   ;; 1. tempids: upsert through unique identity attributes, then new ids
   (define tempids (make-hash))
   (for ([o ops] #:when (and (eq? (car o) 'add) (tempid? (cadr o))))
     (match-define (list _ e a v) o)
     (when (and (eq? (attr-unique d a) 'identity) (not (hash-has-key? tempids e)))
       (define v* (if (and (attr-ref? d a) (not (tempid? v))) (resolve-eid d v) v))
-      (define found (hash-keys (hash-ref (hash-ref (db-ave d) a #hash()) v* #hash())))
+      (define found (w-es a v*))
       (unless (null? found) (hash-set! tempids e (car found)))))
   (define next-eid (db-max-eid d))
   (define (eid-of x)
@@ -323,6 +442,7 @@
                        (define id (if (eq? (db-ids d) 'uuidv7)
                                       (uuidv7)
                                       (begin (set! next-eid (add1 next-eid)) next-eid)))
+                       ((work-fresh! w) id)
                        (hash-set! tempids x id)
                        id))]
           [(eid? x) (check-kind d x) x]
@@ -336,61 +456,251 @@
   ;; 2. apply, one op at a time
   (define report '())
   (define touched (mutable-set))
-  (define cur d)
   (define (log! dm) (when dm (set! report (cons dm report))))
   (define (add! e a v)
-    (when (and (attr-unique cur a)
-               (for/or ([e2 (in-hash-keys (hash-ref (hash-ref (db-ave cur) a #hash()) v #hash()))])
-                 (not (equal? e2 e))))
+    (when (and (attr-unique d a)
+               (for/or ([e2 (in-list (w-es a v))]) (not (equal? e2 e))))
       (error 'transact "Unique constraint violation: ~a ~a" (edn->string a) (edn->string v)))
-    (unless (attr-many? cur a)
-      (for ([old (db-values cur e a)] #:unless (equal? old v))
-        (define-values (d2 dm) (raw-retract cur e a old tx))
-        (set! cur d2) (log! dm)))
-    (define-values (d2 dm) (raw-add cur e a v tx))
-    (set! cur d2) (log! dm)
+    (unless (attr-many? d a)
+      (for ([old (w-values e a)] #:unless (equal? old v))
+        (log! ((work-retract! w) e a old tx))))
+    (log! ((work-add! w) e a v tx))
     (set-add! touched e))
   (define (retract! e a v)
-    (define-values (d2 dm) (raw-retract cur e a v tx))
-    (set! cur d2) (log! dm)
+    (log! ((work-retract! w) e a v tx))
     (set-add! touched e))
+  (define ref-attrs (for/list ([(a p) (db-schema d)] #:when (attr-ref? d a)) a))
   (define (retract-entity! e)
-    (for* ([a (db-attrs-of cur e)] [v (db-values cur e a)])
+    (for* ([a ((work-attrs w) e)] [v (w-values e a)])
       (retract! e a v)
-      (when (and (attr-component? cur a) (eid? v)) (retract-entity! v)))
+      (when (and (attr-component? d a) (eid? v)) (retract-entity! v)))
     ;; and every ref that points at it
-    (for* ([(a vs) (db-ave cur)] #:when (attr-ref? cur a)
-           [e2 (in-hash-keys (hash-ref vs e #hash()))])
+    (for* ([a ref-attrs] [e2 (w-es a e)])
       (retract! e2 a e)))
   (for ([o ops])
     (case (car o)
       [(add retract)
        (match-define (list op e0 a v0) o)
        (define e (eid-of e0))
-       (define v (if (and (attr-ref? cur a) (or (tempid? v0) (lookup-ref? v0) (keyword? v0) (eid? v0)))
+       (define v (if (and (attr-ref? d a) (or (tempid? v0) (lookup-ref? v0) (keyword? v0) (eid? v0)))
                      (eid-of v0)
                      v0))
        (if (eq? op 'add) (add! e a v) (retract! e a v))]
       [(retract-attr)
        (define e (eid-of (cadr o)))
-       (for ([v (db-values cur e (caddr o))]) (retract! e (caddr o) v))]
+       (for ([v (w-values e (caddr o))]) (retract! e (caddr o) v))]
       [(retract-entity) (retract-entity! (eid-of (cadr o)))]))
   ;; 3. composite tuples (:db/tupleAttrs) follow their parts
   (define tuple-attrs
-    (for/list ([(a p) (db-schema cur)] #:when (attr-tuple-attrs cur a)) a))
+    (for/list ([(a p) (db-schema d)] #:when (attr-tuple-attrs d a)) a))
   (for* ([e touched] [ta tuple-attrs])
-    (define parts (for/list ([c (attr-tuple-attrs cur ta)])
-                    (define vs (db-values cur e c))
+    (define parts (for/list ([c (attr-tuple-attrs d ta)])
+                    (define vs (w-values e c))
                     (if (null? vs) nil (car vs))))
-    (define now (db-values cur e ta))
+    (define now (w-values e ta))
     (cond
       [(andmap nil? parts) (for ([v now]) (retract! e ta v))]
       [else
        (define t (apply edn-vector parts))
        (unless (equal? now (list t)) (add! e ta t))]))
-  (define d-after (struct-copy db cur [max-tx (add1 tx)] [max-eid (max next-eid (db-max-eid cur))]))
+  (define d-after ((work-finish w) (add1 tx) (max next-eid (db-max-eid d)) seq durable?))
   (tx-report d d-after (reverse report)
              (for/hash ([(k v) tempids] #:unless (auto-tempid? k)) (values k v))))
+
+;; ---------------------------------------------------------------- on disk
+
+(define (check-head d)
+  (define r (db-disk d))
+  (define ks (reader-ks r))
+  (when (kstore-closed? ks) (error 'transact "the khana at ~a is closed" (kstore-path ks)))
+  (unless (= (db-max-tx d) (kstore-head ks))
+    (error 'transact "this db is not the newest of ~a: a khana on disk only moves forward"
+           (kstore-path ks))))
+
+;; The overlay of one transact: each entity it touches, loaded whole and
+;; changed here; (a . v) -> the loaded entities that have it.
+(define (disk-work d)
+  (define r (db-disk d))
+  (define kind (db-ids d))
+  (define ents (make-hash))             ; e -> entity now (hasheq a -> hash v -> tx)
+  (define orig (make-hash))             ; e -> entity as it was
+  (define ov (make-hash))               ; (cons a v) -> mutable set of loaded e
+  (define max-eid (db-max-eid d))
+  (define (ov-add! a v e) (set-add! (hash-ref! ov (cons a v) mutable-set) e))
+  (define (ov-remove! a v e) (define st (hash-ref ov (cons a v) #f)) (when st (set-remove! st e)))
+  ;; an id made in this transact has nothing on disk
+  (define (fresh! e) (hash-set! ents e (hasheq)) (hash-set! orig e (hasheq)))
+  (define (load! e)
+    (or (hash-ref ents e #f)
+        (let ([ent (or (and (right-kind? d e) (r-entity r e)) (hasheq))])
+          (hash-set! ents e ent)
+          (hash-set! orig e ent)
+          (for* ([(a vs) (in-hash ent)] [v (in-hash-keys vs)]) (ov-add! a v e))
+          ent)))
+  (define (es a v)
+    (append (for/list ([e (in-list (r-es r a v))] #:unless (hash-has-key? ents e)) e)
+            (let ([st (hash-ref ov (cons a v) #f)]) (if st (set->list st) '()))))
+  (define (add! e a v tx)
+    (define ent (load! e))
+    (define vs (hash-ref ent a #hash()))
+    (cond
+      [(hash-has-key? vs v) #f]
+      [else
+       (check-kind d e)
+       (hash-set! ents e (hash-set ent a (hash-set vs v tx)))
+       (ov-add! a v e)
+       (when (exact-integer? e) (set! max-eid (max max-eid e)))
+       (datom e a v tx #t)]))
+  (define (retract! e a v tx)
+    (define ent (load! e))
+    (define vs (hash-ref ent a #hash()))
+    (cond
+      [(not (hash-has-key? vs v)) #f]
+      [else
+       (define vs2 (hash-remove vs v))
+       (hash-set! ents e (if (zero? (hash-count vs2)) (hash-remove ent a) (hash-set ent a vs2)))
+       (ov-remove! a v e)
+       (datom e a v tx #f)]))
+  (define (finish max-tx next-eid seq durable?)
+    (commit-overlay d r ents orig ov max-tx (max next-eid max-eid) seq durable?))
+  (work (lambda (e a) (hash-keys (hash-ref (load! e) a #hash())))
+        (lambda (e) (hash-keys (load! e)))
+        es add! retract! finish fresh!))
+
+;; Write what the overlay changed, with the counts, as one redb transaction;
+;; the db after it reads a new snapshot.
+(define (commit-overlay d r ents orig ov max-tx max-eid seq durable?)
+  (define kind (db-ids d))
+  (define ks (reader-ks r))
+  (define attrs (reader-attrs r))
+  (define ids (reader-ids r))
+  (define next-id (add1 (for/fold ([m 0]) ([(a i) (in-hash attrs)]) (max m (ainfo-id i)))))
+  (define (id-of! a)
+    (define i (hash-ref attrs a #f))
+    (cond [i (ainfo-id i)]
+          [else (define id next-id)
+                (set! next-id (add1 next-id))
+                (set! attrs (hash-set attrs a (ainfo id 0 0 0)))
+                (set! ids (hash-set ids id a))
+                id]))
+  (define ops '())
+  (define (op! o) (set! ops (cons o ops)))
+  (define dcnt (make-hasheq))           ; a -> change in datoms
+  (define decnt (make-hasheq))          ; a -> change in entities with a
+  (define touched-av (make-hash))       ; (cons a v) -> #t
+  (define dents 0)
+  (for ([(e now) (in-hash ents)])
+    (define before (hash-ref orig e))
+    (unless (eq? now before)
+      (define eb (eid->bytes e kind))
+      (for ([a (remove-duplicates (append (hash-keys before) (hash-keys now)) eq?)])
+        (define bvs (hash-ref before a #hash()))
+        (define nvs (hash-ref now a #hash()))
+        (unless (eq? bvs nvs)
+          (define ib (u32 (id-of! a)))
+          (for ([v (in-hash-keys bvs)] #:unless (hash-has-key? nvs v))
+            (define vb (value->bytes v))
+            (op! (list 'del "eav" (bytes-append eb ib vb)))
+            (op! (list 'del "ave" (bytes-append ib vb eb)))
+            (hash-update! dcnt a sub1 0)
+            (hash-set! touched-av (cons a v) #t))
+          (for ([(v tx) (in-hash nvs)] #:unless (hash-has-key? bvs v))
+            (define vb (value->bytes v))
+            (define txb (u64 tx))
+            (op! (list 'put "eav" (bytes-append eb ib vb) txb))
+            (op! (list 'put "ave" (bytes-append ib vb eb) txb))
+            (hash-update! dcnt a add1 0)
+            (hash-set! touched-av (cons a v) #t))
+          (define had? (positive? (hash-count bvs)))
+          (define has? (positive? (hash-count nvs)))
+          (unless (eq? had? has?) (hash-update! decnt a (if has? add1 sub1) 0))))
+      (define was? (positive? (hash-count before)))
+      (define is? (positive? (hash-count now)))
+      (unless (eq? was? is?) (set! dents (+ dents (if is? 1 -1))))))
+  ;; distinct values: did (a v) exist before, does it now?
+  (define ddist (make-hasheq))
+  (define loaded (hash-count ents))
+  (define orig-av (make-hash))          ; (cons a v) that a loaded entity had
+  (for* ([(e ent) (in-hash orig)] [(a vs) (in-hash ent)] [v (in-hash-keys vs)])
+    (hash-set! orig-av (cons a v) #t))
+  ;; what the loaded entities say first; the disk (one call for all) only when they cannot tell
+  (define avs (hash-keys touched-av))
+  (define ask (for/list ([av (in-list avs)] #:unless (hash-has-key? orig-av av)) av))
+  (define on-disk (for/hash ([av (in-list ask)] [x (in-list (r-exists-many r ask))]) (values av x)))
+  (for ([av (in-list avs)])
+    (define a (car av))
+    (define v (cdr av))
+    (define before? (or (hash-has-key? orig-av av) (hash-ref on-disk av)))
+    (define after? (or (let ([st (hash-ref ov av #f)]) (and st (positive? (set-count st))))
+                       (and before?
+                            (for/or ([e (in-list (r-es r a v #:limit (add1 loaded)))])
+                              (not (hash-has-key? ents e))))))
+    (unless (eq? before? after?) (hash-update! ddist a (if after? add1 sub1) 0)))
+  (for ([a (remove-duplicates (append (hash-keys dcnt) (hash-keys decnt) (hash-keys ddist)) eq?)])
+    (define i (hash-ref attrs a))
+    (define i2 (ainfo (ainfo-id i) (+ (ainfo-cnt i) (hash-ref dcnt a 0))
+                      (+ (ainfo-ecnt i) (hash-ref decnt a 0)) (+ (ainfo-distinct i) (hash-ref ddist a 0))))
+    (set! attrs (hash-set attrs a i2))
+    (op! (list 'put "attrs" (string->bytes/utf-8 (keyword->string a))
+               (bytes-append (u32 (ainfo-id i2)) (u64 (ainfo-cnt i2)) (u64 (ainfo-ecnt i2)) (u64 (ainfo-distinct i2))))))
+  (define ents-now (+ (reader-ents r) dents))
+  (op! (list 'put "meta" #"max-tx" (u64 max-tx)))
+  (op! (list 'put "meta" #"max-eid" (u64 max-eid)))
+  (op! (list 'put "meta" #"ents" (u64 ents-now)))
+  (when seq (op! (list 'put "meta" #"seq" (u64 seq))))
+  ;; a break between the write and moving the head would leave the old db
+  ;; writable over the new data: neither or both
+  (parameterize-break #f
+    (store-write! (kstore-st ks) (reverse ops) #:durable? durable?)
+    (set-kstore-head! ks max-tx))
+  (struct-copy db d [max-tx max-tx] [max-eid max-eid] [cache (box #f)]
+               [disk (make-reader ks kind #:attrs attrs #:ids ids)]))
+
+;; (open-db path [schema] #:ids) -> the newest db of the khana in that file
+;; (made when there is none).  The schema given is laid over the one kept;
+;; ids: 'uuidv7 or 'long, kept with the file.
+(define (open-db path [schema #hash()] #:ids [ids #f])
+  (define ks (open-kstore path))
+  (with-handlers ([(lambda (e) #t) (lambda (e) (close-kstore ks) (raise e))])
+    (define r0 (make-reader ks 'uuidv7))
+    (define snap (reader-snap r0))
+    (define kept-ids (let ([b (meta-get snap "ids")]) (and b (string->symbol (bytes->string/utf-8 b)))))
+    (when (and ids kept-ids (not (eq? ids kept-ids)))
+      (error 'open-db "~a keeps ~a ids, not ~a" path kept-ids ids))
+    (define kind (or kept-ids ids 'uuidv7))
+    (unless (memq kind '(uuidv7 long)) (raise-argument-error 'open-db "'uuidv7 or 'long" kind))
+    (define kept-schema (let ([b (meta-get snap "schema")]) (if b (string->edn (bytes->string/utf-8 b)) (hash))))
+    (define sch (for/fold ([h kept-schema]) ([(k v) schema]) (hash-set h k v)))
+    (define (num k dflt) (let ([b (meta-get snap k)]) (if b (bytes->u64 b) dflt)))
+    (define max-tx (num "max-tx" 1))
+    (define max-eid (num "max-eid" 0))
+    (unless (and kept-ids (equal? sch kept-schema))
+      (store-write! (kstore-st ks)
+                    (list (list 'put "meta" #"ids" (string->bytes/utf-8 (symbol->string kind)))
+                          (list 'put "meta" #"schema" (string->bytes/utf-8 (edn->string sch)))
+                          (list 'put "meta" #"max-tx" (u64 max-tx)))
+                    #:durable? #t))
+    (snap-close snap)
+    (set-kstore-head! ks max-tx)
+    (db sch #hash() #hash() #hash() max-eid max-tx (box #f) (box (hasheq)) kind #hash()
+        (make-reader ks kind))))
+
+(define (close-db d)
+  (define r (db-disk d))
+  (when r (close-kstore (reader-ks r))))
+
+;; the seq given to the last transact that had one (#f: none yet)
+(define (db-seq d) (let ([r (db-disk d)]) (and r (reader-seq r))))
+
+;; make what was written durable now (fsync)
+(define (db-sync! d)
+  (define r (db-disk d))
+  (when r (store-write! (kstore-st (reader-ks r)) '() #:durable? #t)))
+
+;; read and check every record (see store-verify): the number of records
+(define (db-verify d)
+  (define r (db-disk d))
+  (and r (store-verify (kstore-st (reader-ks r)))))
 
 (define (db-with d tx-data) (tx-report-db-after (transact d tx-data)))
 
@@ -406,9 +716,11 @@
   (or (unbox c)
       (let ()
         (define docs
-          (for*/list ([(a vs) (db-ave d)] #:when (attr-fulltext? d a)
-                      [(v es) vs] #:when (string? v) [e (in-hash-keys es)])
-            (vector e a v (tokenize v))))
+          (let ([acc '()])
+            (for ([a (db-all-attrs d)] #:when (attr-fulltext? d a))
+              (db-for-each-of-attr d a (lambda (e v)
+                                         (when (string? v) (set! acc (cons (vector e a v (tokenize v)) acc))))))
+            acc))
         (define df (make-hash))
         (for ([doc docs]) (for ([w (remove-duplicates (vector-ref doc 3))]) (hash-update! df w add1 0)))
         (define avg (if (null? docs) 1 (/ (for/sum ([x docs]) (length (vector-ref x 3))) (length docs))))

@@ -8,10 +8,14 @@
 #   harmless the same keys came back        SILENT   other keys came back, no error
 set -u
 bin=$1; name=$2; sum=${3:-}
-work=${WORK:-/tmp/claude-0/kv-corrupt}
+work=${WORK:-${TMPDIR:-/tmp}/kv-corrupt}
 rm -rf "$work"; mkdir -p "$work/base"
 "$bin" build "$work/base" $sum > /dev/null 2>&1 || { echo "build failed"; exit 1; }
-good=$("$bin" scan "$work/base" $sum 2>/dev/null | sed 's/.*digest //')
+base_out=$("$bin" scan "$work/base" $sum 2>/dev/null) || { echo "the undamaged scan failed"; exit 1; }
+case "$base_out" in
+  *"read to the end; digest "?*) good=$(printf '%s\n' "$base_out" | sed 's/.*digest //') ;;
+  *) echo "the undamaged scan did not read to the end: $base_out"; exit 1 ;;
+esac
 size=$(stat -c %s "$work/base/$name")
 pages=$((size / 4096))
 error=0; crash=0; harmless=0; silent=0
