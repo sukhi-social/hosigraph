@@ -34,7 +34,7 @@ module Hosigraph
   , snapshotGetEntity, snapshotGetEntities, snapshotEntityExists, snapshotQuery, snapshotQueryMany, snapshotQueryCells, snapshotQueryCellsMany
     -- * Live backfill (experimental): read the past newest first while writes go on, then swap it in
   , LiveBackfill, startLiveBackfill, liveBackfillStep, liveSnapshot, liveBackfillCoverage, liveBackfillWhole
-  , swapInBackfill, abandonLiveBackfill
+  , swapInBackfill, abandonLiveBackfill, abandonLiveBackfillOf
     -- * Re-exported schema vocabulary
   , Keyword(..), Schema, attr, ref, many, identity, uniqueValue, tuple, fulltext, ValueType(..)
   , HosiError(..)
@@ -917,9 +917,10 @@ startLiveBackfill h since = do
   let schema = Raw.hSchema (hRaw h)
       pk = primaryKey h
       limit = hcPrimaryIdCacheEntries (Raw.hCfg (hRaw h))
-  lb <- Raw.startLiveBackfill (hRaw h) since
+  -- everything that could fail is done before the backfill starts: after it, only the handle is made
   backs <- newIORef (emptyLru limit)
   forwards <- newIORef (emptyLru limit)
+  lb <- Raw.startLiveBackfill (hRaw h) since
   let k = Raw.liveBackfillKhana lb
   pure (LiveBackfill lb (Snapshot k schema pk (snapshotResolveValues k pk forwards) backs))
 
@@ -942,6 +943,11 @@ swapInBackfill = Raw.swapInBackfill . liveRaw
 -- | Stop a live backfill and remove its khana; the world is not touched.
 abandonLiveBackfill :: LiveBackfill -> IO ()
 abandonLiveBackfill = Raw.abandonLiveBackfill . liveRaw
+
+-- | Let go of whatever live backfill this 'Hosi' has under way, without its handle (a 'startLiveBackfill' that was cancelled
+-- after the backfill had started, say).  Nothing under way: nothing happens.
+abandonLiveBackfillOf :: Hosi -> IO ()
+abandonLiveBackfillOf = Raw.abandonLiveBackfillOf . hRaw
 
 -- | What to erase, named publicly.  'EraseRange' is a creation-order span whose endpoints are
 -- public ids; the numeric range stays inside Raw.

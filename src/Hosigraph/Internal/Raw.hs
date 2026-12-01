@@ -90,7 +90,7 @@ module Hosigraph.Internal.Raw
   , Coverage(..), cvQueryable, BackfillStage(..), backfillSince
     -- ** Live backfill: read the past newest first while writes go on, and swap it in when it is whole
   , LiveBackfill, startLiveBackfill, liveBackfillStep, liveBackfillKhana, liveBackfillCoverage, liveBackfillWhole
-  , swapInBackfill, abandonLiveBackfill, liveBackfillDir
+  , swapInBackfill, abandonLiveBackfill, abandonLiveBackfillOf, liveBackfillDir
     -- ** Words made by a tokenizer of the host (Japanese search, say)
   , Tokenizer(..), newKhanaRuntimeWith
   ) where
@@ -1587,6 +1587,7 @@ liveBackfillDir h = khanaDir h ++ ".backfill"
 -- | Start a live backfill of the entities created in @since@ or after.  Nothing is read yet: step 0 (the unsealed log)
 -- is the first 'liveBackfillStep'.  What is to be read is fixed now, under the lock (the log as it is, and the chunks
 -- of the manifest as it is); what is written after is folded in by the writes.  'BadArgument' when one is under way.
+-- A cancel that comes after it has started, before the handle is back, leaves it under way: 'abandonLiveBackfillOf' lets it go.
 startLiveBackfill :: Hosi -> Month -> IO LiveBackfill
 startLiveBackfill h since = E.withEventsLock (hEvents h) $ do
   running <- readIORef (hLive h)
@@ -1694,6 +1695,11 @@ swapInBackfill lb = E.withEventsLock (hEvents h) $ do
 -- | Stop a live backfill and remove its khana.  Nothing happens to the world.  (Doing it twice is no harm.)
 abandonLiveBackfill :: LiveBackfill -> IO ()
 abandonLiveBackfill lb = E.withEventsLock (hEvents (lbHosi lb)) (letGo lb)
+
+-- | Let go of whatever live backfill this 'Hosi' has under way, if any: for a caller that has no handle to it (a
+-- 'startLiveBackfill' that was cancelled after it had started, but before its handle came back).  Nothing happens to the world.
+abandonLiveBackfillOf :: Hosi -> IO ()
+abandonLiveBackfillOf h = E.withEventsLock (hEvents h) (readIORef (hLive h) >>= mapM_ letGo)
 
 -- | 'abandonLiveBackfill' for a caller that holds the events lock.
 letGo :: LiveBackfill -> IO ()

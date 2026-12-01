@@ -961,7 +961,7 @@ After that it is the khana: `getEntity`, `query` and writes use it, and an open 
 
 **What it is not.**
 
-* One at a time for each `Hosi` (a second `startLiveBackfill` is `BadArgument`). It lives in the world's directory (`khana-dtlv.backfill`) and not beyond its `Hosi`: closing the `Hosi` lets it go, and the next open removes what is left. It cannot be taken up again after a restart.
+* One at a time for each `Hosi` (a second `startLiveBackfill` is `BadArgument`). If the handle is lost (a `startLiveBackfill` cancelled after the backfill had started), `abandonLiveBackfillOf h` lets go of it. It lives in the world's directory (`khana-dtlv.backfill`) and not beyond its `Hosi`: closing the `Hosi` lets it go, and the next open removes what is left. It cannot be taken up again after a restart.
 * One from a later month can be read to the end and asked, but never swapped in: the entities of the earlier months are not in it.
 * If folding a write into it fails (its khana does not answer), the write is not failed (it committed); the backfill is marked broken, and its next step says so (`Corrupt`). Let it go and start again.
 * A batch kept after a lost reply (`UncertainWrite`) is folded into it only once the world's khana has settled it.

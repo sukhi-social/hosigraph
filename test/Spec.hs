@@ -3771,6 +3771,12 @@ hosiTests be =
         _ <- erase h [EraseIds [c]]
         _ <- freeze h defaultFreezeOptions
         checkEq "erase and freeze go on once it is let go of" [] =<< verify h
+        -- one whose handle is lost is let go of through the Hosi, and then another can start
+        _ <- startLiveBackfill h (2026, 10)
+        abandonLiveBackfillOf h
+        abandonLiveBackfillOf h
+        checkEq "let go of through the Hosi" False =<< doesPathExist (liveBackfillDir h)
+        _ <- erase h [EraseIds [a]]
         -- one left open is let go of by closing the Hosi, and the next open does not find it
         _ <- startLiveBackfill h (2026, 10)
         pure ()
