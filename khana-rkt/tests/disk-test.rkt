@@ -107,6 +107,7 @@
        (check-true (same-stats? m d3))
        (check-true (>= (db-verify d3) (* 2 (length (db-datoms m)))) "every datom is in eav and in ave")
        (close-db d3)
+       (check-true (>= (verify-db-file path) (* 2 (length (db-datoms m)))) "closed, redb checks its structure too")
        (delete-file path)])))
 
 (when (store-available?)
@@ -150,6 +151,27 @@
       (set! d0 (tx-report-db-after (car oks))))
     (check-equal? (set-count (q "[:find ?h :where [_ :person/handle ?h]]" d0)) (* 5 3001))
     (close-db d0)
+    (delete-file path))
+
+  (test-case "an attribute is made unique on reopening only when no two entities share a value"
+    (define path (fresh "unique"))
+    (define d (db-with (open-db path schema #:ids 'long)
+                       (list (hash (K "person/handle") "a" (K "person/city") "Kyoto")
+                             (hash (K "person/handle") "b" (K "person/city") "Osaka")
+                             (hash (K "person/handle") "c" (K "person/city") "Kyoto"))))
+    (close-db d)
+    (define city-unique (hash-set schema (K "person/city") (hash (K "db/unique") (K "db.unique/value"))))
+    (check-exn #rx":person/city cannot be made unique: more than one entity has \"Kyoto\""
+               (lambda () (open-db path city-unique)))
+    ;; nothing was kept from the refused schema
+    (define d2 (open-db path))
+    (check-equal? (db-schema d2) schema)
+    (define d3 (db-with d2 (list (vector (K "db/retract") (vector (K "person/handle") "c") (K "person/city") "Kyoto"))))
+    (close-db d3)
+    (define d4 (open-db path city-unique))
+    (check-equal? (db-schema d4) city-unique)
+    (check-exn #rx"Unique constraint" (lambda () (transact d4 (list (hash (K "person/handle") "c" (K "person/city") "Osaka")))))
+    (close-db d4)
     (delete-file path))
 
   (test-case "the ids a file keeps cannot be changed"
