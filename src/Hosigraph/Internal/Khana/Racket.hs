@@ -266,9 +266,11 @@ closeRkt r = void (answerOf "khana-close" =<< call "khana-close" [AInt (fromInte
 rktTransact :: Rkt -> [DtlvOp] -> IO ()
 rktTransact _ [] = pure ()
 rktTransact r ops = do
-  -- A composite tuple is the khana's own, made from its parts: Datalevin refuses to have it written, and so does this
-  -- (khana-rkt would keep it).
-  forM_ ops $ \o -> case o of
+  -- A composite tuple is the khana's own, made from its parts: Datalevin refuses to have it written, and so does a new
+  -- write here (khana-rkt would keep it).  Not history: a tuple written in the log was accepted by a KhanaRacket from
+  -- before this refusal (Datalevin never committed one), and it is folded in as it was then, so that the khana is what
+  -- was acknowledged and no batch of the log is taken for a refused one and cut.
+  when (rktReplay r == Nothing) $ forM_ ops $ \o -> case o of
     DAdd e a _ | tupleAttr a -> throwIO (RacketError ("entity " ++ show e ++ ": Can't modify tuple attrs directly: " ++ show a))
     DRetract e a _ | tupleAttr a -> throwIO (RacketError ("entity " ++ show e ++ ": Can't modify tuple attrs directly: " ++ show a))
     _ -> pure ()

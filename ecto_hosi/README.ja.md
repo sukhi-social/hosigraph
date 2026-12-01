@@ -123,7 +123,10 @@ HOSI_BUILD=none mix test      # 替え玉で
 # 本物で(ネイティブの dtlv を使うときは HOSI_JAR の代わりに HOSI_DTLV=<dtlv>)
 HOSI_REAL=1 HOSI_BUILD=source HOSI_JAR=<datalevin.jar> mix test
 
-# khana-rkt で、このプロセスの中で(hosigraph-ex の priv/ に khana-rkt 入りの libhosi、そのバンドル)
+# khana-rkt で、このプロセスの中で:khana-rkt 入りの libhosi(LIBDIR、まとめたもの)で NIF を作り、
+# priv/ がそのまま使われるよう HOSI_BUILD=none でテスト(hosigraph のガイドの「In libhosi」)
+mkdir -p ../hosigraph-ex/priv && cp -a <LIBDIR>/. ../hosigraph-ex/priv/
+(cd ../hosigraph-ex && HOSI_BUILD=source HOSI_LIB_DIR="$PWD/priv" HOSI_INCLUDE_DIR="$PWD/../hosigraph-abi/gen/include" mix compile)
 HOSI_REAL=1 HOSI_BUILD=none HOSI_RACKET=<バンドル> mix test
 ```
 

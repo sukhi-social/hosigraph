@@ -138,7 +138,10 @@ HOSI_BUILD=none mix test      # on the stand-in
 # on the real engine (HOSI_DTLV=<dtlv> instead of HOSI_JAR for the native khana)
 HOSI_REAL=1 HOSI_BUILD=source HOSI_JAR=<datalevin.jar> mix test
 
-# on khana-rkt, inside this process (a libhosi with khana-rkt in priv/ of hosigraph-ex, and its bundle)
+# on khana-rkt, inside this process: a libhosi with khana-rkt in it (LIBDIR, bundled), the NIF built on it,
+# then the tests with HOSI_BUILD=none so that priv/ stays as it is (see hosigraph's guide, "In libhosi")
+mkdir -p ../hosigraph-ex/priv && cp -a <LIBDIR>/. ../hosigraph-ex/priv/
+(cd ../hosigraph-ex && HOSI_BUILD=source HOSI_LIB_DIR="$PWD/priv" HOSI_INCLUDE_DIR="$PWD/../hosigraph-abi/gen/include" mix compile)
 HOSI_REAL=1 HOSI_BUILD=none HOSI_RACKET=<bundle> mix test
 ```
 

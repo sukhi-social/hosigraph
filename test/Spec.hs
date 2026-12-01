@@ -2522,6 +2522,22 @@ rktTests be =
         check "WriteRejected, naming the tuple" (case r of Left (WriteRejected m) -> "tuple" `isInfixOf` m; _ -> False)
         checkEq "nothing was logged" before =<< getFileSize (dir </> "events" </> "tail.log")
         checkEq "the khana agrees with the log" [] =<< verify h)
+
+  , ("a composite tuple written before that refusal (accepted then) is folded in as it was, sealed or in the tail, and nothing is cut", withTmp $ \dir -> do
+      let sch = M.fromList [("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])]
+          batch = [Create (Tmp 1) "note/by" (Lit (VStr "alice")), Create (Tmp 1) "note/at" (Lit (VInt 1)), Create (Tmp 1) "note/by+at" (Lit (VInt 7))]
+      ev <- Ev.openEvents Ev.defaultEventsConfig (dir </> "events")
+      _ <- Ev.withEventsLock ev (do r <- Ev.record ev batch; Ev.commit ev r; pure r)
+      _ <- Ev.seal ev
+      _ <- Ev.withEventsLock ev (do r <- Ev.record ev batch; Ev.commit ev r; pure r)
+      Ev.closeEvents ev
+      tailBefore <- getFileSize (dir </> "events" </> "tail.log")
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        checkEq "the tail batch is still in the log" tailBefore =<< getFileSize (dir </> "events" </> "tail.log")
+        checkEq "the khana agrees with the log" [] =<< verify h
+        rebuildKhana h
+        checkEq "and after a rebuild" tailBefore =<< getFileSize (dir </> "events" </> "tail.log")
+        checkEq "it agrees still" [] =<< verify h)
   ]
 
 -- | Tests that tell a story through a whole hosigraph, against the khana of the given backend.
