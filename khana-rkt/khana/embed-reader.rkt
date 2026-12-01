@@ -14,8 +14,12 @@
 ;;   reply a number    a C function void (int64_t tag, const uint8_t *bytes, size_t len),
 ;;                     called on this place's thread; the bytes live only during the call
 ;;   reply a channel   (cons tag bytes) is put on it
-;; On the place's own channel, (vector 'drop handle acks): let the view of
-;; that khana go, and put the handle on acks.
+;; Closing a khana: (vector 'flush handle acks) on the shared channel, one for
+;; each reader, behind every request sent before it.  A reader that takes one
+;; has answered all it took before; it puts the handle on acks and waits on
+;; its own channel (so that each reader takes exactly one flush) for
+;; (vector 'drop handle acks): let the view of that khana go, and put the
+;; handle on acks.
 (require racket/place racket/fixnum ffi/unsafe "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
 (provide main)
@@ -37,15 +41,19 @@
 
 (define (main ch)
   (define requests (place-channel-get ch))
+  (define (drop views m)
+    (define h (vector-ref m 1))
+    (define v (hash-ref views h #f))
+    (when v (with-handlers ([exn:fail? void]) (close-db v)))
+    (place-channel-put (vector-ref m 2) h)
+    (hash-remove views h))
   (let loop ([views (hasheqv)])          ; handle -> its view
     (define m (sync ch requests))
     (cond
-      [(eq? (vector-ref m 0) 'drop)
-       (define h (vector-ref m 1))
-       (define v (hash-ref views h #f))
-       (when v (with-handlers ([exn:fail? void]) (close-db v)))
-       (place-channel-put (vector-ref m 2) h)
-       (loop (hash-remove views h))]
+      [(eq? (vector-ref m 0) 'drop) (loop (drop views m))]
+      [(eq? (vector-ref m 0) 'flush)
+       (place-channel-put (vector-ref m 2) (vector-ref m 1))
+       (loop (drop views (place-channel-get ch)))]
       [else
        (define where (vector-ref m 0))
        (define h (vector-ref where 0))

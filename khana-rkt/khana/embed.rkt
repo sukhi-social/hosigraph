@@ -184,19 +184,26 @@
        (send-to-readers 'khana-op-async h (vector 'op (text request)) reply tag)
        (failure "khana-op-async: reply is the address of a C function"))))
 
-;; Marked closed, so that a reader that takes a request for it from here on
-;; refuses it; every reader of the pool lets its view of it go (after the read
-;; it is doing) and says so; then the file is closed.
+;; Every request sent before the close is answered first: one flush for each
+;; reader goes on the shared channel behind them, and a reader that takes one
+;; holds on until all are taken (see embed-reader.rkt), so when every flush is
+;; acknowledged, every earlier request has been answered.  Then it is marked
+;; closed (a request that slipped in after is refused), every reader lets its
+;; view of it go and says so, and the file is closed.  The pool does not grow
+;; meanwhile: a new reader could take a flush meant for another.
 (define (khana-close h)
   (guarded
    (define hd (the-handle h))
    (call-with-semaphore table-lock (lambda () (hash-remove! handles h)))
    (when (handle-head hd)
-     (fxvector-set! (handle-head hd) 1 1)
-     (define ps (call-with-semaphore pool-lock (lambda () pool)))
-     (define-values (acks their-acks) (place-channel))
-     (for ([p (in-list ps)]) (place-channel-put p (vector 'drop h their-acks)))
-     (for ([_ (in-list ps)]) (place-channel-get acks)))
+     (call-with-semaphore pool-lock
+       (lambda ()
+         (define-values (acks their-acks) (place-channel))
+         (for ([_ (in-list pool)]) (place-channel-put pool-requests (vector 'flush h their-acks)))
+         (for ([_ (in-list pool)]) (place-channel-get acks))
+         (fxvector-set! (handle-head hd) 1 1)
+         (for ([p (in-list pool)]) (place-channel-put p (vector 'drop h their-acks)))
+         (for ([_ (in-list pool)]) (place-channel-get acks)))))
    (call-with-semaphore (handle-write hd) (lambda () (close-db (unbox (handle-db hd)))))
    (answer #t)))
 
