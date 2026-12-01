@@ -4609,7 +4609,8 @@ writeQueueTests be =
       closeWriteQueue q)
   ]
 
--- The proxy waits for a successful Java reply, then replaces it once.
+-- The proxy waits for a successful Java reply, then replaces it: for the first two writes that carry the marker
+-- (the single write and the shared batch), and not after, so the rebuild of 'verify' gets its answers.
 -- This makes the ambiguous-commit case deterministic without a five-minute sleep.
 lostAckTest :: FilePath -> FilePath -> Test
 lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before it is reused", withTmp $ \dir -> do
@@ -4627,10 +4628,12 @@ lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before
         , "        out.write(hello); out.flush()"
         , "        if b'{:ready true}' in hello:"
         , "            break"
+        , "    dropped = 0"
         , "    for line in sys.stdin.buffer:"
         , "        child.stdin.write(line); child.stdin.flush()"
         , "        reply = child.stdout.readline()"
-        , "        if b'drop-ack-marker' in line and b'{:ok ' in reply:"
+        , "        if b'drop-ack-marker' in line and b'{:ok ' in reply and dropped < 2:"
+        , "            dropped += 1"
         , "            reply = b'lost acknowledgement' + bytes([10])"
         , "        out.write(reply); out.flush()"
         , "    child.stdin.close()" ]
@@ -4641,16 +4644,20 @@ lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before
         r <- write h [Create (Tmp 1) "person/tag" (Lit (VStr "retained"))]
         let entity = wrTemps r M.! 1
             bad = [Create (Id entity) "person/tag" (Lit (VStr "drop-ack-marker"))]
-            refused (Left (KhanaFailed m)) = "lost acknowledgement" `isInfixOf` m
-            refused _ = False
+            uncertain (Left (UncertainWrite m)) = "lost acknowledgement" `isInfixOf` m
+            uncertain _ = False
+            tags = fmap sort . M.lookup "person/tag" <$> getEntity h entity
+            sentinel = dir </> "world" </> "khana-dtlv" </> "still-the-same-khana"
+        writeFile sentinel ""                                                    -- a rebuild puts a new directory in its place
+        -- the JVM committed the write, and its answer was lost on the way back
         single <- try (write h bad)
-        check "single write returned the exchange failure" (refused single)
-        checkEq "first read repairs the unlogged fact" (Just [VStr "retained"]) . M.lookup "person/tag" =<< getEntity h entity
+        check "single write is reported uncertain, not refused" (uncertain single)
+        checkEq "the next read finds the committed fact, and the log that keeps it" (Just [VStr "drop-ack-marker", VStr "retained"]) =<< tags
         many <- writeMany h [bad, [Create (Id entity) "person/tag" (Lit (VStr "another unacknowledged fact"))]]
-        check "ambiguous shared batch is not retried" (length many == 2 && all refused many)
+        check "ambiguous shared batch is not retried" (length many == 2 && all uncertain many)
         _ <- write h [Create (Id entity) "person/tag" (Lit (VStr "next write"))]
-        checkEq "the next write did not inherit ghost facts" (Just [VStr "next write", VStr "retained"])
-          . fmap sort . M.lookup "person/tag" =<< getEntity h entity
+        checkEq "the facts the khana holds are the ones the log holds" (Just [VStr "another unacknowledged fact", VStr "drop-ack-marker", VStr "next write", VStr "retained"]) =<< tags
+        check "the khana was caught up in place each time, not made again from every event" =<< doesFileExist sentinel
         checkEq "rebuild agrees" [] =<< verify h)
 
 jvmTests :: FilePath -> FilePath -> [Test]
