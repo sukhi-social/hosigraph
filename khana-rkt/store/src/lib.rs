@@ -481,10 +481,16 @@ fn guard_into<F: FnOnce() -> Result<i32, Fail>>(slot: Option<&Mutex<CString>>, f
     code
 }
 
+/// The error slot, locked.  A panic while it was held (none can happen: only
+/// a whole CString is ever put in) would poison it, but what it holds is still
+/// a whole text, so it is used anyway: errors stay recorded and readable.
+fn error_slot(slot: &Mutex<CString>) -> std::sync::MutexGuard<'_, CString> {
+    slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn record(slot: &Mutex<CString>, msg: &str) {
-    if let Ok(mut e) = slot.lock() {
-        *e = CString::new(msg.replace('\0', " ")).unwrap_or_default();
-    }
+    let text = CString::new(msg.replace('\0', " ")).unwrap_or_default();
+    *error_slot(slot) = text;
 }
 
 /// Run f, catching a panic; the code, and the message when it failed.
@@ -566,10 +572,7 @@ pub unsafe extern "C" fn khs_close(s: *mut Store) {
 #[no_mangle]
 pub unsafe extern "C" fn khs_last_error(s: *const Store) -> *const c_char {
     let s = unsafe { &*s };
-    match s.last_error.lock() {
-        Ok(e) => e.as_ptr(),
-        Err(_) => std::ptr::null(),
-    }
+    error_slot(&s.last_error).as_ptr()
 }
 
 /// # Safety
@@ -769,26 +772,19 @@ pub unsafe extern "C" fn khs_snapshot_close(p: *mut Snapshot) {
 #[no_mangle]
 pub unsafe extern "C" fn khs_snapshot_last_error(p: *const Snapshot) -> *const c_char {
     let snap = unsafe { &*p };
-    match snap.last_error.lock() {
-        Ok(e) => e.as_ptr(),
-        Err(_) => std::ptr::null(),
-    }
+    error_slot(&snap.last_error).as_ptr()
 }
 
 /// Copy the text under the lock that guards it: at most `cap` bytes into
 /// `out`, and the whole length is returned (more than `cap`: it was cut).
 fn copy_error(slot: &Mutex<CString>, out: *mut u8, cap: usize) -> usize {
-    match slot.lock() {
-        Ok(e) => {
-            let b = e.as_bytes();
-            let n = b.len().min(cap);
-            if n > 0 {
-                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, n) };
-            }
-            b.len()
-        }
-        Err(_) => 0,
+    let e = error_slot(slot);
+    let b = e.as_bytes();
+    let n = b.len().min(cap);
+    if n > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, n) };
     }
+    b.len()
 }
 
 /// The last error of this store, copied into `out` (at most `cap` bytes)
@@ -943,6 +939,17 @@ mod tests {
             assert_eq!(khs_last_error_into(s, small.as_mut_ptr(), small.len()), whole.len());
             assert_eq!(&small[..], &whole[..3]);
             assert_eq!(khs_last_error_into(s, std::ptr::null_mut(), 0), whole.len());
+            // a poisoned slot still records and gives its text
+            let st = &*s;
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let _held = st.last_error.lock().unwrap();
+                panic!("poison the slot");
+            }));
+            assert!(st.last_error.is_poisoned());
+            assert_ne!(khs_write(s, bad.as_ptr(), bad.len(), 0), KHS_OK);
+            assert_eq!(khs_last_error_into(s, out.as_mut_ptr(), out.len()), whole.len());
+            assert_eq!(&out[..whole.len()], &whole[..]);
+            assert!(!khs_last_error(s).is_null());
             khs_close(s);
         }
     }

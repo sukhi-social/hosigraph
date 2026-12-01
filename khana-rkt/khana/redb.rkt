@@ -67,9 +67,14 @@
 ;; the error text, copied while the store (or snapshot) holds it locked: other
 ;; places may be calling on the same store while this one reads its error
 (define (error-text into p)
-  (define buf (make-bytes 512))
-  (define n (into p buf 512))
-  (bytes->string/utf-8 (subbytes buf 0 (min n 512)) #\?))
+  (let loop ([cap 512])
+    (define buf (make-bytes cap))
+    (define n (into p buf cap))
+    ;; longer than the buffer: ask again with room for all of it (it may have
+    ;; changed meanwhile; then this is the newer text, or part of it)
+    (if (and (> n cap) (= cap 512))
+        (loop n)
+        (bytes->string/utf-8 (subbytes buf 0 (min n cap)) #\?))))
 
 (define (kind-of code) (case code [(2) 'corrupted] [(3) 'panic] [(5) 'bad-arg] [else 'error]))
 
