@@ -70,18 +70,19 @@ foreign import capi "fcntl.h value F_FULLFSYNC" f_FULLFSYNC :: CInt
 fsyncPath p = bracket (openFd p ReadOnly defaultFileFlags) closeFd fileSynchronise
 #endif
 
--- | 'System.Directory.createDirectoryIfMissing' @True@, and each directory it makes is made durable (its parent is
--- synced): a file synced inside a directory that was just made is not kept at a power cut if the directory's own
--- name was not.
+-- | 'System.Directory.createDirectoryIfMissing' @True@, made durable: each directory it makes has its parent synced,
+-- and the parent of @d@ itself is synced even when @d@ was there already.  (A file synced inside a directory that was
+-- just made is not kept at a power cut if the directory's own name was not; and an earlier call may have made @d@ and
+-- died before its sync, or another opener may have made it and not synced it yet.)
 createDirectoryDurable :: FilePath -> IO ()
 createDirectoryDurable d0 = do
   let d = dropTrailingPathSeparator d0
+      parent = takeDirectory d
   there <- doesDirectoryExist d
   unless there $ do
-    let parent = takeDirectory d
     when (parent /= d) (createDirectoryDurable parent)
     createDirectory d `catch` \e -> unless (isAlreadyExistsError e) (throwIO e)
-    syncDir parent
+  when (parent /= d) (syncDir parent)
 
 -- | The "write new, then swap" step: @tmp@ must already be fully written.
 -- fsync the new file, rename it over the target (atomic on POSIX), fsync the directory.

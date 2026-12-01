@@ -763,6 +763,11 @@ ensureKhanaLocked h = do
 -- the folded seq says whether that transaction committed.  The batches kept after a lost reply are in the log (they
 -- were never cut), so "everything after the folded seq" is exactly what the khana lacks.  A khana whose folded seq is
 -- /ahead/ of the log holds a batch the log does not: that one is made again from the events.
+--
+-- The tail goes in as /one/ transaction, all of it or none.  If the khana refuses it, the full rebuild sorts out which
+-- batch it refuses (beside the live khana).  Folding batch by batch here could commit a later batch over a refused
+-- earlier one, and the folded seq would then step over the refused one at the next try, if this one were interrupted
+-- before the cut.
 catchUpLocked :: Hosi -> IO Bool
 catchUpLocked h = do
   conn <- readIORef (hKhana h)
@@ -775,23 +780,12 @@ catchUpLocked h = do
     E.eventsAfterEach ev fs (foldGroup top replay)
     batches <- E.tailBatches ev
     fs' <- readIORef top
-    refused <- foldTail replay fs' batches
-    uncertain <- readIORef (hUncertainSeqs h)
-    let refusedSeqs = S.fromList [ evSeq e | b <- refused, e <- b ]
-    if null refused then settled
-    else if S.isSubsetOf refusedSeqs uncertain
-      then do
-        -- as in 'rebuildKhanaLocked': a batch kept after a lost reply that the khana refuses was never the caller's fact
-        clearPrimaryIds h
-        E.resetTailTo ev [ b | b <- batches, b `notElem` refused ]
-        settled
-      else pure False                                 -- it refuses an acknowledged batch: let the full rebuild judge
+    applyEvents replay (concat [ b | b <- batches, evSeq (last b) > fs' ])   -- a refusal goes up, and 'ensureKhanaLocked' rebuilds
+    writeIORef (hNeedsRecovery h) False
+    writeIORef (hUncertainSeqs h) S.empty
+    pure True
   where
     ev = hEvents h
-    settled = do
-      writeIORef (hNeedsRecovery h) False
-      writeIORef (hUncertainSeqs h) S.empty
-      pure True
 
 readKhana :: Hosi -> IO Khana
 readKhana h = do

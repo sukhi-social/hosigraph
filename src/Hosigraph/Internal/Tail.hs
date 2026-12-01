@@ -70,10 +70,10 @@ tailSize = readIORef . tlSize
 openTail :: FilePath -> Bool -> IO TailLog
 openTail dir sync = do
   let path = dir </> tailFile
-  existed <- doesFileExist path
   h <- openBinaryFile path ReadWriteMode
-  -- a new log: its name must be kept too, or a synced write could be lost with the file at a power cut
-  unless existed (syncDir dir) `onException` hClose h
+  -- the log's name must be kept too, or a synced write could be lost with the file at a power cut; synced at every open,
+  -- not only when the file is new, because an open that made it may have died before its sync
+  syncDir dir `onException` hClose h
   size <- hFileSize h
   marked <- (== uuidMark) <$> B.hGet h (B.length uuidMark)
   hSeek h SeekFromEnd 0
