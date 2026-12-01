@@ -115,6 +115,7 @@ config c = do
     ENil                                   -> Right (P.hcKhanaBackend P.defaultConfig)
     EVec [EKw "dtlv-repl", EStr exe]       -> Right (P.KhanaDtlvRepl (T.unpack exe))
     EVec [EKw "jvm", EStr java, EStr jar]  -> Right (P.KhanaDatalevinJvm (T.unpack java) (T.unpack jar))
+    EVec [EKw "racket", EStr dir]          -> Right (P.KhanaRacket (P.racketPathsBundle (T.unpack dir)))
     _                                      -> Left "bad :khana"
   primary <- case field "primary-key" c of
     ENil -> Right Nothing

@@ -177,6 +177,13 @@ C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問�
 Haskell からは、`embed/khana_host.c` の関数を FFI で呼びます(hosigraph の `KhanaRacket` がそうしています)。
 C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
 
+**持ち運べる形。** `scripts/` の二つで、Racket ごと一つのディレクトリにまとめます。
+
+* `scripts/build-pic-racket.sh PREFIX`:Racket CS 8.10 をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。
+* `scripts/bundle-racket.sh PREFIX DIR`:その Racket のブートファイルと collects、同じ Racket でコンパイルした khana-rkt、ストアを `DIR` に集めます(約 80 MB)。中に絶対パスはないので、どこに動かしても使えます。
+
+hosigraph の libhosi は、`:khana [:racket DIR]` でこれを使います(`docs/guide.md` の「In libhosi」)。
+
 ## どう動くか
 
 データの置き方(DOD)を先に決めて、そこから組んでいます。
@@ -239,7 +246,7 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 * **hosigraph とのつなぎ**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。
   * `fulltext` はまだ受けません。
   * 呼び出しは一つずつです。読み手の place はまだ使っていません。
-  * libhosi(C ABI)には入っていません。Ubuntu の `libracketcs.a` は位置独立でないので、共有ライブラリには入れられません。
+  * libhosi(C ABI)には、`-fPIC` で作った Racket となら入ります(`:khana [:racket DIR]`。下の「持ち運べる形」)。Ubuntu の `libracketcs.a` は位置独立でないので入りません。Linux(x86_64)でしか試していません。
 * **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません(place どうしの GC の待ち合わせと見ていますが、測っていません)。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
@@ -273,3 +280,4 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 | `khana/main.rkt` | 外に見せるもの |
 | `embed/` | C に埋め込む例と、Racket を専用のスレッドで動かす `khana_host.c` |
 | `khana/hosi.rkt` | hosigraph の khana がする操作(`khana-op`) |
+| `scripts/` | `-fPIC` の Racket を作る、Racket と khana-rkt を一つのディレクトリにまとめる |

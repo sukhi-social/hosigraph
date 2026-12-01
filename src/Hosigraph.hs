@@ -6,7 +6,7 @@
 module Hosigraph
   ( -- * Opening
     Hosi, HosiConfig(..), PrimaryKey(..), defaultConfig, openHosi, openHosiWith, openHosiShared, closeHosi, withHosi
-  , KhanaRuntime, newKhanaRuntime, closeKhanaRuntime, KhanaBackend(..), RacketPaths(..), racketPathsUnder, racketPathsIn, Tokenizer(..), newKhanaRuntimeWith
+  , KhanaRuntime, newKhanaRuntime, closeKhanaRuntime, KhanaBackend(..), RacketPaths(..), racketPathsUnder, racketPathsIn, racketPathsBundle, Tokenizer(..), newKhanaRuntimeWith
     -- * Public values and references
   , Id(..), Ref(..), RefTarget(..), Value(..), WriteValue(..), Op(..), WriteReport(..)
     -- * Writing
@@ -55,7 +55,7 @@ import qualified Hosigraph.Internal.Raw as Raw
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import qualified Takka.Syntax as Q
 import           Hosigraph.Lru
-import           Hosigraph.Internal.Raw (HosiConfig(..), PrimaryKey(..), KhanaBackend(..), RacketPaths(..), racketPathsUnder, racketPathsIn, Tokenizer(..), KhanaRuntime, HosiError(..), Kind(..), LookupTrace(..), Probe(..), probeSays, Stats(..), BackupDone(..), CleanOptions(..), defaultCleanOptions, CleanReport(..), FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), Month, showMonth, Coverage(..), cvQueryable, BackfillStage(..))
+import           Hosigraph.Internal.Raw (HosiConfig(..), PrimaryKey(..), KhanaBackend(..), RacketPaths(..), racketPathsUnder, racketPathsIn, racketPathsBundle, Tokenizer(..), KhanaRuntime, HosiError(..), Kind(..), LookupTrace(..), Probe(..), probeSays, Stats(..), BackupDone(..), CleanOptions(..), defaultCleanOptions, CleanReport(..), FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), Month, showMonth, Coverage(..), cvQueryable, BackfillStage(..))
 import           Takka.Types (Keyword(..), Schema, ValueType(..), AttrSchema(..), attr, ref, many, identity, uniqueValue, tuple, fulltext)
 import qualified Takka.Types as T
 import           Hosigraph.Internal.Manifest (ChunkEntry(..))

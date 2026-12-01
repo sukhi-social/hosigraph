@@ -239,6 +239,69 @@ jobs:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
 
+  # libhosi with khana-rkt inside it: no other process at all.  A Racket CS built from its source with
+  # -fPIC (Ubuntu's libracketcs.a cannot go into a shared library), kept in the cache once built; khana-rkt
+  # bundled with it (khana-rkt/scripts/bundle-racket.sh); libhosi built with the flag khana-racket and gathered
+  # with what it needs (bundle-libhosi.sh); both moved elsewhere and driven through ctypes.
+  rkt-abi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: cabal-rkt-abi-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}
+          restore-keys: |
+            cabal-rkt-abi-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
+
+      - name: What Racket's build and the bundles want
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblz4-dev libncurses-dev zlib1g-dev patchelf
+
+      - uses: actions/cache@v4
+        id: pic-racket
+        with:
+          path: ~/pic-racket
+          key: pic-racket-8.10-${{ runner.os }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
+
+      - name: Racket CS 8.10, built with -fPIC
+        if: steps.pic-racket.outputs.cache-hit != 'true'
+        run: khana-rkt/scripts/build-pic-racket.sh ~/pic-racket 8.10
+
+      - name: khana-rkt's store, and the Racket bundle
+        run: |
+          cargo build --release --manifest-path khana-rkt/store/Cargo.toml
+          khana-rkt/scripts/bundle-racket.sh ~/pic-racket "$RUNNER_TEMP/ship/racket"
+
+      - name: libhosi, with khana-rkt
+        run: |
+          cabal update
+          cabal build -f khana-racket --extra-include-dirs="$HOME/pic-racket/include/racket" \
+            --extra-lib-dirs="$HOME/pic-racket/lib" hosigraph-abi:flib:hosi
+          lib=$(find dist-newstyle -type f -name 'libhosi.so*' | head -n 1)
+          hosigraph-ex/scripts/bundle-libhosi.sh "$lib" "$RUNNER_TEMP/ship/lib"
+
+      - name: Moved elsewhere, and driven through ctypes
+        run: |
+          mv "$RUNNER_TEMP/ship" "$RUNNER_TEMP/moved"
+          # what the bundles were made from is hidden, so that a path into it would fail here
+          mv ~/pic-racket ~/pic-racket.hidden
+          mv khana-rkt/store/target khana-rkt/store/target.hidden
+          mv khana-rkt/khana khana-rkt/khana.hidden
+          trap 'mv ~/pic-racket.hidden ~/pic-racket; mv khana-rkt/store/target.hidden khana-rkt/store/target; mv khana-rkt/khana.hidden khana-rkt/khana' EXIT
+          python3 -I hosigraph-abi/test/abi_racket.py "$RUNNER_TEMP/moved/lib/libhosi.so" "$RUNNER_TEMP/moved/racket"
+
   # libhosi: the shared library, tried through ctypes with a fake database (no JVM here).
   abi:
     runs-on: ubuntu-24.04
