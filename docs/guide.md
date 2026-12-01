@@ -489,9 +489,10 @@ The numbers are one run on one machine; they say how big a thing is, not how fas
 * **Grouping helps `dtlv exec` (removed) most**, because starting a process is almost all of its time (200 entities: about 180 times faster; 6 queries: about 5 times).
   A JVM call is cheap already (about 50 times; about 2 times).
 * The fsync of the tail log made almost no difference on this Mac (under 0.1 ms; not part of the run above). hosigraph called only `fsync(2)` then,
-  and on macOS that does not wait for the disk write cache. Since 0.3.0-rc.3 it uses `F_FULLFSYNC` on macOS, which does wait; what that costs is not measured.
+  and on macOS that does not wait for the disk write cache. Since 0.3.0-rc.3 it uses `F_FULLFSYNC` on macOS, which does wait. A file system that refuses
+  `F_FULLFSYNC` (some network and FUSE ones) gets plain `fsync`, which does not. What that costs is not measured.
 * **Where the promise ends.** A world's directories, and its `tail.log`, have their names synced at every open, so the first writes of a new world are kept at a
-  power cut. An account that may pass through the directory that holds the world but not read it cannot sync that directory: an existing world still opens
+  power cut, on macOS only where the file system takes `F_FULLFSYNC` (see above). An account that may pass through the directory that holds the world but not read it cannot sync that directory: an existing world still opens
   (the error is let go), and a world it makes there fails to open. If such a world was made anyway (say, by an open that was let go after it made the directory),
   its own name is not known to be on the disk until something that may read the parent syncs it.
 
