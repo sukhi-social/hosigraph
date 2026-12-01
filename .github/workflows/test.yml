@@ -69,10 +69,21 @@ jobs:
             hosigraph-abi:lib:hosigraph-abi hosigraph-abi:exe:hosigraph-abi-gen hosigraph-abi:test:spec \
             hosigraph-abi:flib:hosi
 
+  # Shared between four machines: hosigraph's suite in three (HOSIGRAPH_TEST_SHARD, every third test on
+  # each), and the rest (setu, hosigraph-abi, the generated files and the small-heap run) on the fourth.
   test:
+    name: test (${{ matrix.part }})
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: "hosigraph 1/3", shard: "1/3" }
+          - { part: "hosigraph 2/3", shard: "2/3" }
+          - { part: "hosigraph 3/3", shard: "3/3" }
+          - { part: "setu, abi", shard: "" }
     steps:
       - uses: actions/checkout@v4
 
@@ -112,16 +123,25 @@ jobs:
           cabal build --enable-tests hosigraph takka setu \
             hosigraph-abi:lib:hosigraph-abi hosigraph-abi:exe:hosigraph-abi-gen hosigraph-abi:test:spec
 
+      - name: Test (hosigraph, ${{ matrix.shard }})
+        if: matrix.shard != ''
+        env:
+          HOSIGRAPH_TEST_SHARD: ${{ matrix.shard }}
+        run: cabal test hosigraph:spec --test-show-details=direct
+
       - name: Multi-word search on a small JVM heap
+        if: matrix.shard == ''
         env:
           JAVA_TOOL_OPTIONS: -Xmx512m
           HOSIGRAPH_TEST_ONLY: "words: a search of several words"
         run: cabal test hosigraph:spec --test-show-details=direct
 
-      - name: Test
-        run: cabal test hosigraph:spec setu:spec hosigraph-abi:spec --test-show-details=direct
+      - name: Test (setu, hosigraph-abi)
+        if: matrix.shard == ''
+        run: cabal test setu:spec hosigraph-abi:spec --test-show-details=direct
 
       - name: Are the generated files up to date?
+        if: matrix.shard == ''
         run: cabal run hosigraph-abi:exe:hosigraph-abi-gen -- --check hosigraph-abi/gen
 
   # The same suite on the native khana: one resident `dtlv repl` (KhanaDtlvRepl), no JVM.
@@ -206,13 +226,20 @@ jobs:
 
   # ecto_hosi (ecto_hosi/) against the real thing: the libhosi built above, hosigraph-ex's NIF on it, and
   # Datalevin in a resident JVM.  The adapter's quick run on its in-memory stand-in is ecto-hosi.yml.
+  # Every test there starts a JVM, so one machine is soon full: the tests are shared between four
+  # (`mix test --partitions`), each with its own JVMs.
   ecto:
+    name: ecto (${{ matrix.partition }}/4)
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     # libhosi has not been run on Linux in CI before (see `abi`).  Let it fail without turning the
     # whole run red, until it has been seen green once; then take this line out.
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
 
@@ -265,6 +292,7 @@ jobs:
         env:
           HOSI_REAL: "1"
           HOSI_BUILD: none   # priv/ of hosigraph-ex is already filled in above
+          MIX_TEST_PARTITION: ${{ matrix.partition }}
         run: |
           mix deps.get
-          mix test
+          mix test --partitions 4

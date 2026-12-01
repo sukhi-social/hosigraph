@@ -88,6 +88,7 @@ HOSIGRAPH_DATALEVIN_JAR=/path/to/datalevin-1.2.10-standalone.jar HOSIGRAPH_JAVA=
 
 The same scenarios run on `dtlv`, on the resident `dtlv repl` and on the JVM; the write queue and the regions run on the JVM and on the repl.
 The tests choose the khana themselves. `HOSIGRAPH_TEST_ONLY='[dtlv-repl]'` runs one group (any text in a test's name will do).
+`HOSIGRAPH_TEST_SHARD=2/3` runs a third of them (every third test, from the second): three machines with `1/3`, `2/3` and `3/3` run the whole suite between them, as CI does.
 
 The demo needs the JVM: set `HOSIGRAPH_DATALEVIN_JAR` (and `HOSIGRAPH_JAVA` if `java` is not on your path).
 
