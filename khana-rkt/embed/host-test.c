@@ -51,6 +51,9 @@ int main(int argc, char **argv) {
   uint8_t *out; size_t len;
   if (khr_call("no-such-function", NULL, 0, &out, &len) != -2) { fprintf(stderr, "a missing function was found\n"); failures++; }
   if (khr_start(argv[1], argv[2], argv[3], argv[4], err, sizeof err) != 0) { fprintf(stderr, "a second start failed\n"); failures++; }
+  if (khr_start(argv[1], argv[2], argv[3], "/elsewhere/embed.rkt", err, sizeof err) == 0 || !strstr(err, "already running")) {
+    fprintf(stderr, "a start with another door was not refused: %s\n", err); failures++;
+  }
   dir = argv[5];
   int n = atoi(argv[6]);
   pthread_t ts[64];

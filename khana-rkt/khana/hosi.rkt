@@ -210,14 +210,17 @@
     [(#:copy-to)
      (define path (arg m "path"))
      (define d2 (open-db path (db-schema d) #:ids (db-id-kind d)))
-     (define d3
-       (for/fold ([d2 d2]) ([chunk (in-list (chunks (vector->list (datom-rows d)) 5000))])
-         (tx-report-db-after
-          (transact d2 (for/list ([x (in-list chunk)]
-                                  #:unless (hash-ref (hash-ref (db-schema d) (vector-ref x 1) (hash)) (K "db/tupleAttrs") #f))
-                         (vector (K "db/add") (vector-ref x 0) (vector-ref x 1) (vector-ref x 2)))
-                    #:durable? #t))))
-     (close-db d3)
+     ;; the file is closed however the copy ends (all the db values of one file share it)
+     (dynamic-wind
+      void
+      (lambda ()
+        (for/fold ([d2 d2]) ([chunk (in-list (chunks (vector->list (datom-rows d)) 5000))])
+          (tx-report-db-after
+           (transact d2 (for/list ([x (in-list chunk)]
+                                   #:unless (hash-ref (hash-ref (db-schema d) (vector-ref x 1) (hash)) (K "db/tupleAttrs") #f))
+                          (vector (K "db/add") (vector-ref x 0) (vector-ref x 1) (vector-ref x 2)))
+                     #:durable? #t))))
+      (lambda () (close-db d2)))
      (values d nil)]
     [else (error 'hosi "not a write: ~a" (edn->string (arg m "op" #f)))]))
 

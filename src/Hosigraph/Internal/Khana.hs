@@ -124,7 +124,7 @@ data Khana = DtlvKhana Dtlv | RacketKhana Rkt
 -- | A view of the same connection used only for replaying historical facts.
 forReplay :: Bool -> Khana -> Khana
 forReplay legacy (DtlvKhana d) = DtlvKhana d { dtlvReplay = Just legacy }
-forReplay _ k = k
+forReplay legacy (RacketKhana r) = RacketKhana r { rktReplay = Just legacy }
 
 -- | Entity 1 is reserved for the khana's own bookkeeping.  Real ids are time-based and
 -- start at 2^21, so they cannot collide with it.

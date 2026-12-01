@@ -19,10 +19,14 @@ run: embed-demo
 	rm -f /tmp/khana-embed-demo.redb
 
 # khana_host (a thread of its own for Racket) called from 8 threads at once
-host-test: host-test.c khana_host.c khana_host.h
+# (the program is host-test-bin; host-test runs it, every time it is asked)
+host-test-bin: host-test.c khana_host.c khana_host.h
 	$(CC) -O2 -o $@ host-test.c khana_host.c -I$(RACKET_INCLUDE) $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
-	raco make ../khana/embed.rkt
-	./host-test $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp 8
 
+host-test: host-test-bin
+	raco make ../khana/embed.rkt
+	./host-test-bin $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp 8
+
+.PHONY: run host-test clean
 clean:
-	rm -f embed-demo host-test
+	rm -f embed-demo host-test-bin

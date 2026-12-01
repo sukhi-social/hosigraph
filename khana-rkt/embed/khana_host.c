@@ -128,10 +128,15 @@ static int readable(const char *dir, const char *file) {
   return access(p, R_OK) == 0;
 }
 
+/* the paths Racket was started with are these */
+static int same_place(const char *boot_dir, const char *collects_dir, const char *config_dir, const char *embed_rkt) {
+  return strcmp(where.boot_dir, boot_dir) == 0 && strcmp(where.collects_dir, collects_dir) == 0
+      && strcmp(where.config_dir, config_dir) == 0 && strcmp(where.embed_rkt, embed_rkt) == 0;
+}
+
 int khr_start(const char *boot_dir, const char *collects_dir, const char *config_dir,
               const char *embed_rkt, char *err, size_t err_len) {
   pthread_mutex_lock(&lock);
-  if (state == 2) { pthread_mutex_unlock(&lock); return 0; }
   if (state == 0) {
     /* what booting would die of, said here instead */
     const char *missing = NULL;
@@ -162,7 +167,15 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
   }
   while (state == 1) pthread_cond_wait(&changed, &lock);
   int r = state == 2 ? 0 : -1;
-  if (r && err && err_len) snprintf(err, err_len, "%s", start_error);
+  if (r) {
+    if (err && err_len) snprintf(err, err_len, "%s", start_error);
+  } else if (!same_place(boot_dir, collects_dir, config_dir, embed_rkt)) {
+    /* one Racket for the process, and it stays: a start that asks for another one is refused, not given this one */
+    r = -1;
+    if (err && err_len)
+      snprintf(err, err_len, "khana host: Racket is already running in this process with other paths (boot %s, door %s); "
+               "there is one Racket for the process, and it is not started again", where.boot_dir, where.embed_rkt);
+  }
   pthread_mutex_unlock(&lock);
   return r;
 }

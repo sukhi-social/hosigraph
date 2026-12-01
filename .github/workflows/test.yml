@@ -190,12 +190,10 @@ jobs:
 
   # The same suite on khana-rkt inside the process (KhanaRacket): Racket CS linked in (Ubuntu's racket package has
   # libracketcs.a and its headers), khana-rkt's store built with cargo.  The flag is off in every other job.
-  # It has not run in CI before: let it fail without turning the run red until it has been green once.
   rkt:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 

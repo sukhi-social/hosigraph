@@ -38,7 +38,9 @@ typedef struct {
 #define KHR_BYTES(b, n) ((khr_arg){ KHR_ARG_BYTES, 0, (const uint8_t *)(b), (size_t)(n) })
 
 /* Boot Racket on a new thread and load the door.  0: ready (also when it was
- * started before); otherwise the reason is in err.  boot_dir holds
+ * started before with the same paths); otherwise the reason is in err.  There
+ * is one Racket for the process and it is never stopped: a start with other
+ * paths is refused (-1), as is a start after one that failed.  boot_dir holds
  * petite.boot, scheme.boot and racket.boot. */
 int khr_start(const char *boot_dir, const char *collects_dir, const char *config_dir,
               const char *embed_rkt, char *err, size_t err_len);

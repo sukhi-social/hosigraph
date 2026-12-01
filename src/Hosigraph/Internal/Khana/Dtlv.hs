@@ -32,7 +32,7 @@ module Hosigraph.Internal.Khana.Dtlv
     -- * Text we send and read (pure; exposed for the tests)
   , ednStr, ednKw, ednVal, schemaEdn, tameEdn
     -- * Shared with the other backends
-  , shapeRows, pulled, wrongType
+  , shapeRows, pulled, wrongType, legacyCoercion
   , QueryFastPath(..), queryFastPath
   ) where
 

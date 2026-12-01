@@ -23,7 +23,7 @@
 module Hosigraph.Internal.Khana.Racket
   ( RacketPaths(..), racketPathsUnder, racketPathsIn, RacketError(..), racketAvailable
   , startRacket
-  , Rkt, rktSchema, openRkt, closeRkt
+  , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
   , rktHighest, rktHighestIn, rktLookupValues, rktQueryCells, rktQueryMany, rktRetractRanges, rktCompactTo
     -- * Text we send (pure; for the tests)
@@ -51,7 +51,8 @@ import           Foreign.C.Types
 import           Takka.Edn
 import           Takka.Syntax (Cell(..), Input(..), Query(..), parseQuery)
 import           Takka.Types
-import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), ednStr, ednKw, ednVal, shapeRows, pulled, wrongType)
+import           Hosigraph.Internal.Event (HosiError(SchemaRefused))
+import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), ednStr, ednKw, ednVal, shapeRows, pulled, wrongType, legacyCoercion)
 
 -- | Where Racket's own files are, and khana-rkt's door.
 data RacketPaths = RacketPaths
@@ -80,8 +81,9 @@ instance Show RacketError where show (RacketError s) = s
 
 instance Exception RacketError
 
--- | An open khana of khana-rkt: its handle, and the schema it was opened with.
-data Rkt = Rkt { rktHandle :: !Int, rktSchema :: Schema }
+-- | An open khana of khana-rkt: its handle, the schema it was opened with, and, while history is folded in, whether
+-- the world asked for legacy replay ('Hosigraph.Internal.Khana.forReplay'; 'Nothing' for an ordinary write).
+data Rkt = Rkt { rktHandle :: !Int, rktSchema :: Schema, rktReplay :: Maybe Bool }
 
 -- ---------------------------------------------------------------------------
 -- The host (khana_host.c)
@@ -238,7 +240,7 @@ openRkt dir schema = do
   e <- answerOf "khana-open-file" =<< call "khana-open-file"
          [ABytes (TE.encodeUtf8 (T.pack path)), ABytes (TE.encodeUtf8 (rktSchemaEdn schema)), ABytes "long", AInt 0]
   case e of
-    EInt h -> pure (Rkt (fromInteger h) schema)
+    EInt h -> pure (Rkt (fromInteger h) schema Nothing)
     _      -> bad ("a handle: " ++ T.unpack (renderEdn e))
 
 closeRkt :: Rkt -> IO ()
@@ -253,7 +255,16 @@ closeRkt r = void (answerOf "khana-close" =<< call "khana-close" [AInt (fromInte
 rktTransact :: Rkt -> [DtlvOp] -> IO ()
 rktTransact _ [] = pure ()
 rktTransact r ops = do
-  forM_ ops $ \o -> forM_ (wrongType (rktSchema r) o) (throwIO . RacketError)
+  forM_ ops $ \o -> forM_ (wrongType (rktSchema r) o) $ \msg ->
+    case (rktReplay r, legacyCoercion (rktSchema r) o) of
+      -- Folding history, a value of the coercions that worlds before rc.2 hold is a refusal of the schema, never of
+      -- the batch: it must not be taken for a refused write and cut from the log.  With legacy replay, Datalevin
+      -- coerces it; khana-rkt does not (yet), so the world is recovered with a Datalevin backend.
+      (Just True, True)  -> throwIO (SchemaRefused (msg ++ ". KhanaRacket does not replay the coercions of a pre-rc.2 world (hcLegacyReplay): "
+                                                    ++ "recover it with a Datalevin backend (KhanaDtlvRepl or KhanaDatalevinJvm), then open it with KhanaRacket."))
+      (Just False, True) -> throwIO (SchemaRefused (msg ++ ". For a pre-rc.2 world, back it up and reopen a copy with its original schema "
+                                                    ++ "and legacy replay enabled (hcLegacyReplay = True), with a Datalevin backend: KhanaRacket does not replay those coercions."))
+      _                  -> throwIO (RacketError msg)
   forms <- mapM opText ops
   void (op r ("{:op :transact :ops [" <> T.unwords forms <> "]}"))
 

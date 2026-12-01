@@ -174,7 +174,7 @@ C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問�
 
 `embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`。Ubuntu の `racket` と `liblz4-dev` で確かめました)。
 1 回の問いは、C から呼んで **56〜74 µs** でした(2 回測って)。いまの JVM の khana へのパイプの往復は約 100 µs、`dtlv` は 2〜6 ms です。
-Haskell からは、同じ関数を FFI で呼べば入ります(hosigraph にはまだつないでいません)。
+Haskell からは、`embed/khana_host.c` の関数を FFI で呼びます(hosigraph の `KhanaRacket` がそうしています)。
 C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
 
 ## どう動くか
