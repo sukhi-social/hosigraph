@@ -3706,6 +3706,7 @@ hosiTests be =
                 Nothing -> pure n
                 Just st -> do
                   checkEq "steps come in order" n (bfIndex st)
+                  checkEq "the facts held count the writes folded in too" (bfFactsHeld st) . length =<< khanaDatoms k
                   loop (n + 1)
         nSteps <- loop 0
         check "there was more than one step" (nSteps > 2)

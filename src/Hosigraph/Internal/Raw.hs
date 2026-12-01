@@ -1573,7 +1573,7 @@ data LiveState = LiveState
   , lsNext     :: !Int                -- ^ the index of the next step
   , lsCount    :: !Int
   , lsEvents   :: !Int                -- ^ events read from the past (the writes folded in are not counted)
-  , lsFacts    :: !Int                -- ^ facts the reading put in
+  , lsFacts    :: !Int                -- ^ facts in the khana after the last step (what the reading put in, and the writes folded in)
   , lsMirrored :: !Word64             -- ^ every event up to this seq is in the khana, or in the part of the plan still to read
   , lsOutside  :: !Bool               -- ^ an event of an entity created before the month was left out: this khana is not the world's
   , lsBroken   :: Maybe String        -- ^ folding a write into it failed: it can be read, but it is not taken any further
@@ -1593,17 +1593,20 @@ startLiveBackfill h since = E.withEventsLock (hEvents h) $ do
   forM_ running $ \_ -> throwIO (BadArgument "startLiveBackfill: a live backfill is under way already; swap it in or let it go first")
   ensureKhanaLocked h
   let dir = liveBackfillDir h
-  removePathForcibly dir
-  conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h)
-  (do plan <- E.backPlan (hEvents h) since
+  -- masked: the hold and the registration are taken together, after the last thing that can fail, so an exception
+  -- (a cancel too) either leaves neither taken, or comes after both, when the backfill is the caller's to let go of
+  mask $ \restore -> do
+    conn <- restore (removePathForcibly dir >> openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h))
+    lb <- restore (do
+      plan <- E.backPlan (hEvents h) since
       st <- newIORef LiveState
         { lsBack = emptyBack, lsTail = Just (E.bpTail plan), lsGroups = E.bpGroups plan, lsLeft = E.bpLeft plan
         , lsNext = 0, lsCount = 1 + length (E.bpGroups plan), lsEvents = 0, lsFacts = 0
         , lsMirrored = E.bpLastSeq plan, lsOutside = E.bpOutside plan, lsBroken = Nothing, lsOpen = True }
-      let lb = LiveBackfill h conn since st
-      E.holdChunks (hEvents h)
-      writeIORef (hLive h) (Just lb)
-      pure lb) `onException` (closeKhana conn >> removePathForcibly dir)
+      pure (LiveBackfill h conn since st)) `onException` (closeKhana conn >> removePathForcibly dir)
+    E.holdChunks (hEvents h)            -- neither can be interrupted: no exception comes between them
+    writeIORef (hLive h) (Just lb)
+    pure lb
 
 -- | The khana of a live backfill, to read ('khanaEntity', 'khanaQuery', ... of "Hosigraph.Internal.Khana").  It is closed
 -- when the backfill is swapped in or let go of.
@@ -1630,7 +1633,9 @@ liveBackfillStep lb = E.withEventsLock (hEvents h) $ do
     Just (evs, st1) -> do
       let (facts, b') = backStep (hSchema h) (lsBack st1) evs
       applyFacts 2000 (forReplay (hcLegacyReplay (hCfg h)) (lbKhana lb)) facts
-      let st2 = st1 { lsBack = b', lsNext = lsNext st1 + 1, lsEvents = lsEvents st1 + length evs, lsFacts = lsFacts st1 + length facts }
+      -- the facts held are counted in the khana: the writes folded in since put facts in, and took some out
+      (_, held) <- khanaFoldedAndCount (lbKhana lb)
+      let st2 = st1 { lsBack = b', lsNext = lsNext st1 + 1, lsEvents = lsEvents st1 + length evs, lsFacts = fromIntegral held }
       writeIORef (lbState lb) st2
       pure (Just (stageOf lb st2))
   where h = lbHosi lb
