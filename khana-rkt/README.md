@@ -40,6 +40,38 @@ Racket 8.10 以上。
 * クエリの中では `uuid-ms`(作られたミリ秒)、`uuidv7-floor` / `uuidv7-ceiling`(あるミリ秒の最小・最大の ID)が使えます。たとえば「この 1 分で作られたもの」は `[(uuidv7-floor ?since) ?lo] [(>= ?e ?lo)]` です。
 * UUID は 128 ビットの数として持ち、ハッシュは作るときに一度だけ計算します。整数 ID とくらべて、書き込みで 1.4 倍、読みでは同じくらいです(下の表)。
 
+## ディスクに置く
+
+「いま」が RAM に収まらなくてもよいように、索引を redb のファイルに置けます。問いの書き方も答えも、メモリのときと同じです。
+
+```racket
+(define db (open-db "/var/lib/khana/now.redb" ap-schema))     ; なければ作る。スキーマと ID の種類はファイルが覚える
+(define r (transact db tx #:seq 4211))                          ; 一つの redb トランザクション。seq もいっしょに確定する
+(define db2 (tx-report-db-after r))
+(home db2 ap-rules me)   ; 上で prepare した問い
+(db-seq db2)       ; => 4211  開きなおしたら、ここからテールログを重ねる
+(db-sync! db2)     ; fsync。ふだんの書き込みは fsync しない(落ちても壊れず、最後の数件を失うだけ)
+(db-verify db2)    ; 全部のレコードを読んで確かめる
+(close-db db2)
+```
+
+* **索引**:`eav` は `[e][属性][値]`、`ave` は `[属性][値][e]` のキーです。値は `value-compare` と同じ順に並ぶバイト列にしてあるので(`khana/codec.rkt`)、範囲の比較も、`:order-by` で順に読んで止まる道も、そのまま redb の範囲読みになります。属性ごとの件数(プランナが使う)も、同じトランザクションで持ちます。
+* **db は値のまま**:db の値は redb の読みスナップショットを持ちます。古い db の値は、後で書かれたものを見ません。書けるのは一番新しい db だけです(ディスクの khana は前にしか進みません)。
+* **メモリに置くもの**:属性の一覧と、読んだものの小さなキャッシュ(エンティティ、値ごとのエンティティ、件数。10 万件を超えたら捨てる)だけです。`transact` は、触ったエンティティだけを読み込んで変え、差分を書きます。
+* **壊れたら**:読むたびのチェックサムで気づき、`exn:khana-store`(`'corrupted`)になります。khana はイベントから作り直せばよい、という前提です。
+
+10 万件の投稿で(`racket bench-sns.rkt --disk`、キャッシュに載った状態は 5 回の中央値):
+
+| | メモリ | ディスク | ディスク、開いた直後の 1 回目 |
+|---|---|---|---|
+| ホーム、新しい 20 件 | 3.9 ms | 4.9 ms | 24 ms |
+| ホーム、次のページ | 3.8 ms | 5.0 ms | 29 ms |
+| ある人の新しい 20 件 | 0.1 ms | 0.2 ms | 0.3 ms |
+| サーバー全体の新しい 20 件 | 0.1 ms | 0.2 ms | 0.2 ms |
+| 書き込み(2,000 人、20 万フォロー、10 万投稿) | 4.2 s | 11.8 s | |
+
+「開いた直後」は khana のキャッシュが空の状態で、OS のページキャッシュには載っています。RAM を超えてディスクから読むときの速さは、まだ測っていません。
+
 ## ActivityPub と Matrix
 
 `khana/vocab/` に、それぞれのスキーマ、毎回の問いのためのルール、受けとった JSON をトランザクションにする関数があります。
@@ -141,8 +173,9 @@ C から持つ Racket の値は、GC で動くので `Slock_object` で止めて
 ```sh
 raco test tests/              # エンジン(transact、範囲、順に読む道、UUIDv7 …)と、ActivityPub・Matrix の語彙
 racket conformance/run.rkt    # クエリ言語の意味:120 の問いと、決めてある答え
+racket conformance/run.rkt --disk   # 同じ 120 問を、ディスクに置いた db で
 racket bench.rkt              # 上の表
-racket bench-sns.rkt          # タイムラインの表
+racket bench-sns.rkt          # タイムラインの表(--disk でディスクに置いて)
 racket bench-vs-datalevin.rkt PATH/dtlv   # 同じデータと同じ問いを、Datalevin の dtlv repl でも
 make -C embed run             # C に埋め込んで呼ぶ
 ```
@@ -153,7 +186,7 @@ make -C embed run             # C に埋め込んで呼ぶ
 ## まだないもの
 
 * **hosigraph とのつなぎ**:イベント(seq つきの Create/Delete)から畳む書き込み口、テールログを重ねて読むこと、Haskell からの FFI。埋め込みは C までです。
-* **永続化**:エンジンはまだメモリの中の索引で動きます。ディスクの下地は redb に決め、読むたびにチェックサムを確かめる層(`store/`、Racket からは `khana/redb.rkt`)まではできています。エンジンの索引をそこへ移すのはこれからです(比べた記録は `storage-eval/`)。
+* **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。C の入口(`khana/embed.rkt`)はまだメモリの db だけです。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。
 * **全文検索**:BM25 で、ストップワードや語幹の処理、日本語・韓国語の分かち書きはありません(hosigraph の tokenizer をつなぐ予定の場所です)。
 * **プランナ**:貪欲に一つずつ選ぶだけです。AEV(エンティティ順の索引)とマージ join もありません。
@@ -166,8 +199,10 @@ make -C embed run             # C に埋め込んで呼ぶ
 |---|---|
 | `khana/edn.rkt` | EDN の読み書き(`#:ns{…}` も)、値の全順序、UUID |
 | `khana/id.rkt` | UUIDv7 を作る、時刻を読む |
-| `khana/store.rkt` | 索引、スキーマ、`transact`、全文検索 |
-| `khana/sorted.rkt` | ソートされた AVE(平たい配列と差分) |
+| `khana/store.rkt` | 索引、スキーマ、`transact`、全文検索。メモリとディスクの両方 |
+| `khana/sorted.rkt` | ソートされた AVE(平たい配列と差分)、メモリの db のため |
+| `khana/disk.rkt` | ディスクの db:スナップショットから読む、キャッシュ |
+| `khana/codec.rkt` | 値を、順番を保ったバイト列に |
 | `khana/parse.rkt` | クエリとルールを EDN から読みとる |
 | `khana/engine.rkt` | 関係(列と行)、プランナ、範囲、順に読む道、ルールの表、集約、`prepare` |
 | `khana/builtins.rkt` | クエリから呼べる関数 |
@@ -175,7 +210,7 @@ make -C embed run             # C に埋め込んで呼ぶ
 | `khana/vocab/activitypub.rkt` | ActivityPub のスキーマ、ルール、JSON から |
 | `khana/vocab/matrix.rkt` | Matrix のスキーマ、ルール、JSON から |
 | `khana/embed.rkt` | 埋め込むホストのための入口 |
-| `khana/redb.rkt` | ディスクの索引(redb)を Racket から |
+| `khana/redb.rkt` | redb の層を Racket から(書き込み、スナップショット) |
 | `store/` | redb を包む Rust の層:読むたびのチェックサム、順番と範囲の確認、表ごとの要約、panic を捕まえる |
 | `storage-eval/` | LMDB 1.0、libmdbx、redb、独自 mmap をくらべた記録 |
 | `khana/main.rkt` | 外に見せるもの |

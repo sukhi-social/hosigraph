@@ -2,14 +2,15 @@
 ;; The meaning of the query language, pinned: 120 queries over a small world,
 ;; and the answers they must give.
 ;;
-;;   racket conformance/run.rkt
+;;   racket conformance/run.rkt          the db in memory
+;;   racket conformance/run.rkt --disk   the same db on disk (redb, through store/)
 ;;
 ;; The answers in expected.edn were taken, on 2026-12-01, from Datalevin
 ;; (dtlv 1.2.11), so that khana's Datalog means the same, and are kept as
 ;; khana's own.  A new query gets its answer written into expected.edn by
 ;; hand, after checking it.  An entry with :diverges carries khana's answer
 ;; where it chose differently, with the reason.
-(require racket/list racket/set racket/match
+(require racket/list racket/set racket/match racket/file
          racket/runtime-path racket/string racket/math
          "../khana/main.rkt" (only-in "../khana/parse.rkt" query-find-spec))
 
@@ -44,9 +45,17 @@
   (define c (canon v))
   (if (and (not ordered?) (memq spec '(rel coll)) (list? c)) (sort-values c) c))
 
-(define (compare-all)
+(define (compare-all [disk? #f])
   (define expected (for/hash ([r (vector->list (read-file "expected.edn"))]) (values (get r "id") r)))
-  (define d (db-with (empty-db (read-file "schema.edn") #:ids (quote long)) (vector->list (read-file "data.edn"))))
+  (define data (vector->list (read-file "data.edn")))
+  (define d
+    (cond
+      [disk?
+       (define path (make-temporary-file "khana-conformance-~a.redb"))
+       (delete-file path)
+       (plumber-add-flush! (current-plumber) (lambda (_) (when (file-exists? path) (delete-file path))))
+       (db-with (open-db (path->string path) (read-file "schema.edn") #:ids 'long) data)]
+      [else (db-with (empty-db (read-file "schema.edn") #:ids (quote long)) data)]))
   (define fails 0)
   (define n 0)
   (for ([e (entries)])
@@ -85,4 +94,5 @@
 (module+ main
   (match (current-command-line-arguments)
     [(vector) (compare-all)]
-    [_ (displayln "usage: racket conformance/run.rkt")]))
+    [(vector "--disk") (compare-all #t)]
+    [_ (displayln "usage: racket conformance/run.rkt [--disk]")]))

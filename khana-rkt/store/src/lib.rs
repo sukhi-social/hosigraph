@@ -17,7 +17,9 @@
 //! * notes when redb ran its repair on open, so the caller can verify all.
 //!
 //! Keys and values are bytes; what they mean is khana-rkt's business.
-use redb::{Builder, Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
+           TableDefinition, TableHandle};
+use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::ops::Bound;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -227,43 +229,29 @@ impl Store {
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(vec![]),
             Err(e) => return Err(from_redb(e)),
         };
-        let lob = match lo { Some(k) => Bound::Included(k), None => Bound::Unbounded };
-        let hib = match hi { Some(k) => Bound::Excluded(k), None => Bound::Unbounded };
-        let range = t.range((lob, hib)).map_err(from_redb)?;
-        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut take = |item: Result<(redb::AccessGuard<&[u8]>, redb::AccessGuard<&[u8]>), redb::StorageError>|
-                        -> Result<bool, Fail> {
-            let (k, v) = item.map_err(from_redb)?;
-            let key = k.value();
-            if lo.is_some_and(|l| key < l) || hi.is_some_and(|h| key >= h) {
-                return Err(Fail::Corrupted(format!("a key outside the range came back from {table}")));
-            }
-            if let Some((prev, _)) = out.last() {
-                let ordered = if reverse { key < prev.as_slice() } else { key > prev.as_slice() };
-                if !ordered {
-                    return Err(Fail::Corrupted(format!("keys out of order in {table}")));
-                }
-            }
-            let (_, value) = unwrap(table, key, v.value())?;
-            out.push((key.to_vec(), value.to_vec()));
-            Ok(out.len() < limit)
-        };
-        if reverse {
-            for item in range.rev() { if !take(item)? { break; } }
-        } else {
-            for item in range { if !take(item)? { break; } }
-        }
+        let mut out = Vec::new();
+        range_in(&t, table, lo, hi, reverse, limit, &mut |k, v| out.push((k.to_vec(), v.to_vec())))?;
         Ok(out)
     }
 
+    /// A snapshot: what is committed now, read for as long as it is kept, while
+    /// writes go on.
+    pub fn snapshot(&self) -> Result<Snapshot, Fail> {
+        Ok(Snapshot { tx: self.db.begin_read().map_err(from_redb)?, tables: Mutex::new(HashMap::new()),
+                      last_error: Mutex::new(CString::default()) })
+    }
+
     /// redb's check_integrity, then every record of every table read and
-    /// checked, and the counts and sums held up against the digests.
-    pub fn verify(&mut self) -> Result<u64, Fail> {
-        match self.db.check_integrity() {
-            Ok(true) => {}
+    /// checked, and the counts and sums held up against the digests.  redb
+    /// cannot check its own structure while a snapshot is open; then only the
+    /// records are checked, and the second result is false.
+    pub fn verify(&mut self) -> Result<(u64, bool), Fail> {
+        let whole = match self.db.check_integrity() {
+            Ok(true) => true,
             Ok(false) => return Err(Fail::Corrupted("check_integrity repaired the file".into())),
+            Err(redb::DatabaseError::TransactionInProgress) => false,
             Err(e) => return Err(from_redb(e)),
-        }
+        };
         let tx = self.db.begin_read().map_err(from_redb)?;
         let digests = match tx.open_table(DIGESTS) {
             Ok(t) => Some(t),
@@ -302,7 +290,126 @@ impl Store {
             }
             total += count;
         }
-        Ok(total)
+        Ok((total, whole))
+    }
+}
+
+type Table = ReadOnlyTable<&'static [u8], &'static [u8]>;
+
+/// Records with lo <= key < hi, checked (checksum, order, bounds), given to
+/// `each` until `limit` of them.
+fn range_in<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    t: &T, table: &str, lo: Option<&[u8]>, hi: Option<&[u8]>, reverse: bool, limit: usize,
+    each: &mut dyn FnMut(&[u8], &[u8])) -> Result<usize, Fail> {
+    let lob = match lo { Some(k) => Bound::Included(k), None => Bound::Unbounded };
+    let hib = match hi { Some(k) => Bound::Excluded(k), None => Bound::Unbounded };
+    let range = t.range((lob, hib)).map_err(from_redb)?;
+    let mut prev: Vec<u8> = Vec::new();
+    let mut n = 0usize;
+    let mut take = |item: Result<(redb::AccessGuard<&[u8]>, redb::AccessGuard<&[u8]>), redb::StorageError>|
+                    -> Result<bool, Fail> {
+        let (k, v) = item.map_err(from_redb)?;
+        let key = k.value();
+        if lo.is_some_and(|l| key < l) || hi.is_some_and(|h| key >= h) {
+            return Err(Fail::Corrupted(format!("a key outside the range came back from {table}")));
+        }
+        if n > 0 {
+            let ordered = if reverse { key < prev.as_slice() } else { key > prev.as_slice() };
+            if !ordered {
+                return Err(Fail::Corrupted(format!("keys out of order in {table}")));
+            }
+        }
+        let (_, value) = unwrap(table, key, v.value())?;
+        each(key, value);
+        prev.clear();
+        prev.extend_from_slice(key);
+        n += 1;
+        Ok(n < limit)
+    };
+    if reverse {
+        for item in range.rev() { if !take(item)? { break; } }
+    } else {
+        for item in range { if !take(item)? { break; } }
+    }
+    Ok(n)
+}
+
+/// A read snapshot (a redb read transaction), with its tables opened once.
+pub struct Snapshot {
+    tx: ReadTransaction,
+    tables: Mutex<HashMap<String, Option<std::sync::Arc<Table>>>>,
+    last_error: Mutex<CString>,
+}
+
+impl Snapshot {
+    fn table(&self, name: &str) -> Result<Option<std::sync::Arc<Table>>, Fail> {
+        check_table_name(name)?;
+        let mut tables = self.tables.lock().map_err(|_| Fail::Error("snapshot lock".into()))?;
+        if let Some(t) = tables.get(name) {
+            return Ok(t.clone());
+        }
+        let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new(name);
+        let t = match self.tx.open_table(def) {
+            Ok(t) => Some(std::sync::Arc::new(t)),
+            Err(redb::TableError::TableDoesNotExist(_)) => None,
+            Err(e) => return Err(from_redb(e)),
+        };
+        tables.insert(name.to_string(), t.clone());
+        Ok(t)
+    }
+
+    pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, Fail> {
+        let Some(t) = self.table(table)? else { return Ok(None) };
+        let found = match t.get(key).map_err(from_redb)? {
+            Some(g) => Some(unwrap(table, key, g.value())?.1.to_vec()),
+            None => None,
+        };
+        Ok(found)
+    }
+
+    /// Records with lo <= key < hi, packed for the C side.
+    pub fn range_packed(&self, table: &str, lo: Option<&[u8]>, hi: Option<&[u8]>, reverse: bool, limit: usize)
+                        -> Result<Vec<u8>, Fail> {
+        let mut buf = Vec::new();
+        if let Some(t) = self.table(table)? {
+            range_in(t.as_ref(), table, lo, hi, reverse, limit, &mut |k, v| {
+                buf.extend_from_slice(&(k.len() as u32).to_le_bytes());
+                buf.extend_from_slice(k);
+                buf.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                buf.extend_from_slice(v);
+            })?;
+        }
+        Ok(buf)
+    }
+
+    /// For each prefix, is there a key that starts with it?
+    pub fn exists_many(&self, table: &str, prefixes: &[&[u8]]) -> Result<Vec<u8>, Fail> {
+        let Some(t) = self.table(table)? else { return Ok(vec![0; prefixes.len()]) };
+        let mut out = Vec::with_capacity(prefixes.len());
+        for p in prefixes {
+            let mut found = 0u8;
+            if let Some(item) = t.range((Bound::Included(*p), Bound::Unbounded)).map_err(from_redb)?.next() {
+                let (k, _) = item.map_err(from_redb)?;
+                if k.value().starts_with(p) { found = 1; }
+            }
+            out.push(found);
+        }
+        Ok(out)
+    }
+
+    /// How many keys lo <= key < hi, counting no further than `cap` (for
+    /// estimates: the records are not checked).
+    pub fn count(&self, table: &str, lo: Option<&[u8]>, hi: Option<&[u8]>, cap: u64) -> Result<u64, Fail> {
+        let Some(t) = self.table(table)? else { return Ok(0) };
+        let lob = match lo { Some(k) => Bound::Included(k), None => Bound::Unbounded };
+        let hib = match hi { Some(k) => Bound::Excluded(k), None => Bound::Unbounded };
+        let mut n = 0u64;
+        for item in t.range((lob, hib)).map_err(from_redb)? {
+            item.map_err(from_redb)?;
+            n += 1;
+            if n >= cap { break; }
+        }
+        Ok(n)
     }
 }
 
@@ -315,6 +422,10 @@ impl Store {
 //                [u32 LE key length][key] and, for a put, [u32 LE value length][value].
 
 fn guard<F: FnOnce() -> Result<i32, Fail>>(store: Option<&Store>, f: F) -> i32 {
+    guard_into(store.map(|s| &s.last_error), f)
+}
+
+fn guard_into<F: FnOnce() -> Result<i32, Fail>>(slot: Option<&Mutex<CString>>, f: F) -> i32 {
     let r = catch_unwind(AssertUnwindSafe(f));
     let (code, msg) = match r {
         Ok(Ok(code)) => return code,
@@ -326,8 +437,8 @@ fn guard<F: FnOnce() -> Result<i32, Fail>>(store: Option<&Store>, f: F) -> i32 {
             (KHS_PANIC, format!("redb panicked (taken as damage): {what}"))
         }
     };
-    if let Some(s) = store {
-        if let Ok(mut e) = s.last_error.lock() {
+    if let Some(s) = slot {
+        if let Ok(mut e) = s.lock() {
             *e = CString::new(msg.replace('\0', " ")).unwrap_or_default();
         }
     }
@@ -474,19 +585,114 @@ pub extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
     })
 }
 
-/// Verify everything (see Store::verify); `*records` is how many were read.
+/// Verify everything (see Store::verify); `*records` is how many were read,
+/// `*whole` 1 when redb's own check ran too.
 #[no_mangle]
-pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64) -> i32 {
+pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
     let store = unsafe { &mut *s };
     let code = {
         let p = store as *mut Store;
         guard(Some(unsafe { &*p }), || {
-            let n = unsafe { &mut *p }.verify()?;
-            unsafe { *records = n };
+            let (n, w) = unsafe { &mut *p }.verify()?;
+            unsafe { *records = n; *whole = w as i32 };
             Ok(KHS_OK)
         })
     };
     code
+}
+
+/// prefixes: [u32 LE length][bytes] …; out: one byte per prefix, 1 when some
+/// key starts with it.
+#[no_mangle]
+pub extern "C" fn khs_snap_exists(p: *mut Snapshot, table: *const u8, table_len: usize,
+                                  prefixes: *const u8, prefixes_len: usize, out: *mut u8, n: usize) -> i32 {
+    let snap = unsafe { &*p };
+    guard_into(Some(&snap.last_error), || {
+        let t = std::str::from_utf8(unsafe { slice(table, table_len) }).map_err(|_| Fail::BadArg("table".into()))?;
+        let b = unsafe { slice(prefixes, prefixes_len) };
+        let mut ps = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < b.len() {
+            let l = u32::from_le_bytes(b.get(i..i + 4).ok_or(Fail::BadArg("prefixes".into()))?.try_into().unwrap()) as usize;
+            ps.push(b.get(i + 4..i + 4 + l).ok_or(Fail::BadArg("prefixes".into()))?);
+            i += 4 + l;
+        }
+        if ps.len() != n { return Err(Fail::BadArg("prefix count".into())); }
+        let found = snap.exists_many(t, &ps)?;
+        unsafe { std::ptr::copy_nonoverlapping(found.as_ptr(), out, n) };
+        Ok(KHS_OK)
+    })
+}
+
+/// A snapshot of what is committed now; freed with khs_snapshot_close.
+#[no_mangle]
+pub extern "C" fn khs_snapshot(s: *mut Store, out: *mut *mut Snapshot) -> i32 {
+    let store = unsafe { &*s };
+    guard(Some(store), || {
+        let snap = store.snapshot()?;
+        unsafe { *out = Box::into_raw(Box::new(snap)) };
+        Ok(KHS_OK)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn khs_snapshot_close(p: *mut Snapshot) {
+    if !p.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(p)) }));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn khs_snapshot_last_error(p: *const Snapshot) -> *const c_char {
+    let snap = unsafe { &*p };
+    match snap.last_error.lock() {
+        Ok(e) => e.as_ptr(),
+        Err(_) => std::ptr::null(),
+    }
+}
+
+unsafe fn bound<'a>(p: *const u8, n: usize) -> Option<&'a [u8]> {
+    if n == usize::MAX { None } else { Some(slice(p, n)) }
+}
+
+#[no_mangle]
+pub extern "C" fn khs_snap_get(p: *mut Snapshot, table: *const u8, table_len: usize, key: *const u8, key_len: usize,
+                               out: *mut *mut u8, out_len: *mut usize) -> i32 {
+    let snap = unsafe { &*p };
+    guard_into(Some(&snap.last_error), || {
+        let t = std::str::from_utf8(unsafe { slice(table, table_len) }).map_err(|_| Fail::BadArg("table".into()))?;
+        match snap.get(t, unsafe { slice(key, key_len) })? {
+            Some(v) => { give(v, out, out_len); Ok(KHS_OK) }
+            None => Ok(KHS_NOT_FOUND),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn khs_snap_range(p: *mut Snapshot, table: *const u8, table_len: usize,
+                                 lo: *const u8, lo_len: usize, hi: *const u8, hi_len: usize,
+                                 reverse: i32, limit: u32, out: *mut *mut u8, out_len: *mut usize) -> i32 {
+    let snap = unsafe { &*p };
+    guard_into(Some(&snap.last_error), || {
+        let t = std::str::from_utf8(unsafe { slice(table, table_len) }).map_err(|_| Fail::BadArg("table".into()))?;
+        let buf = snap.range_packed(t, unsafe { bound(lo, lo_len) }, unsafe { bound(hi, hi_len) },
+                                    reverse != 0, limit.max(1) as usize)?;
+        give(buf, out, out_len);
+        Ok(KHS_OK)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn khs_snap_count(p: *mut Snapshot, table: *const u8, table_len: usize,
+                                 lo: *const u8, lo_len: usize, hi: *const u8, hi_len: usize,
+                                 cap: u64, n: *mut u64) -> i32 {
+    let snap = unsafe { &*p };
+    guard_into(Some(&snap.last_error), || {
+        let t = std::str::from_utf8(unsafe { slice(table, table_len) }).map_err(|_| Fail::BadArg("table".into()))?;
+        let c = snap.count(t, unsafe { bound(lo, lo_len) }, unsafe { bound(hi, hi_len) }, cap.max(1))?;
+        unsafe { *n = c };
+        Ok(KHS_OK)
+    })
 }
 
 #[cfg(test)]
@@ -511,7 +717,27 @@ mod tests {
         assert_eq!(s.get("ave", &keys[5]).unwrap(), None);
         let newest = s.range("ave", Some(&keys[0]), Some(&keys[10]), true, 3).unwrap();
         assert_eq!(newest.iter().map(|(k, _)| k[3]).collect::<Vec<_>>(), vec![9, 8, 7]);
-        assert_eq!(s.verify().unwrap(), 99);
+        assert_eq!(s.verify().unwrap(), (99, true));
+        let snap = s.snapshot().unwrap();
+        assert_eq!(s.verify().unwrap(), (99, false), "with a snapshot open, the records only");
+        drop(snap);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_what_it_saw() {
+        let path = tmp("snap");
+        let s = Store::open(&path).unwrap();
+        s.write(&[Op { table: "eav", key: b"a", value: Some(b"1") }], false).unwrap();
+        let snap = s.snapshot().unwrap();
+        s.write(&[Op { table: "eav", key: b"b", value: Some(b"2") }, Op { table: "eav", key: b"a", value: None }], false).unwrap();
+        assert_eq!(snap.get("eav", b"a").unwrap().as_deref(), Some(&b"1"[..]));
+        assert_eq!(snap.get("eav", b"b").unwrap(), None);
+        assert_eq!(snap.count("eav", None, None, 100).unwrap(), 1);
+        assert_eq!(s.snapshot().unwrap().count("eav", None, None, 100).unwrap(), 1);
+        assert_eq!(snap.get("nothing", b"a").unwrap(), None);
+        drop(snap);
         drop(s);
         let _ = std::fs::remove_file(&path);
     }
