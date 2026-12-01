@@ -1,6 +1,6 @@
 # khana-rkt/: hosigraph's "now" as a Datalog engine in Racket.
 #
-# Its unit tests (the engine, and the ActivityPub and Matrix vocabularies), and the
+# Its unit tests (the engine, the ActivityPub and Matrix vocabularies, and the store on redb), and the
 # 120 queries of conformance/ whose answers are pinned in conformance/expected.edn.
 name: khana-rkt
 
@@ -36,6 +36,8 @@ jobs:
         with:
           version: "8.10"
           variant: CS
+      - name: Build the store (redb, through a small Rust layer)
+        run: cargo build --release --manifest-path store/Cargo.toml
       - name: Unit tests
         run: raco test tests/
       - name: The pinned answers

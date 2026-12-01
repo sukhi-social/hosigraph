@@ -1,0 +1,5 @@
+#!/bin/sh
+# redb-eval, with check_integrity before the scan
+d=$(dirname "$0")
+if [ "$1" = scan ]; then set -- check "$2"; fi
+exec "$d/redb-eval/target/release/redb-eval" "$@"
