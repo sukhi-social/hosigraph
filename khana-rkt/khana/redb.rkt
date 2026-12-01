@@ -59,7 +59,7 @@
 (define c-range (fn "khs_range" (_fun _pointer _bytes _size _bytes _size _bytes _size _int _uint32
                                       (o : (_ptr o _pointer)) (n : (_ptr o _size))
                                       -> (r : _int) -> (values r o n))))
-(define c-verify (fn "khs_verify" (_fun _pointer (n : (_ptr o _uint64)) (w : (_ptr o _int)) -> (r : _int) -> (values r n w))))
+(define c-verify (fn "khs_verify2" (_fun _pointer (n : (_ptr o _uint64)) (w : (_ptr o _int)) -> (r : _int) -> (values r n w))))
 
 (struct store ([ptr #:mutable] repaired? [whole? #:mutable #:auto]) #:auto-value #f)
 
@@ -179,8 +179,9 @@
   (define p (snap-ptr s))
   (when p
     (set-snap-ptr! s #f)
-    ;; after the store is closed, redb's own memory is gone with it
-    (when (store-ptr (snap-store s)) (c-snapshot-close p))))
+    ;; the snapshot owns its read transaction (and redb keeps what it needs
+    ;; alive for it), so it is freed even after the store is closed
+    (c-snapshot-close p)))
 
 (define (snap-live s who)
   (or (and (store-ptr (snap-store s)) (snap-ptr s))

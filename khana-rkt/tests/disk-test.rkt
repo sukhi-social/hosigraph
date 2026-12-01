@@ -130,6 +130,28 @@
     (check-exn #rx"closed" (lambda () (transact d2 (list (hash (K "person/handle") "c")))))
     (delete-file path))
 
+  (test-case "two threads writing on the same db: one commits, the other is told it is not the newest"
+    (define path (fresh "race"))
+    (define d0 (open-db path schema #:ids 'long))
+    (for ([round 5])
+      (define d (db-with d0 (list (hash (K "person/handle") (format "seed~a" round)))))
+      (set! d0 d)
+      (define results
+        (for/list ([i 2])
+          (define ch (make-channel))
+          (thread (lambda ()
+                    (channel-put ch (with-handlers ([exn:fail? exn-message])
+                                      (transact d (for/list ([j 3000]) (hash (K "person/handle") (format "r~a-t~a-~a" round i j))))))))
+          ch))
+      (define got (map channel-get results))
+      (define oks (filter tx-report? got))
+      (check-equal? (length oks) 1)
+      (check-true (for/and ([g got] #:unless (tx-report? g)) (regexp-match? #rx"not the newest" g)))
+      (set! d0 (tx-report-db-after (car oks))))
+    (check-equal? (set-count (q "[:find ?h :where [_ :person/handle ?h]]" d0)) (* 5 3001))
+    (close-db d0)
+    (delete-file path))
+
   (test-case "the ids a file keeps cannot be changed"
     (define path (fresh "ids"))
     (close-db (open-db path schema #:ids 'long))

@@ -411,7 +411,16 @@
         void))
 
 (define (transact d tx-data #:seq [seq #f] #:durable? [durable? #f])
-  (when (db-disk d) (check-head d))
+  (define r (db-disk d))
+  (cond
+    [r
+     ;; one writer at a time per file, and the head is checked under that lock,
+     ;; so two transacts on the same db cannot both pass and both commit
+     (call-with-semaphore (kstore-lock (reader-ks r))
+       (lambda () (check-head d) (transact* d tx-data seq durable?)))]
+    [else (transact* d tx-data seq durable?)]))
+
+(define (transact* d tx-data seq durable?)
   (define-values (ops order) (expand d tx-data))
   (define tx (db-max-tx d))
   (define w (if (db-disk d) (disk-work d) (memory-work d)))
@@ -639,8 +648,11 @@
   (op! (list 'put "meta" #"max-eid" (u64 max-eid)))
   (op! (list 'put "meta" #"ents" (u64 ents-now)))
   (when seq (op! (list 'put "meta" #"seq" (u64 seq))))
-  (store-write! (kstore-st ks) (reverse ops) #:durable? durable?)
-  (set-kstore-head! ks max-tx)
+  ;; a break between the write and moving the head would leave the old db
+  ;; writable over the new data: neither or both
+  (parameterize-break #f
+    (store-write! (kstore-st ks) (reverse ops) #:durable? durable?)
+    (set-kstore-head! ks max-tx))
   (struct-copy db d [max-tx max-tx] [max-eid max-eid] [cache (box #f)]
                [disk (make-reader ks kind #:attrs attrs #:ids ids)]))
 

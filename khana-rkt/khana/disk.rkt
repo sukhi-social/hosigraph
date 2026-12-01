@@ -25,7 +25,8 @@
          ave-prefix eav-key ave-key u64 bytes->u64 u32 meta-get r-exists-many)
 
 ;; one open file; head: the max-tx of the newest db, the only one that may be written on
-(struct kstore (st path [head #:mutable] [closed? #:mutable]))
+;; lock: held by a transact from its head check through its commit
+(struct kstore (st path [head #:mutable] [closed? #:mutable] lock))
 
 ;; attrs: hasheq kw -> ainfo; ids: hasheqv id -> kw
 (struct ainfo (id cnt ecnt distinct) #:transparent)
@@ -38,7 +39,7 @@
 
 (define (open-kstore path)
   (define st (store-open path))
-  (kstore st path 0 #f))
+  (kstore st path 0 #f (make-semaphore 1)))
 
 (define (close-kstore ks)
   (unless (kstore-closed? ks)

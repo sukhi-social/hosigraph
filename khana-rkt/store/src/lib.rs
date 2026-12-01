@@ -610,11 +610,31 @@ pub extern "C" fn khs_range(s: *mut Store, table: *const u8, table_len: usize,
 /// Verify everything (see Store::verify); `*records` is how many were read,
 /// `*whole` 1 when redb's own check ran too.
 #[no_mangle]
-pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
+pub extern "C" fn khs_verify2(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
+    verify_into(s, records, whole)
+}
+
+/// The first form, kept as it was: `*records` is how many were read, and it
+/// fails (KHS_ERROR) when redb's own check could not run because a snapshot
+/// is open, so a caller of this form never takes a partial check for a whole one.
+#[no_mangle]
+pub extern "C" fn khs_verify(s: *mut Store, records: *mut u64) -> i32 {
+    verify_into(s, records, std::ptr::null_mut())
+}
+
+// whole null: the check must be whole
+fn verify_into(s: *mut Store, records: *mut u64, whole: *mut i32) -> i32 {
     let store = unsafe { &mut *s };
     let (code, msg) = finish(catch_unwind(AssertUnwindSafe(|| {
         let (n, w) = store.verify()?;
-        unsafe { *records = n; *whole = w as i32 };
+        if whole.is_null() {
+            if !w {
+                return Err(Fail::Error("a snapshot is open, so redb could not check its own structure".into()));
+            }
+        } else {
+            unsafe { *whole = w as i32 };
+        }
+        unsafe { *records = n };
         Ok(KHS_OK)
     })));
     // the closure (and its borrow of store) is done; record through the same reference
@@ -774,6 +794,35 @@ mod tests {
         drop(snap);
         drop(s);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_snapshot_outlives_its_store() {
+        let p = std::ffi::CString::new(tmp("outlive")).unwrap();
+        let open = || {
+            let (mut s, mut rep) = (std::ptr::null_mut(), 0i32);
+            assert_eq!(khs_open(p.as_ptr(), &mut s, &mut rep, std::ptr::null_mut(), 0), KHS_OK);
+            s
+        };
+        let s = open();
+        let mut snap: *mut Snapshot = std::ptr::null_mut();
+        assert_eq!(khs_snapshot(s, &mut snap), KHS_OK);
+        khs_close(s);
+        khs_snapshot_close(snap);
+        // and the file opens again afterwards
+        let s = open();
+        let (mut n, mut w) = (0u64, 0i32);
+        assert_eq!(khs_verify2(s, &mut n, &mut w), KHS_OK);
+        assert_eq!(w, 1);
+        assert_eq!(khs_verify(s, &mut n), KHS_OK);
+        let mut snap: *mut Snapshot = std::ptr::null_mut();
+        assert_eq!(khs_snapshot(s, &mut snap), KHS_OK);
+        // the first form refuses a partial check; the second says it was partial
+        assert_eq!(khs_verify(s, &mut n), KHS_ERROR);
+        assert_eq!(khs_verify2(s, &mut n, &mut w), KHS_OK);
+        assert_eq!(w, 0);
+        khs_snapshot_close(snap);
+        khs_close(s);
     }
 
     #[test]
