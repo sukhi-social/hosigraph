@@ -44,6 +44,9 @@
 //! the call to `khs_last_error` until the text is copied, no other call on that
 //! store (or snapshot) is running, from this thread or any other: none that
 //! began earlier and has not returned, and none that starts.
+//! `khs_last_error_into` and `khs_snapshot_last_error_into` have no such
+//! rule: they copy the text into `out` (`cap` writable bytes) while it is
+//! locked, and may be called while other calls run.
 use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
            TableDefinition, TableHandle};
 use std::collections::HashMap;
@@ -772,6 +775,44 @@ pub unsafe extern "C" fn khs_snapshot_last_error(p: *const Snapshot) -> *const c
     }
 }
 
+/// Copy the text under the lock that guards it: at most `cap` bytes into
+/// `out`, and the whole length is returned (more than `cap`: it was cut).
+fn copy_error(slot: &Mutex<CString>, out: *mut u8, cap: usize) -> usize {
+    match slot.lock() {
+        Ok(e) => {
+            let b = e.as_bytes();
+            let n = b.len().min(cap);
+            if n > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), out, n) };
+            }
+            b.len()
+        }
+        Err(_) => 0,
+    }
+}
+
+/// The last error of this store, copied into `out` (at most `cap` bytes)
+/// while it is locked, so it may be called while other calls on the store
+/// run on other threads.  The text's whole length is returned.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
+#[no_mangle]
+pub unsafe extern "C" fn khs_last_error_into(s: *const Store, out: *mut u8, cap: usize) -> usize {
+    copy_error(&unsafe { &*s }.last_error, out, cap)
+}
+
+/// [`khs_last_error_into`], for a snapshot.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
+#[no_mangle]
+pub unsafe extern "C" fn khs_snapshot_last_error_into(p: *const Snapshot, out: *mut u8, cap: usize) -> usize {
+    copy_error(&unsafe { &*p }.last_error, out, cap)
+}
+
 unsafe fn bound<'a>(p: *const u8, n: usize) -> Option<&'a [u8]> {
     if n == usize::MAX { None } else { Some(slice(p, n)) }
 }
@@ -881,6 +922,29 @@ mod tests {
         drop(snap);
         drop(s);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_error_text_is_copied_under_its_lock() {
+        let p = std::ffi::CString::new(tmp("errinto")).unwrap();
+        unsafe {
+            let (mut s, mut rep) = (std::ptr::null_mut(), 0i32);
+            assert_eq!(khs_open(p.as_ptr(), &mut s, &mut rep, std::ptr::null_mut(), 0), KHS_OK);
+            // a write whose ops do not parse fails, and says why
+            let bad = [9u8];
+            assert_ne!(khs_write(s, bad.as_ptr(), bad.len(), 0), KHS_OK);
+            let whole = CStr::from_ptr(khs_last_error(s)).to_bytes().to_vec();
+            assert!(!whole.is_empty());
+            let mut out = vec![0u8; 256];
+            assert_eq!(khs_last_error_into(s, out.as_mut_ptr(), out.len()), whole.len());
+            assert_eq!(&out[..whole.len()], &whole[..]);
+            // cut to what fits, and the whole length still said
+            let mut small = [0u8; 3];
+            assert_eq!(khs_last_error_into(s, small.as_mut_ptr(), small.len()), whole.len());
+            assert_eq!(&small[..], &whole[..3]);
+            assert_eq!(khs_last_error_into(s, std::ptr::null_mut(), 0), whole.len());
+            khs_close(s);
+        }
     }
 
     #[test]

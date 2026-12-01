@@ -11,7 +11,8 @@
 ;; (disk.rkt) and the db value holds a snapshot of them; the hashes above stay
 ;; empty.  Every read below goes one way or the other.
 (require racket/list racket/set racket/string racket/match "edn.rkt" "sorted.rkt" "id.rkt"
-         "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify store-verified-whole? snap-close))
+         "disk.rkt" "codec.rkt" (only-in "redb.rkt" store-write! store-verify store-verified-whole? snap-close
+                  store-snapshot store-address store-attach))
 
 (provide (struct-out db) (struct-out datom) (struct-out tx-report)
          empty-db db-with transact db-datoms datom->vector db-id-kind eid?
@@ -21,6 +22,7 @@
          attr-reverse? reverse->forward
          fulltext-search tokenize
          open-db close-db db-on-disk? db-seq db-sync! db-verify verify-db-file
+         db-store-address db-view db-view-newest
          KW-DB-ID)
 
 (define KW-DB-ID (kw "db/id"))
@@ -513,6 +515,9 @@
   (define r (db-disk d))
   (define ks (reader-ks r))
   (when (kstore-closed? ks) (error 'transact "the khana at ~a is closed" (kstore-path ks)))
+  (when (eq? (kstore-head ks) 'view)
+    (error 'transact "this db of ~a only reads: it is a view (db-view), and the place that opened the file writes"
+           (kstore-path ks)))
   (unless (= (db-max-tx d) (kstore-head ks))
     (error 'transact "this db is not the newest of ~a: a khana on disk only moves forward"
            (kstore-path ks))))
@@ -702,7 +707,53 @@
 
 (define (close-db d)
   (define r (db-disk d))
-  (when r (close-kstore (reader-ks r))))
+  (cond [(not r) (void)]
+        ;; a view closes only what it holds: the file belongs to the place that opened it
+        [(eq? (kstore-head (reader-ks r)) 'view) (snap-close (reader-snap r))]
+        [else (close-kstore (reader-ks r))]))
+
+;; ---------------------------------------------------------------- views
+;; A view reads a khana that another place opened (open-db there): it is given
+;; the store's address (store-address of the opener's store, a number, which
+;; crosses between places) and reads the newest commit, never writing.  Several
+;; places can each hold one, and read while the opener writes.
+;;
+;;   opener:  (db-store-address db)          -> n
+;;   reader:  (define v (db-view n path))    ; the newest commit now
+;;            (db-view-newest v)             ; the same view if nothing was committed since, else a new one
+;;            (close-db v)                   ; closes its snapshot, not the file
+;;
+;; The opener closes the file only after every view of it is closed.
+
+(define (db-store-address d)
+  (define r (db-disk d))
+  (unless r (raise-argument-error 'db-store-address "a db on disk" d))
+  (store-address (kstore-st (reader-ks r))))
+
+(define (db-view addr path)
+  (define ks (kstore (store-attach addr) path 'view #f (make-semaphore 1)))
+  (define snap (store-snapshot (kstore-st ks)))
+  (with-handlers ([(lambda (e) #t) (lambda (e) (snap-close snap) (raise e))])
+    (define kind (let ([b (meta-get snap "ids")]) (if b (string->symbol (bytes->string/utf-8 b)) 'uuidv7)))
+    (define sch (let ([b (meta-get snap "schema")]) (if b (string->edn (bytes->string/utf-8 b)) (hash))))
+    (define (num k dflt) (let ([b (meta-get snap k)]) (if b (bytes->u64 b) dflt)))
+    (db sch #hash() #hash() #hash() (num "max-eid" 0) (num "max-tx" 1) (box #f) (box (hasheq)) kind #hash()
+        (make-reader ks kind #:snap snap))))
+
+;; the newest commit: v itself when its max-tx is still the newest (head, the
+;; opener's, when known; otherwise read from the file), else a fresh view (v
+;; is then closed)
+(define (db-view-newest v [head #f])
+  (define r (db-disk v))
+  (define ks (reader-ks r))
+  (define now (or head (let* ([snap (store-snapshot (kstore-st ks))]
+                              [b (meta-get snap "max-tx")])
+                         (snap-close snap)
+                         (if b (bytes->u64 b) 1))))
+  (cond [(= now (db-max-tx v)) v]
+        [else (define v2 (db-view (store-address (kstore-st ks)) (kstore-path ks)))
+              (close-db v)
+              v2]))
 
 ;; the seq given to the last transact that had one (#f: none yet)
 (define (db-seq d) (let ([r (db-disk d)]) (and r (reader-seq r))))

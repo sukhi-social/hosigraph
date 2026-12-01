@@ -16,6 +16,7 @@
 ;;   (store-verify st)                                -> how many records were read
 ;;   (store-verified-whole? st)                       -> did redb's check_integrity run too
 ;;   (store-close st)
+;;   (store-address st) / (store-attach n)       ; read it from another place too
 ;;
 ;; A snapshot reads what was committed when it was taken, however long it is
 ;; kept (a redb read transaction); it is freed with snap-close, or when it is
@@ -27,7 +28,7 @@
 ;;       proc gets (buffer key-start key-end value-start value-end) for each record
 (require ffi/unsafe racket/runtime-path)
 
-(provide store-open store-close store-write! store-get store-range store-verify store-verified-whole? store-repaired?
+(provide store-open store-close store-address store-attach store-write! store-get store-range store-verify store-verified-whole? store-repaired?
          store-available?
          store-snapshot snap-close snap-get snap-range snap-range-each snap-count snap-exists
          (struct-out exn:khana-store))
@@ -51,7 +52,7 @@
 (define c-open (fn "khs_open" (_fun _path (o : (_ptr o _pointer)) (rep : (_ptr o _int)) _bytes _size
                                     -> (r : _int) -> (values r o rep))))
 (define c-close (fn "khs_close" (_fun _pointer -> _void)))
-(define c-last-error (fn "khs_last_error" (_fun _pointer -> _bytes)))
+(define c-last-error-into (fn "khs_last_error_into" (_fun _pointer _bytes _size -> _size)))
 (define c-free (fn "khs_free" (_fun _pointer _size -> _void)))
 (define c-write (fn "khs_write" (_fun _pointer _bytes _size _int -> _int)))
 (define c-get (fn "khs_get" (_fun _pointer _bytes _size _bytes _size (o : (_ptr o _pointer)) (n : (_ptr o _size))
@@ -63,11 +64,17 @@
 
 (struct store ([ptr #:mutable] repaired? [whole? #:mutable #:auto]) #:auto-value #f)
 
+;; the error text, copied while the store (or snapshot) holds it locked: other
+;; places may be calling on the same store while this one reads its error
+(define (error-text into p)
+  (define buf (make-bytes 512))
+  (define n (into p buf 512))
+  (bytes->string/utf-8 (subbytes buf 0 (min n 512)) #\?))
+
 (define (kind-of code) (case code [(2) 'corrupted] [(3) 'panic] [(5) 'bad-arg] [else 'error]))
 
 (define (fail who st code)
-  (define msg (let ([b (and st (store-ptr st) (c-last-error (store-ptr st)))])
-                (if b (bytes->string/utf-8 b #\?) "")))
+  (define msg (if (and st (store-ptr st)) (error-text c-last-error-into (store-ptr st)) ""))
   (raise (exn:khana-store (format "~a: ~a (~a)" who msg (kind-of code))
                           (current-continuation-marks) (kind-of code))))
 
@@ -89,6 +96,13 @@
     (raise (exn:khana-store (format "store-open: ~a (~a)" (bytes->string/utf-8 msg #\?) (kind-of r))
                             (current-continuation-marks) (kind-of r))))
   (store p (= rep 1)))
+
+;; Another place may read through a store this place opened: it is given the
+;; store's address (a number can cross between places) and attaches to it.
+;; Only the place that opened it closes it, after every attached place has
+;; stopped using it (see the Safety section of ../store).
+(define (store-address st) (cast (live st 'store-address) _pointer _intptr))
+(define (store-attach addr) (store (cast addr _intptr _pointer) #f))
 
 (define (store-close st)
   (when (store-ptr st)
@@ -157,7 +171,7 @@
 
 (define c-snapshot (fn "khs_snapshot" (_fun _pointer (o : (_ptr o _pointer)) -> (r : _int) -> (values r o))))
 (define c-snapshot-close (fn "khs_snapshot_close" (_fun _pointer -> _void)))
-(define c-snap-error (fn "khs_snapshot_last_error" (_fun _pointer -> _bytes)))
+(define c-snap-error-into (fn "khs_snapshot_last_error_into" (_fun _pointer _bytes _size -> _size)))
 (define c-snap-get (fn "khs_snap_get" (_fun _pointer _bytes _size _bytes _size (o : (_ptr o _pointer)) (n : (_ptr o _size))
                                            -> (r : _int) -> (values r o n))))
 (define c-snap-range (fn "khs_snap_range" (_fun _pointer _bytes _size _bytes _size _bytes _size _int _uint32
@@ -189,8 +203,7 @@
                               (current-continuation-marks) 'error))))
 
 (define (snap-fail who s code)
-  (define msg (let ([b (and (snap-ptr s) (c-snap-error (snap-ptr s)))])
-                (if b (bytes->string/utf-8 b #\?) "")))
+  (define msg (if (snap-ptr s) (error-text c-snap-error-into (snap-ptr s)) ""))
   (raise (exn:khana-store (format "~a: ~a (~a)" who msg (kind-of code))
                           (current-continuation-marks) (kind-of code))))
 
