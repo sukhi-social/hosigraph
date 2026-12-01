@@ -661,9 +661,9 @@
 ;; ids: 'uuidv7 or 'long, kept with the file.
 (define (open-db path [schema #hash()] #:ids [ids #f])
   (define ks (open-kstore path))
-  (with-handlers ([(lambda (e) #t) (lambda (e) (close-kstore ks) (raise e))])
-    (define r0 (make-reader ks 'uuidv7))
-    (define snap (reader-snap r0))
+  (define snap #f)
+  (with-handlers ([(lambda (e) #t) (lambda (e) (when snap (snap-close snap)) (close-kstore ks) (raise e))])
+    (set! snap (reader-snap (make-reader ks 'uuidv7)))
     (define kept-ids (let ([b (meta-get snap "ids")]) (and b (string->symbol (bytes->string/utf-8 b)))))
     (when (and ids kept-ids (not (eq? ids kept-ids)))
       (error 'open-db "~a keeps ~a ids, not ~a" path kept-ids ids))
@@ -684,10 +684,10 @@
        void
        (lambda ()
          (for ([a (in-list newly-unique)])
-           (define v (r-first-duplicate r a))
-           (when v
+           (define dup (r-first-duplicate r a))
+           (when dup
              (error 'open-db "~a cannot be made unique: more than one entity has ~a"
-                    (edn->string a) (edn->string v)))))
+                    (edn->string a) (edn->string (unbox dup))))))
        (lambda () (snap-close (reader-snap r)))))
     (unless (and kept-ids (equal? sch kept-schema))
       (store-write! (kstore-st ks)
@@ -721,8 +721,13 @@
 
 ;; read and check a file that is not open: every record, and redb's own check
 ;; of its structure, which cannot run while a db of the file is open (each db
-;; holds a snapshot).  The number of records.
+;; holds a snapshot).  The number of records.  A file that is not there is an
+;; error, not an empty khana.  What is checked is the file as redb opens it:
+;; when it was not closed cleanly, redb repairs it first, and this checks the
+;; repaired file.
 (define (verify-db-file path)
+  (unless (file-exists? path)
+    (raise-argument-error 'verify-db-file "an existing khana file" path))
   (define ks (open-kstore path))
   (dynamic-wind
    void

@@ -27,7 +27,14 @@
 //! (any pointer when the length is 0, or a length of `usize::MAX` where "open"
 //! is allowed); an out pointer points at writable memory of its type; a path
 //! is a NUL-terminated string; a buffer given back is freed once, with
-//! `khs_free` and the length that came with it.
+//! `khs_free` and the length that came with it.  `khs_snap_exists`'s `out`
+//! points at as many writable bytes as there are prefixes.
+//!
+//! Calls on one store may come from several threads, except that
+//! `khs_verify` and `khs_verify2` need the store to themselves: no other call
+//! on it may run while they do.  `khs_close` comes after every other call on
+//! the store has returned, and the store is not used after it; its snapshots
+//! may still be used, and are freed with `khs_snapshot_close`.
 use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
            TableDefinition, TableHandle};
 use std::collections::HashMap;

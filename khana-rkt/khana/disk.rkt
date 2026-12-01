@@ -195,8 +195,9 @@
             (proc (read-eid b j kind) v)
             #t))))
 
-;; the first value of a that two entities have, or #f.  The ave keys run by
-;; value then entity, so two entities with one value are next to each other.
+;; a box of the first value of a that two entities have (the value may be
+;; #f), or #f when there is none.  The ave keys run by value then entity, so
+;; two entities with one value are next to each other.
 (define (r-first-duplicate r a)
   (define info (attr-info r a))
   (define kind (reader-kind r))
@@ -211,7 +212,7 @@
             (define e (read-eid b j kind))
             (cond [(and prev-e (equal? v prev-v) (not (equal? e prev-e))) (set! found (box v)) #f]
                   [else (set! prev-e e) (set! prev-v v) #t]))))
-  (and found (unbox found)))
+  found)
 
 ;; (proc e a) for every datom with value v, whatever its attribute
 (define (r-for-each-value r v proc)

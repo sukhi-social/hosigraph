@@ -163,6 +163,12 @@
     (define city-unique (hash-set schema (K "person/city") (hash (K "db/unique") (K "db.unique/value"))))
     (check-exn #rx":person/city cannot be made unique: more than one entity has \"Kyoto\""
                (lambda () (open-db path city-unique)))
+    ;; #f is a value too
+    (close-db (db-with (open-db path) (list (hash (K "person/handle") "f1" (K "note/at") #f)
+                                            (hash (K "person/handle") "f2" (K "note/at") #f))))
+    (check-exn #rx":note/at cannot be made unique: more than one entity has false"
+               (lambda () (open-db path (hash-set schema (K "note/at") (hash (K "db/unique") (K "db.unique/value"))))))
+    (check-exn #rx"an existing khana file" (lambda () (verify-db-file (string-append path ".missing"))))
     ;; nothing was kept from the refused schema
     (define d2 (open-db path))
     (check-equal? (db-schema d2) schema)
