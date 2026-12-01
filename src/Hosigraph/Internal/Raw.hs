@@ -43,7 +43,7 @@
 --   ('highest', 'highestIn': an order that is not a long, and the other direction, may come).
 -- * /Not promised/: any module other than this one, except the part of "Hosigraph.Internal.Events" that the guide lists
 --   (use the events alone, without a khana).  The others are exposed so that the tests and tools can reach them.
--- * /Not in 0.2/: S3, live serving of a backfill, sync, metrics, JSON-LD import, thaw and compression of cold chunks,
+-- * /Not in 0.2/: S3, sync, metrics, JSON-LD import, thaw and compression of cold chunks,
 --   Windows, a network file system.
 module Hosigraph.Internal.Raw
   ( -- * Opening
@@ -88,6 +88,9 @@ module Hosigraph.Internal.Raw
   , Stats(..), stats
     -- ** Reading the past into a khana, newest first
   , Coverage(..), cvQueryable, BackfillStage(..), backfillSince
+    -- ** Live backfill: read the past newest first while writes go on, and swap it in when it is whole
+  , LiveBackfill, startLiveBackfill, liveBackfillStep, liveBackfillKhana, liveBackfillCoverage, liveBackfillWhole
+  , swapInBackfill, abandonLiveBackfill, liveBackfillDir
     -- ** Words made by a tokenizer of the host (Japanese search, say)
   , Tokenizer(..), newKhanaRuntimeWith
   ) where
@@ -95,11 +98,11 @@ module Hosigraph.Internal.Raw
 import           Control.Exception
 import           Control.Monad
 import           Data.Char (isDigit)
-import           Data.List (isInfixOf, isPrefixOf, nub)
+import           Data.List (isInfixOf, isPrefixOf, nub, partition)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import           Data.IORef
-import           Data.Maybe (catMaybes, listToMaybe, mapMaybe)
+import           Data.Maybe (catMaybes, isJust, isNothing, listToMaybe, mapMaybe)
 import qualified Data.Text as T
 import           Data.Time.Clock (UTCTime)
 import           Text.Read (readMaybe)
@@ -114,6 +117,7 @@ import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStat
 import qualified Hosigraph.Internal.Events as E
 import           Hosigraph.Internal.Id
 import           Hosigraph.Internal.Khana
+import           Hosigraph.Internal.Manifest (ChunkEntry(..))
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Probe
 import           Hosigraph.Internal.Sync
@@ -180,6 +184,7 @@ data Hosi = Hosi
   , hNeedsRecovery :: IORef Bool     -- ^ a failed exchange may have committed facts that we rolled back in the log
   , hUncertainSeqs :: IORef (S.Set Word64) -- ^ seqs of batches kept after a lost reply: never acknowledged, so a rebuild may still cut them if the khana refuses them
   , hPrimaryIds :: IORef (Lru Value HosiId)    -- ^ positive public-id resolutions; primary ids cannot change, and 'erase' clears this
+  , hLive :: IORef (Maybe LiveBackfill)        -- ^ the live backfill under way, if any: every committed write is folded into it too
   }
 
 khanaDir :: Hosi -> FilePath
@@ -270,7 +275,9 @@ openHosiWithRuntime lent cfg dir schema0 = do
       idCache <- newIORef (emptyLru (hcPrimaryIdCacheEntries cfg))
       recovery <- newIORef False
       uncertain <- newIORef S.empty
-      let h = Hosi dir cfg schema ev ref0 rt owns recovery uncertain idCache
+      live <- newIORef Nothing
+      removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".backfill"))   -- a live backfill does not outlive its Hosi
+      let h = Hosi dir cfg schema ev ref0 rt owns recovery uncertain idCache live
       lastS <- E.lastSeq ev
       conn <- recoverKhana h lastS
       writeIORef ref0 conn
@@ -279,7 +286,8 @@ openHosiWithRuntime lent cfg dir schema0 = do
 closeHosi :: Hosi -> IO ()
 closeHosi h =
   -- the khana and its runtime first, the events last: closing them lets go of the world, and nobody may open it on top of a khana that is still open
-  (readIORef (hKhana h) >>= closeKhana) `finally` (if hOwnsRuntime h then closeKhanaRuntime (hRuntime h) else pure ()) `finally` E.closeEvents (hEvents h)
+  -- (a live backfill goes first of all: it cannot be taken up again)
+  (readIORef (hLive h) >>= mapM_ abandonLiveBackfill) `finally` (readIORef (hKhana h) >>= closeKhana) `finally` (if hOwnsRuntime h then closeKhanaRuntime (hRuntime h) else pure ()) `finally` E.closeEvents (hEvents h)
 
 withHosi :: FilePath -> Schema -> (Hosi -> IO a) -> IO a
 withHosi dir schema = bracket (openHosi dir schema) closeHosi
@@ -712,6 +720,7 @@ writeLocked h ops0 = do
     Right () -> do
       E.commit ev rec
       rememberPrimaryIds h ops rec
+      mirrorLive h
   -- a batch kept after a lost reply must be folded or cut while it is still in the tail, so do not
   -- seal while one waits for recovery (here there is none: 'ensureKhanaLocked' resolved it already)
   uncertain <- readIORef (hUncertainSeqs h)
@@ -845,6 +854,7 @@ writeManyBatched h opss = do
           forM_ (zip checked recs) $ \x -> case x of
             (Right ops, Right r) -> rememberPrimaryIds h ops r
             _                    -> pure ()
+          mirrorLive h
           uncertain <- readIORef (hUncertainSeqs h)
           due <- if S.null uncertain then E.sealDue ev else pure False
           when due (void (E.sealNow ev))
@@ -984,6 +994,8 @@ eraseWithAudit h erasures auditOwned = do
   (named, questions) <- either throwIO pure (eraseSetOf erasures)
   E.withEventsLock ev $ do
     ensureKhanaLocked h
+    held <- E.chunksHeld ev
+    when held $ throwIO (BadArgument "erase: a live backfill is reading the chunks; swap it in or let it go first.  Nothing was touched")
     -- the owned things are asked of the events now, under the lock, so that the answer is the one the erase acts on
     owned <- S.toAscList . S.fromList . concat <$> mapM scan questions
     auditOwned owned
@@ -1531,3 +1543,203 @@ stats h = do
   es <- E.eventsStats (hEvents h)
   (fs, n) <- khanaFoldedAndCount conn
   pure (Stats (xsGeneration es) (xsChunks es) (xsSealedSeq es) (xsNextSeq es) (xsTailEvents es) (xsTailBytes es) fs n)
+
+-- ---------------------------------------------------------------------------
+-- Live backfill: read the past newest first while writes go on, and swap it in when it is whole
+
+-- | A backfill that is read one step at a time ('liveBackfillStep'), with the events lock let go of between the steps,
+-- so writes go on meanwhile.  Every write that commits is folded into it as well (forward: it is newer than everything
+-- the backfill will read), and settles what it touches ('backForward'), so no older event read later overrides it.
+--
+-- So at every moment its khana holds, about the entities created in its month or after, a part of what the world's
+-- khana holds /now/ (never something else), and when every step is read it holds all of it.  When it covers the whole
+-- world (no event of an older month was left out) it can take the world khana's place ('swapInBackfill').
+--
+-- It lives in the world's directory ('liveBackfillDir') and not beyond its 'Hosi': closing the 'Hosi' lets it go, and
+-- the next open removes what is left.  One at a time for each 'Hosi'.  While it runs, the chunks it planned are held
+-- ('E.holdChunks'): 'erase', 'clean' and 'freeze' are refused ('BadArgument').
+data LiveBackfill = LiveBackfill
+  { lbHosi  :: Hosi
+  , lbKhana :: Khana
+  , lbSince :: Month
+  , lbState :: IORef LiveState
+  }
+
+data LiveState = LiveState
+  { lsBack     :: !Back
+  , lsTail     :: Maybe [Event]       -- ^ the unsealed events of the plan, until step 0 has read them
+  , lsGroups   :: [[ChunkEntry]]      -- ^ the sealed groups still to read, the newest first
+  , lsLeft     :: M.Map Month Int     -- ^ chunks still unread, by month
+  , lsNext     :: !Int                -- ^ the index of the next step
+  , lsCount    :: !Int
+  , lsEvents   :: !Int                -- ^ events read from the past (the writes folded in are not counted)
+  , lsFacts    :: !Int                -- ^ facts the reading put in
+  , lsMirrored :: !Word64             -- ^ every event up to this seq is in the khana, or in the part of the plan still to read
+  , lsOutside  :: !Bool               -- ^ an event of an entity created before the month was left out: this khana is not the world's
+  , lsBroken   :: Maybe String        -- ^ folding a write into it failed: it can be read, but it is not taken any further
+  , lsOpen     :: !Bool               -- ^ False once it was swapped in or let go of
+  }
+
+-- | Where a live backfill builds its khana: beside the world's own, so that swapping it in is a rename.
+liveBackfillDir :: Hosi -> FilePath
+liveBackfillDir h = khanaDir h ++ ".backfill"
+
+-- | Start a live backfill of the entities created in @since@ or after.  Nothing is read yet: step 0 (the unsealed log)
+-- is the first 'liveBackfillStep'.  What is to be read is fixed now, under the lock (the log as it is, and the chunks
+-- of the manifest as it is); what is written after is folded in by the writes.  'BadArgument' when one is under way.
+startLiveBackfill :: Hosi -> Month -> IO LiveBackfill
+startLiveBackfill h since = E.withEventsLock (hEvents h) $ do
+  running <- readIORef (hLive h)
+  forM_ running $ \_ -> throwIO (BadArgument "startLiveBackfill: a live backfill is under way already; swap it in or let it go first")
+  ensureKhanaLocked h
+  let dir = liveBackfillDir h
+  removePathForcibly dir
+  conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir (hSchema h)
+  (do plan <- E.backPlan (hEvents h) since
+      st <- newIORef LiveState
+        { lsBack = emptyBack, lsTail = Just (E.bpTail plan), lsGroups = E.bpGroups plan, lsLeft = E.bpLeft plan
+        , lsNext = 0, lsCount = 1 + length (E.bpGroups plan), lsEvents = 0, lsFacts = 0
+        , lsMirrored = E.bpLastSeq plan, lsOutside = E.bpOutside plan, lsBroken = Nothing, lsOpen = True }
+      let lb = LiveBackfill h conn since st
+      E.holdChunks (hEvents h)
+      writeIORef (hLive h) (Just lb)
+      pure lb) `onException` (closeKhana conn >> removePathForcibly dir)
+
+-- | The khana of a live backfill, to read ('khanaEntity', 'khanaQuery', ... of "Hosigraph.Internal.Khana").  It is closed
+-- when the backfill is swapped in or let go of.
+liveBackfillKhana :: LiveBackfill -> Khana
+liveBackfillKhana = lbKhana
+
+-- | Read the next step (the log first, then the sealed groups from the newest to the oldest), with the events lock held
+-- for that step only.  'Nothing' when every step has been read.
+liveBackfillStep :: LiveBackfill -> IO (Maybe BackfillStage)
+liveBackfillStep lb = E.withEventsLock (hEvents h) $ do
+  usable lb "liveBackfillStep"
+  ensureKhanaLocked h
+  mirrorLive h
+  usable lb "liveBackfillStep"
+  st <- readIORef (lbState lb)
+  next <- case (lsTail st, lsGroups st) of
+    (Just evs, _)    -> pure (Just (evs, st { lsTail = Nothing }))
+    (Nothing, g : gs) -> do
+      evs <- E.readBackGroup (hEvents h) g
+      pure (Just (evs, st { lsGroups = gs, lsLeft = foldl (\m c -> M.adjust (subtract 1) (ceMonth c) m) (lsLeft st) g }))
+    (Nothing, [])    -> pure Nothing
+  case next of
+    Nothing -> pure Nothing
+    Just (evs, st1) -> do
+      let (facts, b') = backStep (hSchema h) (lsBack st1) evs
+      applyFacts 2000 (forReplay (hcLegacyReplay (hCfg h)) (lbKhana lb)) facts
+      let st2 = st1 { lsBack = b', lsNext = lsNext st1 + 1, lsEvents = lsEvents st1 + length evs, lsFacts = lsFacts st1 + length facts }
+      writeIORef (lbState lb) st2
+      pure (Just (stageOf lb st2))
+  where h = lbHosi lb
+
+stageOf :: LiveBackfill -> LiveState -> BackfillStage
+stageOf lb st = BackfillStage (lsNext st - 1) (lsCount st) (lsEvents st) (lsFacts st) (coverageOf lb st)
+
+coverageOf :: LiveBackfill -> LiveState -> Coverage
+coverageOf lb st = Coverage (lbSince lb) [ m | (m, n) <- M.toAscList left, n == 0 ] [ m | (m, n) <- M.toAscList left, n > 0 ]
+  where
+    -- before step 0 is read, every month of the plan is still pending, the months of the log alone too
+    left = if isJust (lsTail st) then M.map (max 1) (lsLeft st) else lsLeft st
+
+-- | What can be asked of it now (as 'bfCoverage' says after a step).
+liveBackfillCoverage :: LiveBackfill -> IO Coverage
+liveBackfillCoverage lb = coverageOf lb <$> readIORef (lbState lb)
+
+-- | Every step has been read, and nothing was left out (no event of an entity created before its month, in the past or
+-- written since): its khana is the world's khana, and 'swapInBackfill' may put it in place.
+liveBackfillWhole :: LiveBackfill -> IO Bool
+liveBackfillWhole lb = do
+  st <- readIORef (lbState lb)
+  pure (lsOpen st && isNothing (lsBroken st) && isNothing (lsTail st) && null (lsGroups st) && not (lsOutside st))
+
+-- | Put a whole live backfill ('liveBackfillWhole') in the place of the world's khana, under the events lock: it is
+-- stamped as a khana folded from the events is (the folded seq, the erase number, the schema mark), checked against
+-- the live khana (the same number of facts), and moved into place; the old khana goes.  'BadArgument' when it is not
+-- whole (the backfill is left as it was); 'Corrupt' when the count differs (then it is let go of, and the world's khana
+-- is as it was).
+swapInBackfill :: LiveBackfill -> IO ()
+swapInBackfill lb = E.withEventsLock (hEvents h) $ do
+  usable lb "swapInBackfill"
+  ensureKhanaLocked h
+  mirrorLive h
+  whole <- liveBackfillWhole lb
+  st <- readIORef (lbState lb)
+  unless whole $ throwIO (BadArgument ("swapInBackfill: the backfill is not whole: " ++
+    if lsOutside st then "it left out the entities created before " ++ showMonth (lbSince lb) ++ ", so it can never be the world's khana"
+    else show (length (lsGroups st) + maybe 0 (const 1) (lsTail st)) ++ " step(s) are still to be read"))
+  let conn = lbKhana lb
+  (do lastS <- E.lastSeq (hEvents h)
+      gen <- E.eraseGeneration (hEvents h)
+      setFoldedSeq conn lastS
+      when (gen > 0) (setEraseGen conn gen)              -- the erased ids were never read, and nothing was erased since it began
+      setSchemaMark conn (hSchema h)
+      live <- readIORef (hKhana h)
+      (_, a) <- khanaFoldedAndCount live
+      (_, b) <- khanaFoldedAndCount conn
+      when (a /= b) $ throwIO (Corrupt ("swapInBackfill: the backfill holds " ++ show b ++ " facts and the world's khana " ++ show a
+                                        ++ "; the world's khana was left as it was"))) `onException` letGo lb
+  closeKhana conn
+  finish lb
+  installFreshKhana h (liveBackfillDir h)
+  where h = lbHosi lb
+
+-- | Stop a live backfill and remove its khana.  Nothing happens to the world.  (Doing it twice is no harm.)
+abandonLiveBackfill :: LiveBackfill -> IO ()
+abandonLiveBackfill lb = E.withEventsLock (hEvents (lbHosi lb)) (letGo lb)
+
+-- | 'abandonLiveBackfill' for a caller that holds the events lock.
+letGo :: LiveBackfill -> IO ()
+letGo lb = do
+  st <- readIORef (lbState lb)
+  when (lsOpen st) $ do
+    (closeKhana (lbKhana lb) `catch` \(_ :: SomeException) -> pure ()) `finally` finish lb
+    removePathForcibly (liveBackfillDir (lbHosi lb))
+
+-- | It is not under way any more: the chunks are let go of, and writes are not folded into it.
+finish :: LiveBackfill -> IO ()
+finish lb = do
+  modifyIORef' (lbState lb) (\st -> st { lsOpen = False })
+  E.releaseChunks (hEvents (lbHosi lb))
+  writeIORef (hLive (lbHosi lb)) Nothing
+
+usable :: LiveBackfill -> String -> IO ()
+usable lb what = do
+  st <- readIORef (lbState lb)
+  unless (lsOpen st) $ throwIO (BadArgument (what ++ ": this live backfill was swapped in or let go of"))
+  forM_ (lsBroken st) $ \why -> throwIO (Corrupt (what ++ ": a write could not be folded into the live backfill (" ++ why
+                                                  ++ "); let it go (abandonLiveBackfill) and start again"))
+
+-- | Fold into the live backfill, if there is one, every event after the last one it has: the writes that committed
+-- since.  For a caller that holds the events lock, with the khana agreeing with the log (no batch kept after a lost
+-- reply waits: such a batch may still be cut, and is folded only once it is settled).  A failure here does not fail
+-- the write that came before it (that is committed): it marks the backfill broken.
+mirrorLive :: Hosi -> IO ()
+mirrorLive h = readIORef (hLive h) >>= mapM_ go
+  where
+    ev = hEvents h
+    go lb = do
+      st <- readIORef (lbState lb)
+      pending <- readIORef (hNeedsRecovery h)
+      uncertain <- readIORef (hUncertainSeqs h)
+      lastS <- E.lastSeq ev
+      when (lsOpen st && isNothing (lsBroken st) && not pending && S.null uncertain && lastS > lsMirrored st) $ do
+        r <- try $ do
+          sealedRef <- newIORef []
+          E.eventsAfterEach ev (lsMirrored st) (\g -> modifyIORef' sealedRef (++ g))
+          sealed <- readIORef sealedRef
+          batches <- E.tailBatches ev
+          let evs = sealed ++ [ e | b <- batches, e <- b, evSeq e > lsMirrored st, evSeq e > maxSeqOf sealed ]
+              (inside, outside) = partition (\e -> idMonth (evId e) >= lbSince lb) evs
+          applyForward (forReplay (hcLegacyReplay (hCfg h)) (lbKhana lb)) inside
+          pure (backForward (hSchema h) (lsBack st) inside, nub (map (idMonth . evId) inside), not (null outside))
+        case r of
+          -- a month that only the writes brought (a new entity of this month, say) has no chunk to read: its entities are whole
+          Right (b', months, out) -> writeIORef (lbState lb) st { lsBack = b', lsMirrored = lastS, lsOutside = lsOutside st || out
+                                                                , lsLeft = M.unionWith (+) (lsLeft st) (M.fromList [ (m, 0) | m <- months ]) }
+          Left (e :: SomeException)
+            | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+            | otherwise -> writeIORef (lbState lb) st { lsBroken = Just (displayException e) }
+    maxSeqOf = foldl (\m e -> max m (evSeq e)) 0

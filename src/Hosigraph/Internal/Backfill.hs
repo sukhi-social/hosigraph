@@ -25,8 +25,13 @@
 --
 -- Only this much has to be remembered between steps ('Back'): which attributes are settled, which values were
 -- deleted, which values were seen.  It grows with the events read, not with what is left to read.
+--
+-- /Writes that come while the reading goes on/ ('backForward') are newer than every event still to be read, and newer
+-- than every event read so far.  So they are folded the usual way, forward, into the same khana (a Create of a
+-- one-valued attribute replaces, a Delete takes out), and they settle what they touch, as the newest word about it:
+-- the 'Back' they leave is the one 'backStep' leaves, and an older event read later cannot override them.
 module Hosigraph.Internal.Backfill
-  ( Fact, Back, emptyBack, backStep
+  ( Fact, Back, emptyBack, backStep, backForward
   ) where
 
 import qualified Data.Map.Strict as M
@@ -72,3 +77,27 @@ backStep schema b0 evs = (reverse out, b1)
           | S.member (i, a) (bkDecided b) -> (acc, b)
           | S.member f (bkGone b)         -> (acc, b { bkDecided = S.insert (i, a) (bkDecided b) })    -- settled: taken out
           | otherwise                     -> (f : acc, b { bkDecided = S.insert (i, a) (bkDecided b) })
+
+-- | Remember events that are /newer/ than everything read so far (writes that came while the reading goes on), in
+-- ascending seq order.  The caller folds them forward into the khana itself (a Create replaces or adds, a Delete takes
+-- out); this says what they settle, so that no older event read later overrides them:
+--
+-- * __cardinality one__: a Create settles the attribute (its value is the newest word).  A Delete of a value takes out
+--   that value if it is the one held (then the attribute stays settled, as absent); if the attribute is not settled yet,
+--   the value is remembered as taken out, and an older Create of it, read later, is kept out.
+-- * __cardinality many__: the value is settled either way.
+--
+-- This is exactly what 'backStep' remembers for the same events: only what goes into the khana differs (here the
+-- newer word wins, there the older one is ignored), and that is the caller's.
+backForward :: Schema -> Back -> [Event] -> Back
+backForward schema = foldl' step
+  where
+    manyOf a = maybe False ((== Many) . asCard) (M.lookup a schema)
+    step b e =
+      let f@(i, a, _) = (evId e, evAttr e, evVal e)
+      in case evKind e of
+        _ | manyOf a -> b { bkSeen = S.insert f (bkSeen b) }
+        KCreate      -> b { bkDecided = S.insert (i, a) (bkDecided b) }
+        KDelete
+          | S.member (i, a) (bkDecided b) -> b
+          | otherwise                     -> b { bkGone = S.insert f (bkGone b) }

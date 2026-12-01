@@ -230,19 +230,15 @@ README: how to configure the store; how to start RustFS for the tests. `docs/des
 
 ## Backfill: live serving
 
-`backfillSince` (see [the guide](docs/guide.md#reading-the-past-into-a-khana-newest-first)) builds a khana beside the world, newest write first, and says which creation months are whole.
-What is not built is using it *while it is still being built*, as the world's own khana. This is not the S3 part above. Nothing here is decided; these are the open points.
+Built: `startLiveBackfill` (see [the guide](docs/guide.md#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place)) reads a step at a time with the lock held for that step only, folds the writes that arrive meanwhile
+(forward, and settled in `Back` so an older event cannot override them), and swaps a whole backfill in (`swapInBackfill`). A partial one (from a later month) is a separate thing you ask by name, never the world's khana.
+What is left:
 
-* **Writes that arrive meanwhile.** A write is newer than every event the backfill has not read. One way: apply it to the backfill khana as the forward fold does (a Create replaces, a Delete takes out),
-  and also mark the (entity, attribute) or the value as settled in the backfill's state (`Hosigraph.Backfill.Back`), so that an older event read later cannot override it. This needs a test of its own,
-  with a write between every two steps, against folding everything oldest first.
-* **A khana that is only part of the world.** With a month later than the oldest, the khana lacks the older entities. Can it be the world's own at all? `getEntity` of an old id would answer "nothing", which is
-  a wrong answer, not a missing one. Either the world's khana is only ever the whole one (and the partial one is a separate thing you ask by name), or an answer must say which months it covers.
-* **Swapping it in.** When it is whole, it needs the folded seq (the last seq) and the schema mark, written the way `buildKhana` writes them, and then the place of the old khana (`installFreshKhana`).
-* **The lock.** The events lock is held for the whole reading (about 107 s for 528,000 events), so writes wait. Letting them in means a snapshot of the manifest, the erase records and the log taken under the lock,
-  and chunks that stay readable while `clean` or `freeze` retire one (they do not, today: a chunk that goes away halfway makes the reading fail).
+* **Chunks that go away.** While a live backfill runs, `erase`, `clean` and `freeze` are refused. Letting them run needs chunks that stay readable after a retire until the reading is done (or a reading that skips
+  a chunk that was rewritten, and reads its replacement).
+* **A restart.** A live backfill does not outlive its `Hosi`; the next open removes it. Taking it up again would need its `Back` and its plan kept on disk.
 * **The order.** The reading is by write order (newest first). Reading by month (the newest month first, all its chunks) also works and makes each month whole as soon as it is read; see note 10, item 1, of
-  `docs/design-notes.md`. Only `eventsBackEach` would change.
+  `docs/design-notes.md`. Only `backPlan` would change (`eventsBackEach` and the live backfill both read what it plans).
 * **Speed.** The time was nearly all `dtlv`, one process for each transaction of 2,000 facts (the program's own CPU time was 2.8 s of 107 s on the real world). `KhanaDtlv` (`dtlv exec`) is gone, so a transaction no longer
   pays for a start: 200,000 facts in 1.8 s through the repl against 4.1 s through `exec` (2,000 a transaction; a larger one was slower through the repl: 2.1 s at 20,000). Not measured on the real world (528,000 events).
 

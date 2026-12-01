@@ -626,7 +626,7 @@ New names, new fields in `HosiConfig`, in the reports and in `AttrSchema`, and n
 | | Names |
 |---|---|
 | **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `WriteValue`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
-| **Experimental** (may change, or go, in a 0.3.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
+| **Experimental** (may change, or go, in a 0.3.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `LiveBackfill` and its calls; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
 | **Not promised** | `Hosigraph.Internal.*`, including `Hosigraph.Internal.Raw`. `Internal.Raw` mirrors the numeric database model and is practically stable, but may change when the database changes. |
 
 One exception: `Hosigraph.Internal.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
@@ -637,7 +637,7 @@ The C door (`hosigraph-abi`, `libhosi`) is not covered here. It was seen working
 
 ### Not in 0.3
 
-S3, live serving of a backfill, distribution and sync, metrics, JSON-LD import, thaw and compression of cold chunks. Windows, and a directory on a network file system.
+S3, distribution and sync, metrics, JSON-LD import, thaw and compression of cold chunks. Windows, and a directory on a network file system.
 
 ## How the files are laid out
 
@@ -922,11 +922,50 @@ Entities created before the month you gave are not read at all: their chunks are
 
 * It is not the khana that `getEntity` and `query` read. It carries neither the folded seq nor the schema mark, so an open never takes it for a whole khana. `dir` must not exist yet (`BadArgument` if it does).
   If a step fails (or the callback throws), the khana is closed and `dir` is removed.
-* It holds the events lock for the whole reading, so writes wait, and the callback must not write to this `Hosi`. Serving it as the world's own khana while it is still being built ("live serving") is not built (note 10 of the design notes says what it needs, and [`TODO.md`](../TODO.md) lists the open points).
+* It holds the events lock for the whole reading, so writes wait, and the callback must not write to this `Hosi`. To let writes go on, and to make the result the world's khana, use [a live backfill](#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place).
 * The erased ids are left out, as a rebuild leaves them out.
 
 **Measured** on the sukhi cold copy (527,971 events in 53 chunks, one month: they were all written when the world was loaded; `dtlv` khana): 54 steps, **106.6 to 109 s** (in the same run the world's own khana took 111 s to build from the events), the Haskell process peaked at **about 131 MB** (the `dtlv` processes are not counted), and the khana it made held the same 527,971 facts as the world's own (the sets are equal).
 Almost all of the time is `dtlv` (one process for each transaction of 2,000 facts): the program's own CPU time was 2.8 s, and 3.5 s of garbage collection. This world has no updates or deletes, so the run says what the reading costs, not how a half-built entity looks; the tests do that.
+
+### A live backfill: writes go on, and it can take the khana's place
+
+`startLiveBackfill` reads the same way (newest first, the same steps, the same rule), but **one step at a time, when you ask**, and with the events lock held for that step only.
+Writes go on between the steps, and each one that commits is folded into the backfill as well. When every step is read and nothing was left out, it can become the world's khana.
+
+```haskell
+lb <- startLiveBackfill h (2026, 1)                 -- the oldest month of the world: it can be swapped in at the end
+let go = liveBackfillStep lb >>= \r -> case r of
+      Nothing -> pure ()
+      Just st -> do
+        print (bfCoverage st)
+        snapshotGetEntity (liveSnapshot lb) someId >>= print   -- what it holds now (writes included)
+        go
+go                                                    -- in a thread of its own, say; write as usual meanwhile
+whole <- liveBackfillWhole lb
+if whole then swapInBackfill lb else abandonLiveBackfill lb
+```
+
+**A write that comes meanwhile** is newer than everything the backfill has read and everything it will read. So it is folded forward, the usual way (a Create of a one-valued attribute replaces, a Delete takes out),
+and it settles what it touches, as the newest word: an older event read later does not override it, and an older Create of a value it deleted is kept out.
+So at every moment the backfill holds a part of what the world's khana holds *now* (never something else), and when every step is read, all of it (for the entities of its months).
+A property test checks this with writes between any two steps, against folding everything oldest first; a test on Datalevin checks it with writes and a `seal` between every two steps.
+
+**What is read** is fixed when it starts, under the lock: the log as it is then, and the chunks of the manifest as it is then. What is written after (and sealed after) comes in through the writes.
+So the chunks it planned must stay where they are: while it is under way, `erase`, `clean` and `freeze` are refused (`BadArgument`, nothing touched); a `clean` or a `freeze` already halfway gives up at its commit point, as when the world changes under it.
+`seal`, `rebuildKhana`, `verify` and `backup` go on as usual.
+
+**Swapping it in.** `swapInBackfill`, under the lock: the backfill must be whole (`liveBackfillWhole`: every step read, and no event of an entity created before its month, in the past or written since; otherwise `BadArgument`, and the backfill is left as it was).
+It is stamped as a khana folded from the events is (the folded seq, the erase number, the schema mark), its number of facts is checked against the live khana's (`Corrupt` if they differ: the backfill is let go of, the world's khana stays), and it is moved into the khana's place; the old khana goes.
+After that it is the khana: `getEntity`, `query` and writes use it, and an open takes it as it is.
+
+**What it is not.**
+
+* One at a time for each `Hosi` (a second `startLiveBackfill` is `BadArgument`). It lives in the world's directory (`khana-dtlv.backfill`) and not beyond its `Hosi`: closing the `Hosi` lets it go, and the next open removes what is left. It cannot be taken up again after a restart.
+* One from a later month can be read to the end and asked, but never swapped in: the entities of the earlier months are not in it.
+* If folding a write into it fails (its khana does not answer), the write is not failed (it committed); the backfill is marked broken, and its next step says so (`Corrupt`). Let it go and start again.
+* A batch kept after a lost reply (`UncertainWrite`) is folded into it only once the world's khana has settled it.
+* `liveSnapshot` is closed when the backfill is swapped in or let go of: do not read it after.
 
 ## From other languages (`setu/`, `hosigraph-abi/`)
 

@@ -174,7 +174,14 @@ or where the document says nothing. Each one asks the design document to take th
    an entity of a pending month may already be whole (its Create came first), and the report does not say so. A question that joins through a reference to an entity of another month may still see a pointer to nothing.
 4. **The state grows with what was read.** To know that an attribute is settled, the fold remembers its (entity, attribute) until the end, and for cardinality many each value it has seen. With the chunks in memory one group at a time
    this is the only thing that grows; it is about one entry for each fact read.
-5. **Not built (live serving):** serving this khana as the world's own while it is still being built. That needs the writes that arrive meanwhile to be told apart from what is read from the past (a write that
-   deletes a fact the backfill has not read yet must hold it back, the same way a Delete read from a chunk does), and a way to swap the finished khana in. What is built gives a khana beside the world, which
-   nobody opens by mistake (no folded seq, no schema mark), and holds the events lock for the reading, so writes wait. The open points are in [`TODO.md`](../TODO.md), under "Backfill: live serving".
+5. **Live serving** (`startLiveBackfill`). The choices:
+   * *Writes that arrive meanwhile* are folded forward into the backfill khana as the world's khana folds them, and remembered in the same `Back` the reading keeps (`backForward`): what they remember is exactly
+     what `backStep` remembers for the same events; only what goes into the khana differs (the newer word wins, where the reading ignores the older one). A write that deletes a fact the backfill has not read yet
+     holds it back, as a Delete read from a chunk does. The catch-up is by seq (everything after the last seq folded in), so a seal in between changes nothing.
+   * *The partial khana is never the world's own.* It is a separate thing, asked by name (`liveSnapshot`), and becomes the world's only when it is whole: every step read, and nothing left out. A backfill from a later
+     month is never whole (TODO's second open point, the first answer).
+   * *The lock* is held for one step, not for the reading. What is read is planned under the lock (the log and the manifest as they are then), and the chunks it planned are held: `erase`, `clean` and `freeze`
+     are refused meanwhile, rather than reading a chunk that a retire took away. Letting them run (a snapshot that keeps retired chunks readable until the reading is done) is not built.
+   * *Swapping in* stamps it as `buildKhana` does (folded seq, erase number, schema mark), checks its count against the live khana, and moves it in with `installFreshKhana`. It is built in the world's directory
+     so that the move is a rename.
    (This is not the Phase 2 of the design document, which is S3 and the deep path.)
