@@ -188,6 +188,59 @@ jobs:
       - name: Test
         run: cabal test hosigraph:spec --test-show-details=direct
 
+  # The same suite on khana-rkt inside the process (KhanaRacket): Racket CS linked in (Ubuntu's racket package has
+  # libracketcs.a and its headers), khana-rkt's store built with cargo.  The flag is off in every other job.
+  # It has not run in CI before: let it fail without turning the run red until it has been green once.
+  rkt:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: cabal-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}-${{ github.sha }}
+          restore-keys: |
+            cabal-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}-
+
+      - name: Racket CS, with libracketcs.a
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y racket liblz4-dev libncurses-dev
+          racket --version
+          ls -l /usr/lib/libracketcs.a /usr/include/racket/racketcs.h
+
+      - name: khana-rkt (its store, its door)
+        working-directory: khana-rkt
+        run: |
+          cargo build --release --manifest-path store/Cargo.toml
+          raco make khana/embed.rkt
+
+      - name: Racket on a thread of its own, called from 8 threads
+        run: make -C khana-rkt/embed host-test
+
+      - name: Build
+        run: |
+          cabal update
+          cabal build -f khana-racket --disable-shared --enable-tests hosigraph:test:spec
+
+      - name: Test
+        env:
+          HOSIGRAPH_KHANA_RKT: ${{ github.workspace }}/khana-rkt
+          HOSIGRAPH_TEST_ONLY: "[rkt]"
+        run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
+
   # libhosi: the shared library, tried through ctypes with a fake database (no JVM here).
   abi:
     runs-on: ubuntu-24.04

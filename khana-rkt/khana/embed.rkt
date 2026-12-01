@@ -33,9 +33,9 @@
 ;; embed/embed-demo.c).  An active thread that is not running Racket stops
 ;; every other place at its next collection.
 (require racket/place racket/fixnum racket/runtime-path
-         "main.rkt" "embed-wire.rkt")
+         "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
-(provide khana-open khana-open-file khana-transact khana-query khana-query-async khana-close
+(provide khana-door khana-open khana-open-file khana-transact khana-query khana-query-async khana-close khana-op
          ;; for Racket hosts and the tests: the answer is put on a place channel as (cons tag bytes)
          khana-query-async/channel)
 
@@ -109,6 +109,25 @@
   (with-handlers ([exn:fail? (lambda (e) (failure (exn-message e)))])
     (ask (unbox (handle-db (the-handle h))) query args)))
 
+;; One of hosigraph's operations (khana/hosi.rkt): an EDN map with :op.  A
+;; write (:transact, :retract-ranges, :copy-to) takes the handle's write lock;
+;; a read reads the newest db value.
+(define (khana-op h request)
+  (guarded
+   (define hd (the-handle h))
+   (define m (hosi-in (string->edn (text request))))
+   (unless (hash? m) (error 'khana-op "a request is a map with :op"))
+   (cond
+     [(hosi-write-op? m)
+      (call-with-semaphore (handle-write hd)
+        (lambda ()
+          (define b (handle-db hd))
+          (define-values (d2 ans) (hosi-write (unbox b) m))
+          (set-box! b d2)
+          (when (handle-head hd) (fxvector-set! (handle-head hd) 0 (db-max-tx d2)))
+          (answer (hosi-out ans))))]
+     [else (answer (hosi-out (hosi-read (unbox (handle-db hd)) m)))])))
+
 (define (send-to-readers who h query args reply tag)
   (guarded
    (define hd (the-handle h))
@@ -137,3 +156,11 @@
    (for-each place-wait (handle-readers hd))
    (call-with-semaphore (handle-write hd) (lambda () (close-db (unbox (handle-db hd)))))
    (answer #t)))
+
+;; a door function by its name, or #f: how a C host (embed/khana_host.c) finds
+;; them without raising for a name that is not there
+(define (khana-door name)
+  (hash-ref (hasheq 'khana-open khana-open 'khana-open-file khana-open-file 'khana-transact khana-transact
+                    'khana-query khana-query 'khana-query-async khana-query-async 'khana-op khana-op
+                    'khana-close khana-close)
+            name #f))

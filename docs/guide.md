@@ -396,6 +396,40 @@ cfg = defaultConfig { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datale
 * The schema maps to the Datalevin schema (`:db/valueType`, `:db/cardinality`, `:db/unique`). `TAny` has no type. A typed attribute takes a value of that type exactly; in particular a bare string is not accepted for `TKeyword`, because Datalevin accepts it but indexes it incorrectly.
 * Your EDN Datalog goes to Datalevin as it is, and `pull` works in `queryCells`.
 
+
+### khana-rkt inside the process: `KhanaRacket` (experimental)
+
+A third khana needs no other process: **khana-rkt** (`khana-rkt/` in this repository; Datalog in Racket, its indexes in a redb file), linked into your program.
+
+```haskell
+cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/hosigraph/khana-rkt") }
+```
+
+* **Build.** It is behind the cabal flag `khana-racket`, off by default: `cabal build -f khana-racket --disable-shared`.
+  It links Racket CS (`libracketcs.a`, with its headers; Ubuntu's `racket` package has both, in `/usr/lib` and `/usr/include/racket`), and also `liblz4`, `zlib` and `ncurses`.
+  `--disable-shared` is needed because that `libracketcs.a` is not position-independent, so it cannot go into a shared library. A program built without the flag stops with `BackendMissing` at open, before it touches anything.
+* **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
+  `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
+* **How it runs.**
+  * Racket is booted once for the process, on a thread of its own (`khana-rkt/embed/khana_host.c`). It can only be called from that thread.
+  * A call from any Haskell thread is handed to that thread and waited for, one at a time. It is a `safe` foreign call, so other Haskell threads keep running.
+  * While Racket waits for the next call, the thread is deactivated, so Racket's other places can collect garbage.
+  * Every operation that the Datalevin khana does with Clojure is one EDN request to `khana-rkt/khana/hosi.rkt`, and the answers have the same shapes.
+* **Files.** The khana is `khana-rkt/khana.redb`. It is not Datalevin's file, so switching to `KhanaRacket` makes the khana again from the events, as any other switch does.
+* **Types.** Value types are checked as for Datalevin, before anything is sent (khana-rkt itself only checks refs and tuples). A unique value that another entity holds is refused with Datalevin's wording, so `WriteUniqueViolation` carries the attribute and the holder.
+* **Not yet.**
+  * `fulltext` attributes are refused (`SchemaRefused`): khana-rkt's search is not Datalevin's.
+  * Rules can be given as text (`InRulesEdn`), not as parsed rules.
+  * Calls are one at a time. khana-rkt's reader places (parallel reads) are not used from here yet.
+  * Inside libhosi (the C ABI) it is not available. That needs a Racket built position-independent.
+* **Tested.** The tests that every backend runs (`[rkt]`, 67 of them: writes, reads, history, erase, clean, backfill, schema changes, UUIDs, the 0.1.0 files) pass:
+
+  ```sh
+  cabal build -f khana-racket --disable-shared --enable-tests hosigraph:test:spec
+  HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
+  ```
+
+  The speed of one operation has not been measured yet.
 ## Writing only if
 
 Read-then-write has a hole: between your read and your write another writer can go in, and your write is made

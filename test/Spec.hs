@@ -118,6 +118,7 @@ runTests = do
   mexe  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_DTLV"
   mjar  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_DATALEVIN_JAR"
   mjava <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_JAVA"
+  mrkt  <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_KHANA_RKT"
   let java = maybe "java" id mjava
       tag t = map (\(n, a) -> (t ++ " " ++ n, a))
       replRun = case mexe of
@@ -129,9 +130,16 @@ runTests = do
       mixedRun = case (mexe, mjar) of
         (Just exe, Just jar) -> tag "[dtlv-repl+jvm]" (mixedTests exe java jar)
         _                    -> []
-      dtlvRun = replRun ++ jvmRun ++ mixedRun
+      dtlvRun = replRun ++ jvmRun ++ mixedRun ++ rktRun
+      -- khana-rkt inside the process: HOSIGRAPH_KHANA_RKT names the khana-rkt directory (its door compiled, its store built),
+      -- in a hosigraph built with the khana-racket flag.  Racket's own files are where Ubuntu's racket package puts them.
+      rktRun = case mrkt of
+        Just dir -> let be = KhanaRacket (racketPathsUnder dir)
+                    in tag "[rkt]" (hosiTests be ++ uuidHosiTests be ++ formatHosiTests be)
+        Nothing  -> []
   when (null replRun) $ putStrLn "  (dtlv repl tests skipped: set HOSIGRAPH_DTLV to the path of the dtlv executable)"
   when (null jvmRun) $ putStrLn "  (jvm tests skipped: set HOSIGRAPH_DATALEVIN_JAR to the Datalevin standalone jar, and HOSIGRAPH_JAVA to java)"
+  when (null rktRun) $ putStrLn "  (khana-rkt tests skipped: set HOSIGRAPH_KHANA_RKT to the khana-rkt directory, in a build with -f khana-racket)"
   -- HOSIGRAPH_TEST_ONLY=text runs only the tests whose name has that text in it (for trying one thing; a full run is the one that counts)
   only <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_TEST_ONLY"
   let wanted (name, _) = maybe True (`isInfixOf` name) only

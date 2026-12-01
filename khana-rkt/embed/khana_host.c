@@ -1,0 +1,185 @@
+/* khana_host: see khana_host.h. */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "chezscheme.h"
+#include "racketcs.h"
+#include "khana_host.h"
+
+#define MAX_ARGS 8
+#define MAX_FNS 32
+
+typedef struct {
+  const char *fn;
+  const khr_arg *args;
+  int nargs;
+  int code;
+  uint8_t *out;
+  size_t out_len;
+} call_t;
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t one_call = PTHREAD_MUTEX_INITIALIZER;  /* callers, one at a time */
+static int state = 0;              /* 0 not started, 1 starting, 2 ready, 3 failed */
+static char start_error[256];
+static call_t *pending = NULL;     /* handed to the Racket thread */
+static int done = 0;
+
+static struct {
+  const char *boot_dir, *collects_dir, *config_dir, *embed_rkt;
+} where;
+
+/* the door's functions, found by name once */
+static struct { char *name; ptr proc; } fns[MAX_FNS];
+static int nfns = 0;
+static ptr door_module;
+static ptr door;                   /* khana-door */
+
+static ptr find_fn(const char *name) {
+  for (int i = 0; i < nfns; i++)
+    if (strcmp(fns[i].name, name) == 0) return fns[i].proc;
+  if (nfns == MAX_FNS) return Sfalse;
+  /* khana-door gives #f for a name that is not there, where dynamic-require would raise */
+  ptr proc = Scar(racket_apply(door, Scons(Sstring_to_symbol(name), Snil)));
+  if (!Sprocedurep(proc)) return Sfalse;
+  Slock_object(proc);
+  fns[nfns].name = strdup(name);
+  fns[nfns].proc = proc;
+  nfns++;
+  return proc;
+}
+
+static void run(call_t *c) {
+  ptr proc = find_fn(c->fn);
+  if (proc == Sfalse || c->nargs < 0 || c->nargs > MAX_ARGS) { c->code = -2; return; }
+  ptr parts[MAX_ARGS];
+  for (int i = 0; i < c->nargs; i++) {
+    const khr_arg *a = &c->args[i];
+    if (a->kind == KHR_ARG_INT) {
+      parts[i] = Sinteger64(a->i);
+    } else {
+      parts[i] = Smake_bytevector((iptr)a->len, 0);
+      if (a->len) memcpy(Sbytevector_data(parts[i]), a->p, a->len);
+    }
+    Slock_object(parts[i]);
+  }
+  ptr list = Snil;
+  for (int i = c->nargs - 1; i >= 0; i--) list = Scons(parts[i], list);
+  ptr results = racket_apply(proc, list);
+  for (int i = 0; i < c->nargs; i++) Sunlock_object(parts[i]);
+  ptr bv = Scar(results);
+  if (!Sbytevectorp(bv)) { c->code = -2; return; }
+  size_t n = (size_t)Sbytevector_length(bv);
+  c->out = malloc(n ? n : 1);
+  if (n) memcpy(c->out, Sbytevector_data(bv), n);
+  c->out_len = n;
+  c->code = 0;
+}
+
+static void *racket_thread(void *unused) {
+  (void)unused;
+  char boot1[4096], boot2[4096], boot3[4096];
+  snprintf(boot1, sizeof boot1, "%s/petite.boot", where.boot_dir);
+  snprintf(boot2, sizeof boot2, "%s/scheme.boot", where.boot_dir);
+  snprintf(boot3, sizeof boot3, "%s/racket.boot", where.boot_dir);
+  racket_boot_arguments_t ba;
+  memset(&ba, 0, sizeof ba);
+  ba.boot1_path = boot1;
+  ba.boot2_path = boot2;
+  ba.boot3_path = boot3;
+  ba.exec_file = "khana-host";
+  ba.collects_dir = where.collects_dir;
+  ba.config_dir = where.config_dir;
+  racket_boot(&ba);
+  door_module = Scons(Sstring_to_symbol("file"), Scons(Sstring(where.embed_rkt), Snil));
+  Slock_object(door_module);
+  door = Scar(racket_dynamic_require(door_module, Sstring_to_symbol("khana-door")));
+  Slock_object(door);
+
+  pthread_mutex_lock(&lock);
+  state = 2;
+  pthread_cond_broadcast(&changed);
+  pthread_mutex_unlock(&lock);
+
+  for (;;) {
+    /* waiting is done deactivated, so the reader places can collect meanwhile */
+    Sdeactivate_thread();
+    pthread_mutex_lock(&lock);
+    while (pending == NULL) pthread_cond_wait(&changed, &lock);
+    call_t *c = pending;
+    pthread_mutex_unlock(&lock);
+    Sactivate_thread();
+    run(c);
+    pthread_mutex_lock(&lock);
+    pending = NULL;
+    done = 1;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+  }
+  return NULL;
+}
+
+static int readable(const char *dir, const char *file) {
+  char p[4096];
+  snprintf(p, sizeof p, "%s%s%s", dir, file ? "/" : "", file ? file : "");
+  return access(p, R_OK) == 0;
+}
+
+int khr_start(const char *boot_dir, const char *collects_dir, const char *config_dir,
+              const char *embed_rkt, char *err, size_t err_len) {
+  pthread_mutex_lock(&lock);
+  if (state == 2) { pthread_mutex_unlock(&lock); return 0; }
+  if (state == 0) {
+    /* what booting would die of, said here instead */
+    const char *missing = NULL;
+    if (!readable(boot_dir, "petite.boot") || !readable(boot_dir, "scheme.boot") || !readable(boot_dir, "racket.boot"))
+      missing = "the boot files (petite.boot, scheme.boot, racket.boot) are not in the boot directory";
+    else if (!readable(collects_dir, NULL)) missing = "the collects directory cannot be read";
+    else if (!readable(embed_rkt, NULL)) missing = "khana/embed.rkt cannot be read";
+    if (missing) {
+      if (err && err_len) snprintf(err, err_len, "khana host: %s", missing);
+      pthread_mutex_unlock(&lock);
+      return -1;
+    }
+    where.boot_dir = strdup(boot_dir);
+    where.collects_dir = strdup(collects_dir);
+    where.config_dir = strdup(config_dir);
+    where.embed_rkt = strdup(embed_rkt);
+    state = 1;
+    pthread_t t;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &attr, racket_thread, NULL) != 0) {
+      state = 3;
+      snprintf(start_error, sizeof start_error, "khana host: could not start the Racket thread");
+    }
+    pthread_attr_destroy(&attr);
+  }
+  while (state == 1) pthread_cond_wait(&changed, &lock);
+  int r = state == 2 ? 0 : -1;
+  if (r && err && err_len) snprintf(err, err_len, "%s", start_error);
+  pthread_mutex_unlock(&lock);
+  return r;
+}
+
+int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
+  pthread_mutex_lock(&one_call);
+  pthread_mutex_lock(&lock);
+  if (state != 2) { pthread_mutex_unlock(&lock); pthread_mutex_unlock(&one_call); return -1; }
+  call_t c = { fn, args, nargs, -2, NULL, 0 };
+  done = 0;
+  pending = &c;
+  pthread_cond_broadcast(&changed);
+  while (!done) pthread_cond_wait(&changed, &lock);
+  pthread_mutex_unlock(&lock);
+  pthread_mutex_unlock(&one_call);
+  if (c.code == 0) { *out = c.out; *out_len = c.out_len; }
+  return c.code;
+}
+
+void khr_free(uint8_t *p) { free(p); }
