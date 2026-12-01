@@ -654,13 +654,16 @@ validatePrimaryKey h ops = case hcPrimaryKey (hCfg h) of
 -- | Resolve lookups and check the primary-key rules of one batch.
 prepareBatch :: Hosi -> [Op] -> IO (Either HosiError [Op])
 prepareBatch h ops
-  -- A composite tuple is the khana's own, made from its parts.  It is refused here, before anything is logged, on
-  -- every backend: a refusal later, by the khana, would leave the batch in the log until it was rolled back, and a
-  -- crash in between would have it replayed.
-  | a : _ <- [ a | op <- ops, let a = opAttr op, maybe False (not . null . asTuple) (M.lookup a (hSchema h)) ] =
+  -- A composite tuple is the khana's own, made from its parts.  Another value given to one is refused here, before
+  -- anything is logged, on every backend: a refusal later, by the khana, would leave the batch in the log until it
+  -- was rolled back, and a crash in between would have it replayed.  (A tuple value is refused as a 'BadArgument' when
+  -- the events are planned, also before anything is logged.)
+  | a : _ <- [ a | op <- ops, let (a, v) = opAttrVal op, notTupleValue v, maybe False (not . null . asTuple) (M.lookup a (hSchema h)) ] =
       pure (Left (WriteRejected ("write: " ++ show a ++ " is a composite tuple, made by the khana from its parts, and is not written (Can't modify tuple attrs directly)")))
-  where opAttr (Create _ a _) = a
-        opAttr (Delete _ a _) = a
+  where opAttrVal (Create _ a v) = (a, v)
+        opAttrVal (Delete _ a v) = (a, v)
+        notTupleValue (Lit (VTuple _)) = False
+        notTupleValue _ = True
 prepareBatch h ops = do
   resolved <- resolveLookupRefs h ops
   case resolved of
