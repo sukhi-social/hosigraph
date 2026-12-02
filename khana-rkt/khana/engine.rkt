@@ -1042,17 +1042,24 @@
 ;; SNS queries come in a few fixed shapes, asked again and again with other
 ;; inputs.  The parsed form of a query (and of a rules vector) is kept, so the
 ;; same text is read once; `prepare` does it up front and hands back a function.
-(define parsed-cache (make-hash))
+;;
+;; The cache is an immutable hash in a box: read with no lock, and replaced whole with box-cas!.  A mutable hash
+;; table takes a lock on every use, and Racket 9's parallel threads (thread #:pool), which share it, queued on
+;; that lock: short queries from 4 threads on 4 cores took 90 µs each instead of 12.  A lost race only parses a
+;; query twice.
+(define parsed-cache (box (hash)))
 (define rules-cache (make-weak-hasheq))
 
 (define (parsed qf)
   (cond
     [(query? qf) qf]
-    [(hash-ref parsed-cache qf #f)]
+    [(hash-ref (unbox parsed-cache) qf #f)]
     [else
      (define qy (parse-query qf))
-     (when (> (hash-count parsed-cache) 1024) (hash-clear! parsed-cache))
-     (hash-set! parsed-cache qf qy)
+     (let retry ()
+       (define old (unbox parsed-cache))
+       (define new (hash-set (if (> (hash-count old) 1024) (hash) old) qf qy))
+       (unless (box-cas! parsed-cache old new) (retry)))
      qy]))
 
 (define (q query-form . args) (run query-form args #f))
