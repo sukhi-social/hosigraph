@@ -1441,15 +1441,27 @@ compactKhanaLocked h gen = do
 
 -- | Put the khana built in @fresh@ in the live one's place: let go of the live khana, move the directory, open it.
 -- (The same steps whether the new file was folded from the events or copied.)
+--
+-- If the move or the open fails (on Windows a file still open somewhere refuses both), the live khana is already
+-- closed: whatever is at the live place then (the old khana if it was not removed, else nothing, which opens empty)
+-- is opened again, and recovery is marked, so the next call checks it against the log and makes it again if it must.
+-- The error still goes up.
 installFreshKhana :: Hosi -> FilePath -> IO ()
 installFreshKhana h fresh = do
   old <- readIORef (hKhana h)
   closeKhana old
-  placeFreshKhana h fresh
-  conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
+  conn <- (placeFreshKhana h fresh >> open) `onException` reopenLive
   writeIORef (hKhana h) conn
   writeIORef (hNeedsRecovery h) False
   writeIORef (hUncertainSeqs h) S.empty
+  where
+    open = openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
+    reopenLive = do
+      writeIORef (hNeedsRecovery h) True
+      r <- try open
+      case r of
+        Right conn             -> writeIORef (hKhana h) conn
+        Left (_ :: SomeException) -> pure ()   -- the next call's recovery makes it again from the events
 
 -- | Move the khana built in @fresh@ to the live place, over whatever is there.  Nothing may have the old one open.  (A crash
 -- between the removal and the move leaves no khana, and the next open makes one from the events.)

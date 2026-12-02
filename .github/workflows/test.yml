@@ -239,15 +239,19 @@ jobs:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
 
-  # The same, on macOS and Windows, with racket-lang.org's Racket linked dynamically (its framework's library on
-  # macOS, its DLL through an import library on Windows: khana-rkt/scripts/racket-link-lib.sh).  Windows has not
-  # been seen working, so that leg may fail without turning the run red; take `experimental` out once it is green.
+  # The same on other machines: Linux on arm64 (Ubuntu's racket, as above), macOS on arm64 and Windows on x64, with
+  # racket-lang.org's Racket linked dynamically (its framework's library on macOS, its DLL through an import library
+  # on Windows: khana-rkt/scripts/racket-link-lib.sh).  Windows has not been seen green often, so that leg may fail
+  # without turning the run red; take `experimental` out once it is steady.  Not Windows on arm64: GHC has no build
+  # for it (an x64 GHC under emulation makes x64 programs, which cannot load an arm64 Racket); khana-rkt.yml tries
+  # khana-rkt itself and its C host there.
   rkt-os:
     name: rkt (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { os: ubuntu-24.04-arm }
           - { os: macos-15 }
           - { os: windows-2022, experimental: true }
     runs-on: ${{ matrix.os }}
@@ -270,12 +274,20 @@ jobs:
           path: |
             ${{ steps.setup.outputs.cabal-store }}
             dist-newstyle
-          key: rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-${{ github.sha }}
+          key: rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-${{ github.sha }}
           restore-keys: |
-            rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
-            rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
+            rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
+            rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-
 
-      - uses: Bogdanp/setup-racket@v1.11
+      - name: Racket CS, with libracketcs.a
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y racket liblz4-dev libncurses-dev
+          ls -l /usr/lib/libracketcs.a /usr/include/racket/racketcs.h
+
+      - if: runner.os != 'Linux'
+        uses: Bogdanp/setup-racket@v1.11
         with:
           version: "8.10"
           variant: CS
@@ -283,6 +295,7 @@ jobs:
 
       # RACKET_HOME without spaces: a symlink on macOS, the short name on Windows
       - name: Where Racket is
+        if: runner.os != 'Linux'
         run: |
           # the install's top directory: the one its collects are in (racket on PATH may be a symlink)
           home=$(racket -l racket/base -l setup/dirs -e '(display (simplify-path (build-path (find-collects-dir) (quote up))))')
@@ -304,11 +317,16 @@ jobs:
       - name: Build
         run: |
           cabal update
-          flags=(-f khana-racket --disable-shared --enable-tests --extra-include-dirs="$RACKET_HOME/include")
-          khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
+          flags=(-f khana-racket --disable-shared --enable-tests)
+          if [ "$RUNNER_OS" = Linux ]; then
+            :   # Ubuntu's libracketcs.a and headers, where the flag looks by default
+          else
+            flags+=(--extra-include-dirs="$RACKET_HOME/include")
+            khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
+          fi
           if [ "$RUNNER_OS" = macOS ]; then
             flags+=(--extra-lib-dirs="$RUNNER_TEMP/racket-lib" --ghc-options="-optl-Wl,-rpath,$RUNNER_TEMP/racket-lib")
-          else
+          elif [ "$RUNNER_OS" = Windows ]; then
             flags+=(--extra-lib-dirs="$(cygpath -m "$RUNNER_TEMP/racket-lib")")
           fi
           echo "${flags[@]}" > "$RUNNER_TEMP/flags"
@@ -318,7 +336,8 @@ jobs:
         env:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: |
-          export HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt HOSIGRAPH_RACKET_HOME=$RACKET_HOME
+          export HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          [ -n "${RACKET_HOME:-}" ] && export HOSIGRAPH_RACKET_HOME=$RACKET_HOME   # not on Linux: Ubuntu's paths
           if [ "$RUNNER_OS" = Windows ]; then
             export HOSIGRAPH_KHANA_RKT=$(cygpath -m "$HOSIGRAPH_KHANA_RKT")
             export PATH="$(cygpath -u "$RACKET_HOME")/lib:$PATH"   # the DLL

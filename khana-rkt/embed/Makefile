@@ -5,9 +5,11 @@
 # program links the library of the Racket framework in its lib/ (the framework
 # has only Versions/<version>/, so it is linked by that path, not -framework),
 # and the boot files are in the framework too.
-# Windows (MSYS2 or Git Bash, with gcc or clang): the same, linking
-# lib/libracketcs*.dll, with the boot files beside it; the DLL is copied next to
-# the program so that it is found when it runs.
+# Windows (MSYS2 or Git Bash; x64 or arm64, with gcc or clang): the same,
+# linking lib/libracketcs*.dll through an import library that
+# ../scripts/racket-link-lib.sh makes in racket-lib/ (for the DLL's own machine),
+# with the boot files beside the DLL; the DLL is copied next to the program so
+# that it is found when it runs.  The programs are named *.exe there.
 UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)
 RACKET_HOME ?= /Applications/Racket
@@ -28,7 +30,9 @@ RACKET_DLL ?= $(firstword $(wildcard $(RACKET_HOME)/lib/libracketcs*.dll))
 RACKET_BOOT_DIR ?= $(RACKET_HOME)/lib
 RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
 RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
-RACKET_LINK ?= $(RACKET_DLL) -lpthread
+RACKET_LINK ?= -Lracket-lib -lracketcs -lshell32
+EXE = .exe
+prepare = ../scripts/racket-link-lib.sh "$(RACKET_HOME)" racket-lib "$(RACKET_DLL)"
 else
 RACKET_INCLUDE ?= /usr/include/racket
 RACKET_LIB ?= /usr/lib/libracketcs.a
@@ -37,6 +41,8 @@ RACKET_COLLECTS_DIR ?= /usr/share/racket/collects
 RACKET_CONFIG_DIR ?= /etc/racket
 RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
 endif
+
+prepare ?= true
 
 # scratch files go here; the door (khana/embed.rkt) is this
 ifdef RACKET_DLL
@@ -58,7 +64,8 @@ copy-dll =
 endif
 
 embed-demo: embed-demo.c
-	$(CC) -O2 -o $@ $< -I"$(RACKET_INCLUDE)" \
+	$(prepare)
+	$(CC) -O2 -o $@$(EXE) $< -I"$(RACKET_INCLUDE)" \
 	  -DRACKET_BOOT_DIR='"$(RACKET_BOOT_DIR)"' -DRACKET_COLLECTS_DIR='"$(RACKET_COLLECTS_DIR)"' \
 	  -DRACKET_CONFIG_DIR='"$(RACKET_CONFIG_DIR)"' \
 	  $(RACKET_LINK)
@@ -72,8 +79,9 @@ run: embed-demo
 
 # khana_host (a thread of its own for Racket) called from 8 threads at once
 # (the program is host-test-bin; host-test runs it, every time it is asked)
-host-test-bin: host-test.c khana_host.c khana_host.h
-	$(CC) -O2 -o $@ host-test.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
+host-test-bin: host-test.c khana_host.c khana_host.h host-compat.h
+	$(prepare)
+	$(CC) -O2 -o $@$(EXE) host-test.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
 	$(copy-dll)
 
 host-test: host-test-bin
@@ -83,8 +91,9 @@ host-test: host-test-bin
 # what a call through khana_host costs, from 1, 4 and 8 threads (see host-bench.c)
 N ?= 20000
 READERS ?= 4
-host-bench-bin: host-bench.c khana_host.c khana_host.h
-	$(CC) -O2 -o $@ host-bench.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
+host-bench-bin: host-bench.c khana_host.c khana_host.h host-compat.h
+	$(prepare)
+	$(CC) -O2 -o $@$(EXE) host-bench.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
 	$(copy-dll)
 
 host-bench: host-bench-bin
@@ -93,4 +102,4 @@ host-bench: host-bench-bin
 
 .PHONY: run host-test host-bench clean
 clean:
-	rm -f embed-demo host-test-bin host-bench-bin *.exe libracketcs*.dll
+	rm -rf embed-demo host-test-bin host-bench-bin *.exe libracketcs*.dll racket-lib

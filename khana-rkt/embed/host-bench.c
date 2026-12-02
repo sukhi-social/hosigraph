@@ -4,14 +4,13 @@
  *   entities         an entity read, on Racket's thread (khana-op)
  *   query (readers)  a query of two clauses on a unique value, by a reader place (khana-op-async)
  * make -C embed host-bench   (N=calls per thread, READERS=readers) */
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <time.h>
 #include "khana_host.h"
+#include "host-compat.h"
 static int h; static int N;
-static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
+static double now(void) { return hc_now_us(); }
 static void must(int r, uint8_t *out, size_t len, const char *want) {
   if (r != 0 || len < strlen(want) || memcmp(out, want, strlen(want)) != 0) { fprintf(stderr, "bad: %d %.*s\n", r, (int)len, out); exit(1); }
 }
@@ -42,6 +41,7 @@ static void *worker(void *arg) {
   return NULL;
 }
 int main(int argc, char **argv) {
+  hc_init(&argc, &argv);
   char err[512]; uint8_t *out; size_t len;
   if (argc != 8) { fprintf(stderr, "usage: host-bench BOOT COLLECTS CONFIG EMBED_RKT FILE N READERS\n"); return 2; }
   if (khr_start(argv[1], argv[2], argv[3], argv[4], err, sizeof err) != 0) { fprintf(stderr, "%s\n", err); return 1; }
@@ -67,10 +67,11 @@ int main(int argc, char **argv) {
     int save = N; N = 200; worker((void *)0); N = save;   /* warm */
     int ts[] = { 1, 4, 8 };
     for (int j = 0; j < 3; j++) {
-      int T = ts[j]; pthread_t th[MAX_THREADS];
+      int T = ts[j]; hc_thread th[MAX_THREADS];
       double t0 = now();
-      for (long t = 0; t < T; t++) pthread_create(&th[t], NULL, worker, (void *)(intptr_t)t);
-      for (int t = 0; t < T; t++) pthread_join(th[t], NULL);
+      for (long t = 0; t < T; t++)
+        if (hc_thread_start(&th[t], worker, (void *)(intptr_t)t) != 0) { fprintf(stderr, "a thread did not start\n"); return 1; }
+      for (int t = 0; t < T; t++) hc_thread_join(th[t]);
       double us = now() - t0;
       static double all[MAX_THREADS * MAX_N]; int m = 0;
       for (int t = 0; t < T; t++) for (int i = 0; i < N; i++) all[m++] = lat[t][i];

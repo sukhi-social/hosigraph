@@ -2,8 +2,12 @@
 #
 # Its unit tests (the engine, the ActivityPub and Matrix vocabularies, and the store on redb), and the
 # 120 queries of conformance/ whose answers are pinned in conformance/expected.edn, with the db in
-# memory and on disk; on Linux, macOS and Windows.  On Linux and macOS also khana_host (embed/), the C
-# host that embeds Racket CS, called from 8 threads at once.
+# memory and on disk; on Linux and macOS, each on x64 and on arm64, and on Windows x64.  Also khana_host
+# (embed/), the C host that embeds Racket CS, called from 8 threads at once (on x64 Linux that is test.yml's).
+#
+# Racket is 8.10: racket-lang.org's on x64 and on macOS arm64, Ubuntu's package on Linux arm64 (racket-lang.org
+# has none for 8.10).  Windows arm64 is not here: racket-lang.org's arm64 Racket does not start on the
+# windows-11-arm runner (#62).
 name: khana-rkt
 
 on:
@@ -28,10 +32,15 @@ concurrency:
 
 jobs:
   test:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-2022]
+        include:
+          - { os: ubuntu-latest,    racket: setup, host: false }   # the C host is test.yml's here
+          - { os: ubuntu-24.04-arm, racket: apt,   host: true }
+          - { os: macos-15,         racket: setup, host: true }    # arm64
+          - { os: windows-2022,     racket: setup, host: true }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -39,22 +48,32 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: Bogdanp/setup-racket@v1.11
+      - if: matrix.racket == 'setup'
+        uses: Bogdanp/setup-racket@v1.11
         with:
           version: "8.10"
           variant: CS
           # the runner's own: an x86_64 Racket on an Apple Silicon runner runs under Rosetta and cannot load the
           # store cargo builds there
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      # Ubuntu's racket, with libracketcs.a and its headers (as test.yml's x64 jobs have it)
+      - if: matrix.racket == 'apt'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y racket liblz4-dev libncurses-dev
+      - name: Which Racket, which machine
+        run: |
+          racket -e '(printf "Racket ~a, ~a ~a\n" (version) (system-type (quote os*)) (system-type (quote arch)))'
+          command -v cargo && cargo --version || echo "no cargo"
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             khana-rkt/store/target
-          key: khana-store-${{ runner.os }}-${{ hashFiles('khana-rkt/store/Cargo.lock', 'khana-rkt/store/Cargo.toml') }}
+          key: khana-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/store/Cargo.lock', 'khana-rkt/store/Cargo.toml') }}
           restore-keys: |
-            khana-store-${{ runner.os }}-
+            khana-store-${{ runner.os }}-${{ runner.arch }}-
       - name: Build the store (redb, through a small Rust layer)
         run: cargo build --release --manifest-path store/Cargo.toml
       # one test file to a core (the runner has four)
@@ -64,11 +83,12 @@ jobs:
         run: racket conformance/run.rkt
       - name: The pinned answers, with the db on disk
         run: racket conformance/run.rkt --disk
-      # The C host with racket-lang.org's Racket, linked dynamically (on Linux it is test.yml's, with Ubuntu's
-      # libracketcs.a).  RACKET_HOME must have no spaces in it: a symlink on macOS, the short name on Windows.
+      # The C host.  On Linux, with Ubuntu's libracketcs.a; elsewhere with racket-lang.org's Racket, linked
+      # dynamically.  RACKET_HOME must have no spaces in it: a symlink on macOS, the short name on Windows.
       - name: The C host (khana_host), from 8 threads
-        if: runner.os != 'Linux'
+        if: matrix.host
         run: |
+          if [ "$RUNNER_OS" = Linux ]; then make -C embed host-test; exit; fi
           # the install's top directory: the one its collects are in (racket on PATH may be a symlink)
           home=$(racket -l racket/base -l setup/dirs -e '(display (simplify-path (build-path (find-collects-dir) (quote up))))')
           if [ "$RUNNER_OS" = Windows ]; then
@@ -79,7 +99,8 @@ jobs:
           fi
           echo "RACKET_HOME=$home"
           ls "$home" "$home/lib" "$home/include"
-          ls -d "$home"/lib/Racket.framework/Versions/* 2>/dev/null || true
-          [ "$RUNNER_OS" = Windows ] && export CC=gcc
+          cc=cc
+          if [ "$RUNNER_OS" = Windows ]; then cc=gcc; fi   # MinGW's
+          "$cc" --version | head -n 1
           make=$(command -v make || command -v mingw32-make)
-          "$make" -C embed host-test RACKET_HOME="$home" CC="${CC:-cc}"
+          "$make" -C embed host-test RACKET_HOME="$home" CC="$cc"

@@ -92,12 +92,17 @@ racketPathsHome :: FilePath -> FilePath -> IO RacketPaths
 racketPathsHome home khanaRkt = case os of
   "darwin"  -> do
     let versions = home </> "lib" </> "Racket.framework" </> "Versions"
-    -- in name order, as khana-rkt/scripts/racket-link-lib.sh picks the library (so the two agree when there are several)
+    -- the first version, in name order, that has both its library and its boot files: as
+    -- khana-rkt/scripts/racket-link-lib.sh picks the library, so the boot files are that library's own
     vs <- sort <$> (listDirectory versions `catch` \(_ :: IOException) -> pure [])
-    found <- filterM (\d -> doesFileExist (d </> "petite.boot")) [versions </> v </> sub | v <- vs, sub <- ["boot", "."]]
+    let complete v = do
+          lib <- doesFileExist (versions </> v </> "Racket")
+          boots <- filterM (\d -> doesFileExist (d </> "petite.boot")) [versions </> v </> "boot", versions </> v]
+          pure [ b | lib, b <- take 1 boots ]
+    found <- concat <$> mapM complete vs
     case found of
       boot : _ -> pure (at boot)
-      []       -> ioError (userError ("racketPathsHome: no petite.boot in " ++ versions ++ "/*/boot"))
+      []       -> ioError (userError ("racketPathsHome: no version in " ++ versions ++ " has both Racket and boot/petite.boot"))
   "mingw32" -> pure (at (home </> "lib"))
   _         -> pure (racketPathsIn home khanaRkt)
   where at boot = RacketPaths boot (home </> "collects") (home </> "etc") (khanaRkt </> "khana" </> "embed.rkt") defaultReaders

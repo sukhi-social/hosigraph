@@ -1004,13 +1004,14 @@ twoMonths dir = do
 markerCount :: B.ByteString -> FilePath -> IO Int
 markerCount = markerCountIn True
 
--- | The same, of a world that is closed: every file is read, and one that cannot be is an error.
+-- | The same, of a world that is closed: every file is read (the tail too), and one that cannot be is an error.
 markerCountClosed :: B.ByteString -> FilePath -> IO Int
 markerCountClosed = markerCountIn False
 
 markerCountIn :: Bool -> B.ByteString -> FilePath -> IO Int
 markerCountIn open marker root = do
-  names <- filter (/= "tail.log") <$> listDirectory root
+  -- the tail is left out only while the world is open (see above); once it is closed, every file is read
+  names <- (if open then filter (/= "tail.log") else id) <$> listDirectory root
   fmap sum . forM names $ \n -> do
     let p = root </> n
     isDir <- doesDirectoryExist p
