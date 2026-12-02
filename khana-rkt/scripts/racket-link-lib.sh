@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# racket-link-lib.sh RACKET_HOME OUT_DIR
+# racket-link-lib.sh RACKET_HOME OUT_DIR [DLL]
 #
 # Put in OUT_DIR a library named racketcs for racket-lang.org's Racket CS, so that a program links it
 # as -lracketcs (hosigraph's flag khana-racket does, with --extra-lib-dirs=OUT_DIR):
@@ -13,7 +13,8 @@
 #            link a DLL itself, and the DLL's name changes with each Racket version.  It is made for the DLL's
 #            own machine (x64 or arm64, read from its header), from the .def that Racket ships beside the DLL
 #            (gendef makes one when there is none), with dlltool or llvm-dlltool.  The DLL is found at run time
-#            on PATH or beside the program.
+#            on PATH or beside the program.  DLL, when given, is the one to link (the Makefile's RACKET_DLL,
+#            the one it copies beside the program); by default, the first RACKET_HOME/lib/libracketcs*.dll.
 #
 # It says where the boot files are, on its last line.
 set -euo pipefail
@@ -43,8 +44,9 @@ case "$(uname -s)" in
     boot=$(dirname "$(ls "$fw"boot/petite.boot "$fw"petite.boot 2>/dev/null | head -n 1)")
     ;;
   MINGW*|MSYS*|CYGWIN*)
-    dll=$(ls "$home"/lib/libracketcs*.dll 2>/dev/null | head -n 1)
+    dll=${3:-$(ls "$home"/lib/libracketcs*.dll 2>/dev/null | head -n 1)}
     [ -n "$dll" ] || { echo "racket-link-lib: no libracketcs*.dll in $home/lib" >&2; exit 1; }
+    [ -r "$dll" ] || { echo "racket-link-lib: $dll cannot be read" >&2; exit 1; }
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     name=$(basename "$dll")

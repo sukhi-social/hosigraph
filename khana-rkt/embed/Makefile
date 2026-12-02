@@ -32,7 +32,7 @@ RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
 RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
 RACKET_LINK ?= -Lracket-lib -lracketcs -lshell32
 EXE = .exe
-prepare = ../scripts/racket-link-lib.sh "$(RACKET_HOME)" racket-lib
+prepare = ../scripts/racket-link-lib.sh "$(RACKET_HOME)" racket-lib "$(RACKET_DLL)"
 else
 RACKET_INCLUDE ?= /usr/include/racket
 RACKET_LIB ?= /usr/lib/libracketcs.a
@@ -79,7 +79,7 @@ run: embed-demo
 
 # khana_host (a thread of its own for Racket) called from 8 threads at once
 # (the program is host-test-bin; host-test runs it, every time it is asked)
-host-test-bin: host-test.c khana_host.c khana_host.h
+host-test-bin: host-test.c khana_host.c khana_host.h host-compat.h
 	$(prepare)
 	$(CC) -O2 -o $@$(EXE) host-test.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
 	$(copy-dll)
@@ -91,7 +91,7 @@ host-test: host-test-bin
 # what a call through khana_host costs, from 1, 4 and 8 threads (see host-bench.c)
 N ?= 20000
 READERS ?= 4
-host-bench-bin: host-bench.c khana_host.c khana_host.h
+host-bench-bin: host-bench.c khana_host.c khana_host.h host-compat.h
 	$(prepare)
 	$(CC) -O2 -o $@$(EXE) host-bench.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
 	$(copy-dll)
