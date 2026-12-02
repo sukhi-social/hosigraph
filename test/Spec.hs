@@ -863,7 +863,11 @@ withTmp act = do
   let dir = base </> ("hosigraph-test-" ++ show (floor (t * 1000000) :: Integer))
   removePathForcibly dir
   createDirectoryIfMissing True dir
-  act dir `finally` removePathForcibly dir
+  -- when the test fails, its failure is what is told: a world it left open cannot be removed on Windows, and that
+  -- error would hide it
+  r <- act dir `onException` (removePathForcibly dir `catch` \(_ :: IOException) -> pure ())
+  removePathForcibly dir
+  pure r
 
 -- | A clock we can move by hand.  @day n@ is n days after 2026-01-01 00:00 UTC.
 day :: Integer -> Integer

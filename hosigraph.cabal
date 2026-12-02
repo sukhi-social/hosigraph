@@ -107,9 +107,9 @@ library
     include-dirs:    khana-rkt/embed
     if os(darwin) || os(windows)
       -- racket-lang.org's Racket, linked dynamically as -lracketcs: khana-rkt/scripts/racket-link-lib.sh makes that
-      -- library in a directory (a symlink to the framework's library on macOS, an import library for the DLL on
-      -- Windows); --extra-lib-dirs to it, and --extra-include-dirs=RACKET_HOME/include.  At run time macOS finds it
-      -- through an rpath (--ghc-options=-optl-Wl,-rpath,RACKET_HOME/lib), Windows on PATH or beside the program.
+      -- library in a directory OUT (a copy of the framework's library on macOS, an import library for the DLL on
+      -- Windows); --extra-lib-dirs=OUT, and --extra-include-dirs=RACKET_HOME/include.  At run time macOS finds it
+      -- through an rpath (--ghc-options=-optl-Wl,-rpath,OUT), Windows on PATH or beside the program.
       extra-libraries: racketcs
     else
       include-dirs:    /usr/include/racket

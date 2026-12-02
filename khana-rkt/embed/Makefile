@@ -17,6 +17,10 @@ RACKET_BOOT_DIR ?= $(patsubst %/,%,$(dir $(firstword $(wildcard $(RACKET_FW_VERS
 RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
 RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
 RACKET_LINK ?= $(RACKET_FW_VERSION)/Racket -Wl,-rpath,$(RACKET_HOME)/lib
+# the library calls itself Racket.framework/Versions/<version>/Racket, a path dyld does not search: the program is
+# told to look for it through its rpath (and signed again, as macOS wants once a program is changed)
+RACKET_FW_NAME = $(patsubst $(RACKET_HOME)/lib/%,%,$(RACKET_FW_VERSION))/Racket
+fix-install-name = install_name_tool -change $(RACKET_FW_NAME) @rpath/$(RACKET_FW_NAME) $@ && codesign -f -s - $@
 else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
 RACKET_HOME ?= C:/PROGRA~1/Racket
 RACKET_INCLUDE ?= $(RACKET_HOME)/include
@@ -44,9 +48,11 @@ TMP_DIR ?= $(or $(TMPDIR),/tmp)
 EMBED_RKT ?= $(abspath ../khana/embed.rkt)
 endif
 
-# Windows finds a DLL next to the program
+# Windows finds a DLL next to the program; macOS, the framework through the rpath
 ifdef RACKET_DLL
 copy-dll = cp $(RACKET_DLL) .
+else ifdef RACKET_FW_VERSION
+copy-dll = $(fix-install-name)
 else
 copy-dll =
 endif

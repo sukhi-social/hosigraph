@@ -307,7 +307,7 @@ jobs:
           flags=(-f khana-racket --disable-shared --enable-tests --extra-include-dirs="$RACKET_HOME/include")
           khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
           if [ "$RUNNER_OS" = macOS ]; then
-            flags+=(--extra-lib-dirs="$RUNNER_TEMP/racket-lib" --ghc-options="-optl-Wl,-rpath,$RACKET_HOME/lib")
+            flags+=(--extra-lib-dirs="$RUNNER_TEMP/racket-lib" --ghc-options="-optl-Wl,-rpath,$RUNNER_TEMP/racket-lib")
           else
             flags+=(--extra-lib-dirs="$(cygpath -m "$RUNNER_TEMP/racket-lib")")
           fi

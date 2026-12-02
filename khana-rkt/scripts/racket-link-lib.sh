@@ -4,9 +4,10 @@
 # Put in OUT_DIR a library named racketcs for racket-lang.org's Racket CS, so that a program links it
 # as -lracketcs (hosigraph's flag khana-racket does, with --extra-lib-dirs=OUT_DIR):
 #
-#   macOS    OUT_DIR/libracketcs.dylib, a symlink to the library of RACKET_HOME/lib/Racket.framework
-#            (the framework has only Versions/<version>/, so -framework Racket does not find it).
-#            The program finds it at run time through an rpath to RACKET_HOME/lib.
+#   macOS    OUT_DIR/libracketcs.dylib, a copy of the library of RACKET_HOME/lib/Racket.framework (the
+#            framework has only Versions/<version>/, so -framework Racket does not find it, and the library
+#            calls itself by a relative path, which dyld does not search): the copy calls itself
+#            @rpath/libracketcs.dylib, so the program finds it through an rpath to OUT_DIR.
 #   Windows  OUT_DIR/libracketcs.dll.a, an import library for RACKET_HOME/lib/libracketcs_*.dll: GHC's
 #            linker (lld) does not link a DLL itself, and the DLL's name changes with each Racket version.
 #            It uses the .def that Racket ships beside the DLL (gendef makes one when there is none), and
@@ -21,9 +22,15 @@ mkdir -p "$out"
 case "$(uname -s)" in
   Darwin)
     fw=$(ls -d "$home"/lib/Racket.framework/Versions/*/ 2>/dev/null | head -n 1)
-    [ -n "$fw" ] && [ -e "$fw/Racket" ] || { echo "racket-link-lib: no Racket.framework/Versions/*/Racket in $home/lib" >&2; exit 1; }
-    ln -sf "${fw}Racket" "$out/libracketcs.dylib"
-    echo "$out/libracketcs.dylib -> ${fw}Racket (install name: $(otool -D "${fw}Racket" | tail -n 1))"
+    [ -n "$fw" ] && [ -e "${fw}Racket" ] || { echo "racket-link-lib: no Racket.framework/Versions/*/Racket in $home/lib" >&2; exit 1; }
+    # a copy that calls itself @rpath/libracketcs.dylib (the framework's own calls itself by a relative path,
+    # which dyld does not search), signed again as macOS wants once it is changed
+    rm -f "$out/libracketcs.dylib"
+    cp "${fw}Racket" "$out/libracketcs.dylib"
+    chmod u+w "$out/libracketcs.dylib"
+    install_name_tool -id @rpath/libracketcs.dylib "$out/libracketcs.dylib"
+    codesign -f -s - "$out/libracketcs.dylib"
+    echo "$out/libracketcs.dylib (a copy of ${fw}Racket)"
     boot=$(dirname "$(ls "$fw"boot/petite.boot "$fw"petite.boot 2>/dev/null | head -n 1)")
     ;;
   MINGW*|MSYS*|CYGWIN*)
