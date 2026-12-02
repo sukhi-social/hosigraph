@@ -115,6 +115,16 @@ executable hosigraph-demo
   build-depends:    base, hosigraph, takka, containers, directory, filepath, text, bytestring
   ghc-options:      -threaded -rtsopts
 
+-- KhanaRacket's reads on Racket's own thread, and through khana-rkt's reader places (only with the flag khana-racket)
+executable hosigraph-bench-rkt-reads
+  import:           shared
+  hs-source-dirs:   scripts
+  main-is:          bench-rkt-reads.hs
+  build-depends:    base, hosigraph, takka, containers, directory, filepath, text
+  ghc-options:      -threaded -rtsopts -O1
+  if !flag(khana-racket)
+    buildable:      False
+
 executable hosigraph-bench-primary-id
   import:           shared
   hs-source-dirs:   scripts

@@ -133,8 +133,9 @@ khana-open-file   path schema-edn ids readers   ; ディスク(redb)に。schema
 khana-transact    handle tx-edn         ; => [:ok {tempid id …}]
 khana-query       handle query-edn args-edn   ; args の %activitypub / %matrix はそのルール
 khana-query-async handle query-edn args-edn reply tag   ; => [:ok tag]。答えはあとで reply に
-khana-close       handle                ; 読み手が受けた問いに答え終わってから閉じる
+khana-close       handle                ; 読み手がビューを手放してから閉じる
 khana-op          handle request-edn    ; hosigraph の khana がする操作(下)
+khana-op-async    handle request-edn reply tag   ; その読みを読み手に。=> [:ok tag]、答えはあとで reply に
 ```
 
 **hosigraph の khana として。** `khana-op` は、hosigraph の khana がする操作を一つずつ受けます。`{:op :entity :e 7}`、`{:op :page :lo 7 :n 100}`、`{:op :highest :a :at :cur [v e] :n 20}`、`{:op :transact :ops [[:db/add …] …]}` などで、一覧は `khana/hosi.rkt` の頭にあります。
@@ -153,9 +154,14 @@ hosigraph の `KhanaRacket` が、これをプロセスの中から使います(
 
 **スレッド。** Racket は、起動した OS スレッド一本から呼びます。書き込みと `khana-query` はそこで走ります。書き込みはハンドルごとに一つずつで、`khana-query` は書き込みを待たずに、いちばん新しい db の値を読みます。
 
-ディスクの khana には、読み手の place(`khana-open-file` の最後の引数の数)を付けられます。それぞれが自分の OS スレッドを持ちます。
+ディスクの khana は、読み手の place にも読ませられます。読み手はそれぞれが自分の OS スレッドを持ちます。
 
-* `khana-query-async` は問いを読み手に渡して、すぐ戻ります。
+* 読み手は、プロセスに一つのプールで、どの khana も共有します。place は一つ約 60 MB、起こすのに 0.1〜0.2 秒かかるので、khana ごとには持ちません。
+* `khana-open-file` の最後の引数は、その khana が読み手をいくつ使いたいかです。0 なら非同期には読みません。プールは、これまでに求められたいちばん大きい数まで増えます。
+* 読み手は、非同期の問いが初めて来たときに起こします(開いたときではありません)。
+* 各読み手は、読んだ khana ごとにビューを持ちます。`khana-close` はその khana に「閉じた」と印を付け、全部の読み手がビューを手放したのを待ってから、ファイルを閉じます。
+
+* `khana-query-async`(問い)と `khana-op-async`(`khana-op` の読み。書き込みは断ります)は、頼みを読み手に渡して、すぐ戻ります。
 * 読み手は、問いを受けた時点でいちばん新しいコミットを、互いに並んで、書き込みとも並んで読みます。同じ redb のストアを、番地を渡して共有しています(`db-view`)。
 * 答えは C の関数 `void reply(int64_t tag, const uint8_t *bytes, size_t len)` に、読み手のスレッドの上で届きます。`reply` はその番地(数)で渡します。bytes は呼ばれている間だけ有効なので、写してすぐ戻ってください。
 * `reply` は、読み手たちがそれぞれのスレッドから、同時に呼ぶことがあります。どのスレッドから同時に呼ばれても安全に作ってください。`reply` の中から Racket を呼んではいけません(Racket を起動したスレッドではないからです)。
@@ -245,7 +251,7 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 
 * **hosigraph とのつなぎ**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。
   * `fulltext` はまだ受けません。
-  * 呼び出しは一つずつです。読み手の place はまだ使っていません。
+  * 問いとスキャンは読み手が読みます。書き込みと、一点の読み(エンティティ、lookup など)は、Racket のスレッドで一つずつです(`docs/guide.md` の「How it runs」と「Speed」)。
   * libhosi(C ABI)には、`-fPIC` で作った Racket となら入ります(`:khana [:racket DIR]`。下の「持ち運べる形」)。Ubuntu の `libracketcs.a` は位置独立でないので入りません。Linux(x86_64)でしか試していません。
 * **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません(place どうしの GC の待ち合わせと見ていますが、測っていません)。
@@ -272,7 +278,7 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 | `khana/vocab/activitypub.rkt` | ActivityPub のスキーマ、ルール、JSON から |
 | `khana/vocab/matrix.rkt` | Matrix のスキーマ、ルール、JSON から |
 | `khana/embed.rkt` | 埋め込むホストのための入口 |
-| `khana/embed-reader.rkt` | その読み手の place:ストアを共有して、問いに答える |
+| `khana/embed-reader.rkt` | 読み手の place(プロセスに一つのプール):khana ごとにストアのビューを持って、問いと読みに答える |
 | `khana/embed-wire.rkt` | 入口と読み手が同じに話すこと(`[:ok …]` / `[:error …]`、引数の読み方) |
 | `khana/redb.rkt` | redb の層を Racket から(書き込み、スナップショット) |
 | `store/` | redb を包む Rust の層:読むたびのチェックサム、順番と範囲の確認、表ごとの要約、panic を捕まえる |

@@ -1,5 +1,5 @@
-/* khana_host from several threads at once: each opens its own khana file,
- * writes, and asks.  make -C embed host-test */
+/* khana_host from several threads at once: each opens its own khana file (with two reader places),
+ * writes, and asks, on the Racket thread and through its readers.  make -C embed host-test */
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,13 +17,21 @@ static char *call(const char *fn, const khr_arg *a, int n) {
   return s;
 }
 
+static char *reply_call(const char *fn, const khr_arg *a, int n) {
+  uint8_t *out; size_t len;
+  int r = khr_call_reply(fn, a, n, &out, &len);
+  if (r != 0) { fprintf(stderr, "%s: code %d\n", fn, r); __sync_fetch_and_add(&failures, 1); return strdup(""); }
+  char *s = malloc(len + 1); memcpy(s, out, len); s[len] = 0; khr_free(out);
+  return s;
+}
+
 static void *worker(void *arg) {
   long id = (long)arg;
   char path[512], req[256];
   snprintf(path, sizeof path, "%s/host-test-%ld.redb", dir, id);
   remove(path);
   const char *schema = "{:n {:db/valueType :db.type/long}}";
-  khr_arg o[] = { KHR_BYTES(path, strlen(path)), KHR_BYTES(schema, strlen(schema)), KHR_BYTES("long", 4), KHR_INT(0) };
+  khr_arg o[] = { KHR_BYTES(path, strlen(path)), KHR_BYTES(schema, strlen(schema)), KHR_BYTES("long", 4), KHR_INT(2) };
   char *opened = call("khana-open-file", o, 4);
   int h = 0;
   if (sscanf(opened, "[:ok %d]", &h) != 1) { fprintf(stderr, "open: %s\n", opened); __sync_fetch_and_add(&failures, 1); return NULL; }
@@ -36,6 +44,23 @@ static void *worker(void *arg) {
   khr_arg c[] = { KHR_INT(h), KHR_BYTES(count, strlen(count)) };
   char *n = call("khana-op", c, 2);
   if (strcmp(n, "[:ok 100]") != 0) { fprintf(stderr, "thread %ld: %s\n", id, n); __sync_fetch_and_add(&failures, 1); }
+  /* the same reads, by this khana's reader places, while the other threads write and read */
+  for (int i = 0; i < 50; i++) {
+    char *a = reply_call("khana-op-async", c, 2);
+    if (strcmp(a, "[:ok 100]") != 0) { fprintf(stderr, "thread %ld, async %d: %s\n", id, i, a); __sync_fetch_and_add(&failures, 1); }
+    free(a);
+  }
+  const char *one = "{:op :entity :e 1007}";
+  khr_arg e[] = { KHR_INT(h), KHR_BYTES(one, strlen(one)) };
+  char *ent = reply_call("khana-op-async", e, 2);
+  if (strcmp(ent, "[:ok [[:n 7]]]") != 0) { fprintf(stderr, "thread %ld, entity: %s\n", id, ent); __sync_fetch_and_add(&failures, 1); }
+  free(ent);
+  /* a write is not a reader's: refused before it is handed over, and that refusal is the answer */
+  const char *w = "{:op :transact :ops []}";
+  khr_arg wa[] = { KHR_INT(h), KHR_BYTES(w, strlen(w)) };
+  char *refused = reply_call("khana-op-async", wa, 2);
+  if (strncmp(refused, "[:error ", 8) != 0) { fprintf(stderr, "thread %ld, write: %s\n", id, refused); __sync_fetch_and_add(&failures, 1); }
+  free(refused);
   khr_arg cl[] = { KHR_INT(h) };
   free(call("khana-close", cl, 1));
   free(n); free(opened);

@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), racketPathsUnder, racketPathsIn, racketPathsBundle, RacketError(..), racketAvailable
+  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsBundle, RacketError(..), racketAvailable
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -60,18 +60,25 @@ data RacketPaths = RacketPaths
   , rpCollectsDir :: FilePath   -- ^ Racket's @collects@
   , rpConfigDir   :: FilePath   -- ^ Racket's @etc@ (its @config.rktd@)
   , rpEmbedRkt    :: FilePath   -- ^ @khana-rkt/khana/embed.rkt@ (compiled: @raco make@)
+  , rpReaders     :: Int        -- ^ how many reader places read the khana beside Racket's own thread (0: none, every
+                                --   read on that thread).  One pool for the process, grown to the most asked for; each
+                                --   is some 60 MB, started at the first read.  The helpers below give 'defaultReaders'.
   } deriving (Eq, Show)
+
+-- | Four readers.
+defaultReaders :: Int
+defaultReaders = 4
 
 -- | The paths of Ubuntu's @racket@ package, and khana-rkt at the given directory.
 racketPathsUnder :: FilePath -> RacketPaths
-racketPathsUnder khanaRkt = RacketPaths "/usr/lib/racket" "/usr/share/racket/collects" "/etc/racket" (khanaRkt </> "khana" </> "embed.rkt")
+racketPathsUnder khanaRkt = RacketPaths "/usr/lib/racket" "/usr/share/racket/collects" "/etc/racket" (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | The paths of a Racket installed under a prefix (@./configure --prefix=…@, then @make install@), and khana-rkt at
 -- the given directory.
 racketPathsIn :: FilePath -> FilePath -> RacketPaths
 racketPathsIn prefix khanaRkt =
   RacketPaths (prefix </> "lib" </> "racket") (prefix </> "share" </> "racket" </> "collects") (prefix </> "etc" </> "racket")
-              (khanaRkt </> "khana" </> "embed.rkt")
+              (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
 -- khana-rkt (compiled, with its store) in one directory that can be moved anywhere.
@@ -80,7 +87,7 @@ racketPathsIn prefix khanaRkt =
 -- > dir/khana-rkt/khana/embed.rkt (and the rest, compiled)   dir/khana-rkt/store/target/release/libkhana_store.so
 racketPathsBundle :: FilePath -> RacketPaths
 racketPathsBundle dir =
-  RacketPaths (dir </> "boot") (dir </> "collects") (dir </> "etc") (dir </> "khana-rkt" </> "khana" </> "embed.rkt")
+  RacketPaths (dir </> "boot") (dir </> "collects") (dir </> "etc") (dir </> "khana-rkt" </> "khana" </> "embed.rkt") defaultReaders
 
 -- | What khana-rkt said when it refused (its words as they are, so that a unique-constraint refusal reads as
 -- Datalevin's does), or that the host could not run.
@@ -92,7 +99,7 @@ instance Exception RacketError
 
 -- | An open khana of khana-rkt: its handle, the schema it was opened with, and, while history is folded in, whether
 -- the world asked for legacy replay ('Hosigraph.Internal.Khana.forReplay'; 'Nothing' for an ordinary write).
-data Rkt = Rkt { rktHandle :: !Int, rktSchema :: Schema, rktReplay :: Maybe Bool }
+data Rkt = Rkt { rktHandle :: !Int, rktSchema :: Schema, rktReplay :: Maybe Bool, rktReaders :: !Int }
 
 -- ---------------------------------------------------------------------------
 -- The host (khana_host.c)
@@ -102,6 +109,8 @@ foreign import ccall safe "khr_start"
   c_khr_start :: CString -> CString -> CString -> CString -> CString -> CSize -> IO CInt
 foreign import ccall safe "khr_call"
   c_khr_call :: CString -> Ptr () -> CInt -> Ptr (Ptr Word8) -> Ptr CSize -> IO CInt
+foreign import ccall safe "khr_call_reply"
+  c_khr_call_reply :: CString -> Ptr () -> CInt -> Ptr (Ptr Word8) -> Ptr CSize -> IO CInt
 foreign import ccall unsafe "khr_free"
   c_khr_free :: Ptr Word8 -> IO ()
 
@@ -125,18 +134,26 @@ data Arg = AInt Int64 | ABytes B.ByteString
 argSize :: Int
 argSize = 32
 
-call :: String -> [Arg] -> IO B.ByteString
-call fn args =
+call, callReply :: String -> [Arg] -> IO B.ByteString
+-- | On Racket's own thread.
+call = callBy c_khr_call
+-- | Handed to a reader place on Racket's thread, and its answer waited for on this one (@khr_call_reply@: the reply and
+-- its tag are added to the arguments).
+callReply = callBy c_khr_call_reply
+
+callBy :: (CString -> Ptr () -> CInt -> Ptr (Ptr Word8) -> Ptr CSize -> IO CInt) -> String -> [Arg] -> IO B.ByteString
+callBy c_fn fn args =
   withCString fn $ \cfn -> allocaBytes (argSize * max 1 (length args)) $ \arr ->
     withArgs arr (zip [0 ..] args) $
       alloca $ \outP -> alloca $ \lenP -> do
-        r <- c_khr_call cfn (castPtr arr) (fromIntegral (length args)) outP lenP
+        r <- c_fn cfn (castPtr arr) (fromIntegral (length args)) outP lenP
         case r of
           0 -> do
             out <- peek outP
             n   <- peek lenP
             B.packCStringLen (castPtr out, fromIntegral n) `finally` c_khr_free out
           -1 -> throwIO (RacketError "khana-rkt: Racket is not started (startRacket)")
+          -3 -> throwIO (RacketError "khana-rkt: a reader's answer was lost (no memory to copy it)")
           _  -> throwIO (RacketError ("khana-rkt: no door function " ++ fn ++ ", or wrong arguments"))
   where
     withArgs _ [] k = k
@@ -164,8 +181,9 @@ startRacket _ = throwIO (RacketError "khana-rkt: this hosigraph was built withou
 
 data Arg = AInt Int | ABytes B.ByteString
 
-call :: String -> [Arg] -> IO B.ByteString
+call, callReply :: String -> [Arg] -> IO B.ByteString
 call _ _ = throwIO (RacketError "khana-rkt: this hosigraph was built without the khana-racket flag")
+callReply = call
 #endif
 
 -- | The answer of a door function: @[:ok value]@, or @[:error "…"]@ thrown as 'RacketError'.
@@ -185,8 +203,21 @@ keywordsBack e = case e of
   EMap kvs -> EMap [ (keywordsBack k, keywordsBack v) | (k, v) <- kvs ]
   _        -> e
 
+-- | A write (or anything) of khana-op, on Racket's own thread.
 op :: Rkt -> Text -> IO Edn
 op r req = answerOf "khana-op" =<< call "khana-op" [AInt (fromIntegral (rktHandle r)), ABytes (TE.encodeUtf8 req)]
+
+-- | A read that may be long (a query, a scan): by a reader place, beside the other reads and the writes, from the
+-- newest commit when it starts (so a read after a write that has returned sees it).  Racket's own thread only hands it
+-- over.  A khana with no readers reads on that thread ('op').
+--
+-- A point read (an entity, a lookup, the high end of an index) stays on Racket's thread: it takes some tens of
+-- microseconds there, less than handing it to a reader and back (some 150), while a query of a few milliseconds is
+-- read about three times as fast by four readers as by that one thread.
+readOp :: Rkt -> Text -> IO Edn
+readOp r req
+  | rktReaders r > 0 = answerOf "khana-op-async" =<< callReply "khana-op-async" [AInt (fromIntegral (rktHandle r)), ABytes (TE.encodeUtf8 req)]
+  | otherwise        = op r req
 
 bad :: String -> IO a
 bad = throwIO . RacketError . ("khana-rkt: " ++)
@@ -240,8 +271,8 @@ one v = either bad pure (rktVal v)
 
 -- | Open (making it if needed) the khana in this directory, with this schema laid over the one the file keeps.
 -- A schema with a fulltext attribute is refused.
-openRkt :: FilePath -> Schema -> IO Rkt
-openRkt dir schema = do
+openRkt :: Int -> FilePath -> Schema -> IO Rkt
+openRkt readers dir schema = do
   case [ k | (k, a) <- M.toList schema, asFulltext a ] of
     [] -> pure ()
     ks -> bad ("the attribute(s) " ++ unwords (map (T.unpack . kwText) ks)
@@ -249,9 +280,9 @@ openRkt dir schema = do
   createDirectoryIfMissing True dir
   path <- makeAbsolute (dir </> "khana.redb")
   e <- answerOf "khana-open-file" =<< call "khana-open-file"
-         [ABytes (TE.encodeUtf8 (T.pack path)), ABytes (TE.encodeUtf8 (rktSchemaEdn schema)), ABytes "long", AInt 0]
+         [ABytes (TE.encodeUtf8 (T.pack path)), ABytes (TE.encodeUtf8 (rktSchemaEdn schema)), ABytes "long", AInt (fromIntegral (max 0 readers))]
   case e of
-    EInt h -> pure (Rkt (fromInteger h) schema Nothing)
+    EInt h -> pure (Rkt (fromInteger h) schema Nothing (max 0 readers))
     _      -> bad ("a handle: " ++ T.unpack (renderEdn e))
 
 closeRkt :: Rkt -> IO ()
@@ -351,12 +382,12 @@ rktDatomCount r = do
     _      -> bad ("a count: " ++ T.unpack (renderEdn e))
 
 rktDatoms :: Rkt -> IO [Datom]
-rktDatoms r = datomsOf =<< op r "{:op :datoms}"
+rktDatoms r = datomsOf =<< readOp r "{:op :datoms}"
 
 -- | A page of datoms, as 'Hosigraph.Internal.Khana.Dtlv.dtlvDatomPage' gives it.
 rktDatomPage :: Rkt -> Maybe EntityId -> Int -> IO ([Datom], Maybe EntityId)
 rktDatomPage r lo n = do
-  e <- op r ("{:op :page :lo " <> maybe "nil" (T.pack . show) lo <> " :n " <> T.pack (show (max 1 n)) <> "}")
+  e <- readOp r ("{:op :page :lo " <> maybe "nil" (T.pack . show) lo <> " :n " <> T.pack (show (max 1 n)) <> "}")
   case e of
     EVec [ds, ENil]    -> (\x -> (x, Nothing)) <$> datomsOf ds
     EVec [ds, EInt nx] -> (\x -> (x, Just (fromInteger nx))) <$> datomsOf ds
@@ -418,7 +449,7 @@ query txt inputs = do
 rktQueryCells :: Rkt -> Text -> [Input] -> IO [[Cell]]
 rktQueryCells r txt inputs = do
   (req, cells) <- query txt inputs
-  e <- op r ("{:op :query-many :qs [" <> req <> "]}")
+  e <- readOp r ("{:op :query-many :qs [" <> req <> "]}")
   case e of
     EVec [x] -> cells x
     _        -> bad ("an answer of one query: " ++ T.unpack (T.take 200 (renderEdn e)))
@@ -428,7 +459,7 @@ rktQueryMany :: Rkt -> [(Text, [Input])] -> IO [[[Cell]]]
 rktQueryMany _ [] = pure []
 rktQueryMany r qs = do
   prepared <- mapM (uncurry query) qs
-  e <- op r ("{:op :query-many :qs [" <> T.unwords (map fst prepared) <> "]}")
+  e <- readOp r ("{:op :query-many :qs [" <> T.unwords (map fst prepared) <> "]}")
   case e of
     EVec xs | length xs == length prepared -> zipWithM snd prepared xs
     _ -> bad ("a batch answer of the wrong shape: " ++ T.unpack (T.take 200 (renderEdn e)))

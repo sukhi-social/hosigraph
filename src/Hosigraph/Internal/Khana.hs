@@ -196,10 +196,10 @@ openKhana (KhanaRuntime sc rp tk) backend dir schema0 = do
     KhanaDatalevinJvm _ _ -> case sc of
       Just s  -> open (Resident s)
       Nothing -> throwIO (BadArgument "KhanaDatalevinJvm needs a KhanaRuntime made for it (newKhanaRuntime)")
-    KhanaRacket _
+    KhanaRacket paths
       | any asFulltext (M.elems schema0) -> throwIO (SchemaRefused ("the attribute(s) " ++ unwords [ T.unpack (kwText k) | (k, a) <- M.toList schema0, asFulltext a ]
                                                     ++ " are fulltext, and KhanaRacket does not take fulltext attributes yet"))
-      | otherwise -> RacketKhana <$> openRkt dir (khanaSchema schema0)
+      | otherwise -> RacketKhana <$> openRkt (rpReaders paths) dir (khanaSchema schema0)
   where
     fulltextRefusal =
       "the attribute(s) " ++ unwords [ T.unpack (kwText k) | (k, a) <- M.toList schema0, asFulltext a ]
@@ -266,7 +266,7 @@ markIn m = case M.lookup schemaMarkAttr m of
 -- opened with into the file, so a schema that may still be refused must not be given to a khana that is to be left as it was.
 peekKhana :: KhanaRuntime -> KhanaBackend -> FilePath -> IO (Word64, Int, Maybe Text)
 peekKhana _ (KhanaRacket _) dir = do
-  r <- openRkt dir (khanaSchema M.empty)                    -- the schema the file keeps, not changed
+  r <- openRkt 0 dir (khanaSchema M.empty)                  -- the schema the file keeps, not changed; one read, on Racket's thread
   m <- rktEntity r metaEntity `finally` closeRkt r
   pure (seqIn m, genIn m, markIn m)
 peekKhana (KhanaRuntime sc rp _) backend dir = do
