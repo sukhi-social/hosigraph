@@ -30,7 +30,7 @@ import qualified System.IO as SysIO
 import           System.Exit
 import           System.FilePath ((</>))
 import           System.Info (os)
-import           System.IO.Error (isPermissionError)
+import           System.IO.Error (isPermissionError, isAlreadyInUseError)
 import           System.IO
 import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess, readProcessWithExitCode)
 import           System.Timeout (timeout)
@@ -1011,10 +1011,11 @@ markerCount marker root = do
       countFile p
   where
     -- read in blocks of 4 MB: on Linux Datalevin's data.mdb is a sparse file of 1 GB, and B.readFile took it whole.
-    -- On Windows a khana that is open is locked (redb locks its file), and cannot be read until it is closed: it is
-    -- left out there, and each test that counts also counts again once the world is closed.
+    -- On Windows a file held locked cannot be read while the world is open (the khana's: redb locks it; the world's
+    -- lock file): it is left out there, and each test that counts also counts again once the world is closed.
     countFile p = SysIO.withBinaryFile p SysIO.ReadMode (\hd -> blocks hd 0 B.empty)
-                    `catch` \(e :: IOException) -> if os == "mingw32" && isPermissionError e then pure 0 else throwIO e
+                    `catch` \(e :: IOException) ->
+                      if os == "mingw32" && (isPermissionError e || isAlreadyInUseError e) then pure 0 else throwIO e
     keep = B.length marker - 1
     blocks hd n carry = do
       blk <- B.hGet hd (4 * 1024 * 1024)
