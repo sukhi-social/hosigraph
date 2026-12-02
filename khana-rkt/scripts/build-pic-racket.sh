@@ -9,6 +9,8 @@
 # The source archive is checked against its SHA-256 (the one the release page gives) before it is
 # unpacked; for a version not listed below, give SHA256=… in the environment.
 #
+# The boot files are compressed (LZ4: 48 MB to 12; Racket starts some 30 ms later).
+#
 # Wants a C compiler, make, and the headers of liblz4, zlib and ncurses.  Takes some minutes.
 set -euo pipefail
 
@@ -31,7 +33,7 @@ curl -fsSL --retry 4 -o "$work/$tgz" "https://download.racket-lang.org/releases/
 echo "$want  $work/$tgz" | sha256sum -c --quiet - || { echo "build-pic-racket: $tgz is not the archive expected" >&2; exit 1; }
 tar -xzf "$work/$tgz" -C "$work"
 cd "$work/racket-$version/src"
-CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix="$prefix" >"$work/configure.log" 2>&1 ||
+CFLAGS="-fPIC -O2" ./configure --enable-cs --enable-compressboot --prefix="$prefix" >"$work/configure.log" 2>&1 ||
   { tail -40 "$work/configure.log"; exit 1; }
 make -j"$(nproc)" >"$work/make.log" 2>&1 || { tail -60 "$work/make.log"; exit 1; }
 make install >"$work/install.log" 2>&1 || { tail -40 "$work/install.log"; exit 1; }

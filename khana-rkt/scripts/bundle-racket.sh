@@ -11,7 +11,7 @@
 # takes Ubuntu's racket package.  khana-rkt's store must be built first (cargo build --release in
 # khana-rkt/store).
 #
-#   OUT/boot/{petite,scheme,racket}.boot   OUT/collects/   OUT/etc/config.rktd
+#   OUT/boot/{petite,scheme,racket}.boot   OUT/collects/ (compiled, only what khana-rkt loads)   OUT/etc/config.rktd
 #   OUT/khana-rkt/khana/*.rkt (compiled)   OUT/khana-rkt/store/target/release/libkhana_store.so
 set -euo pipefail
 
@@ -64,6 +64,19 @@ cp -p "$store" "$out"/khana-rkt/store/target/release/
     (for ([f (in-directory \"$out/khana-rkt/khana\")]
           #:when (regexp-match? #rx\"[.]rkt$\" (path->string f)))
       (managed-compile-zo f)))"
+# Of the collects, only the compiled modules khana-rkt loads, and no sources: Racket loads a .zo whose
+# source is not there.  (All of them, with their sources, are some 37 MB; these are some 8.)
+"$racket" "$here/scripts/collects-used.rkt" "$collects" "$out"/khana-rkt/khana/*.rkt > "$out/used"
+[ -s "$out/used" ] || { echo "bundle: no collects found used" >&2; exit 1; }
+mv "$out/collects" "$out/collects.all"
+while IFS= read -r f; do
+  d=$(dirname "$f"); b=$(basename "$f")
+  zo=$d/compiled/${b%.*}_${b##*.}.zo
+  [ -r "$out/collects.all/$zo" ] || { echo "bundle: no $zo" >&2; exit 1; }
+  mkdir -p "$out/collects/$d/compiled"
+  cp -p "$out/collects.all/$zo" "$out/collects/$zo"
+done < "$out/used"
+rm -rf "$out/collects.all" "$out/used"
 # Racket loads a .zo only when it is not older than its source.
 find "$out" -name '*.zo' -exec touch {} +
 

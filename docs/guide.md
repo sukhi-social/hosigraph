@@ -479,7 +479,7 @@ libhosi (the C ABI, `hosigraph-abi`) can carry khana-rkt inside it. Opened with 
 It takes three steps to build, and gives two directories to ship:
 
 1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 9.3's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
-2. **The Racket bundle**: `khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 80 MB). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
+2. **The Racket bundle**: `khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 22 MB on Linux: of Racket's collects, only the compiled modules khana-rkt loads, and the boot files compressed). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
 3. **libhosi with the flag**:
 
    ```sh

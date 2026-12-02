@@ -41,14 +41,14 @@ RACKET_LIB ?= $(RACKET_PREFIX)/lib/libracketcs.a
 RACKET_BOOT_DIR ?= $(RACKET_PREFIX)/lib/racket
 RACKET_COLLECTS_DIR ?= $(RACKET_PREFIX)/share/racket/collects
 RACKET_CONFIG_DIR ?= $(RACKET_PREFIX)/etc/racket
-RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -Wl,--export-dynamic-symbol='rktio_*'
 else
 RACKET_INCLUDE ?= /usr/include/racket
 RACKET_LIB ?= /usr/lib/libracketcs.a
 RACKET_BOOT_DIR ?= /usr/lib/racket
 RACKET_COLLECTS_DIR ?= /usr/share/racket/collects
 RACKET_CONFIG_DIR ?= /etc/racket
-RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -Wl,--export-dynamic-symbol='rktio_*'
 endif
 
 prepare ?= true
