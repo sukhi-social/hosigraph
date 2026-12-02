@@ -153,7 +153,7 @@ callBy c_fn fn args =
             n   <- peek lenP
             B.packCStringLen (castPtr out, fromIntegral n) `finally` c_khr_free out
           -1 -> throwIO (RacketError "khana-rkt: Racket is not started (startRacket)")
-          -3 -> throwIO (RacketError "khana-rkt: a reader's answer could not be copied (no memory)")
+          -3 -> throwIO (RacketError "khana-rkt: a reader's answer was lost (no memory to copy it)")
           _  -> throwIO (RacketError ("khana-rkt: no door function " ++ fn ++ ", or wrong arguments"))
   where
     withArgs _ [] k = k

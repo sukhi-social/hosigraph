@@ -61,7 +61,7 @@ int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size
 /* Call a door function that answers through a reader place: fn(args..., reply, tag), where reply is a C
  * function of this host and tag says which caller waits.  Racket is called only to hand the request
  * over; the answer is waited for on the calling thread.  Return codes as for khr_call (at most 6
- * arguments), and -3: the answer could not be copied (no memory).  An [:error …] from fn itself (no
+ * arguments), and -3: the answer was lost (no memory to copy it).  An [:error …] from fn itself (no
  * readers, a write) is the answer. */
 int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len);
 

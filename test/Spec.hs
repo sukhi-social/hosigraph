@@ -2519,6 +2519,9 @@ rktTests be =
           w <- write h [Create (Tmp 1) "p/name" (Lit (VStr (T.pack ("p" ++ show i)))), Create (Tmp 1) "p/n" (Lit (VInt (fromIntegral i)))]
           [ent] <- getEntities h [wrTemps w M.! 1]
           when (M.lookup "p/n" ent /= Just [VInt (fromIntegral i)]) (note ("after write " ++ show i ++ ": " ++ show ent))
+          -- and through a reader, whose view must move to this write
+          rows <- query h "[:find ?n :in $ ?name :where [?e :p/name ?name] [?e :p/n ?n]]" [InScalar (VStr (T.pack ("p" ++ show i)))]
+          when (rows /= [[VInt (fromIntegral i)]]) (note ("after write " ++ show i ++ ", a reader: " ++ show rows))
         mapM_ takeMVar done
         checkEq "no wrong answers" [] =<< readMVar problems
         checkEq "all 60 are there" [[VInt 60]] =<< query h "[:find (count ?e) :where [?e :p/n _]]" []

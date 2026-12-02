@@ -57,8 +57,9 @@
 ;; wanted: how many readers this khana wants (0 for a khana in memory); head:
 ;; shared with the readers, slot 0 the newest max-tx, slot 1 set to 1 when it
 ;; is closed (#f in memory); where: what a reader needs to read it, (vector
-;; handle store-address path head)
-(struct handle (db write wanted head where))
+;; handle store-address path head); read-async?: a request of it has been
+;; given to the readers (only then has the pool anything of it to let go)
+(struct handle (db write wanted head where [read-async? #:mutable]))
 
 (define handles (make-hash))       ; integer -> handle
 (define next-handle 0)
@@ -96,7 +97,7 @@
 (define (khana-open schema ids)
   (guarded
    (define d (empty-db (schema-of (text schema)) #:ids (string->symbol (text ids))))
-   (answer (add-handle! (lambda (_) (handle (box d) (make-semaphore 1) 0 #f #f))))))
+   (answer (add-handle! (lambda (_) (handle (box d) (make-semaphore 1) 0 #f #f #f))))))
 
 ;; path: the file (made when there is none).  schema: as for khana-open, or
 ;; empty for the one the file keeps.  ids: "uuidv7", "long", or empty for the
@@ -113,7 +114,7 @@
    (define head (make-shared-fxvector 2 0))
    (fxvector-set! head 0 (db-max-tx d))
    (answer (add-handle! (lambda (h) (handle (box d) (make-semaphore 1) readers head
-                                            (vector h (db-store-address d) (text path) head)))))))
+                                            (vector h (db-store-address d) (text path) head) #f))))))
 
 (define (khana-transact h tx)
   (guarded
@@ -159,6 +160,7 @@
      (error who "khana ~a has no readers: open it with khana-open-file and a count of readers" h))
    (unless (exact-integer? tag) (raise-argument-error who "an integer tag" tag))
    (grow-pool! (handle-wanted hd))
+   (set-handle-read-async?! hd #t)
    (place-channel-put pool-requests (vector (handle-where hd) job reply tag))
    (answer tag)))
 
@@ -190,20 +192,25 @@
 ;; acknowledged, every earlier request has been answered.  Then it is marked
 ;; closed (a request that slipped in after is refused), every reader lets its
 ;; view of it go and says so, and the file is closed.  The pool does not grow
-;; meanwhile: a new reader could take a flush meant for another.
+;; meanwhile: a new reader could take a flush meant for another.  The flushes
+;; wait behind every earlier request, of any khana: a close waits for those
+;; too.  A khana never read through the readers skips all this.
 (define (khana-close h)
   (guarded
    (define hd (the-handle h))
    (call-with-semaphore table-lock (lambda () (hash-remove! handles h)))
-   (when (handle-head hd)
-     (call-with-semaphore pool-lock
-       (lambda ()
-         (define-values (acks their-acks) (place-channel))
-         (for ([_ (in-list pool)]) (place-channel-put pool-requests (vector 'flush h their-acks)))
-         (for ([_ (in-list pool)]) (place-channel-get acks))
-         (fxvector-set! (handle-head hd) 1 1)
-         (for ([p (in-list pool)]) (place-channel-put p (vector 'drop h their-acks)))
-         (for ([_ (in-list pool)]) (place-channel-get acks)))))
+   (cond
+     [(handle-read-async? hd)
+      (call-with-semaphore pool-lock
+        (lambda ()
+          (define-values (acks their-acks) (place-channel))
+          (for ([_ (in-list pool)]) (place-channel-put pool-requests (vector 'flush h their-acks)))
+          (for ([_ (in-list pool)]) (place-channel-get acks))
+          (fxvector-set! (handle-head hd) 1 1)
+          (for ([p (in-list pool)]) (place-channel-put p (vector 'drop h their-acks)))
+          (for ([_ (in-list pool)]) (place-channel-get acks))))]
+     ;; never given to the readers: they have nothing of it, and are not waited for
+     [(handle-head hd) (fxvector-set! (handle-head hd) 1 1)])
    (call-with-semaphore (handle-write hd) (lambda () (close-db (unbox (handle-db hd)))))
    (answer #t)))
 
