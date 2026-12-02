@@ -1,0 +1,3 @@
+# The fixture worlds are bytes a manifest signs: no line-ending conversion on checkout (Git for Windows
+# converts text files to CRLF by default, and the manifest then no longer matches its signature).
+test/fixtures/** -text

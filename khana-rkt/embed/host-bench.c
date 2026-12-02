@@ -20,7 +20,7 @@ static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y
 enum { MAX_THREADS = 8, MAX_N = 200000 };
 static double lat[MAX_THREADS][MAX_N];
 static void *worker(void *arg) {
-  long id = (long)arg; char req[512];
+  long id = (long)(intptr_t)arg; char req[512];
   for (int i = 0; i < N; i++) {
     uint8_t *out; size_t len; int r; double t0 = now();
     int k = 1 + (int)((id * 7919 + i * 31) % 2000);
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     for (int j = 0; j < 3; j++) {
       int T = ts[j]; pthread_t th[MAX_THREADS];
       double t0 = now();
-      for (long t = 0; t < T; t++) pthread_create(&th[t], NULL, worker, (void *)t);
+      for (long t = 0; t < T; t++) pthread_create(&th[t], NULL, worker, (void *)(intptr_t)t);
       for (int t = 0; t < T; t++) pthread_join(th[t], NULL);
       double us = now() - t0;
       static double all[MAX_THREADS * MAX_N]; int m = 0;

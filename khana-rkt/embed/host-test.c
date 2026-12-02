@@ -26,7 +26,7 @@ static char *reply_call(const char *fn, const khr_arg *a, int n) {
 }
 
 static void *worker(void *arg) {
-  long id = (long)arg;
+  long id = (long)(intptr_t)arg;
   char path[512], req[256];
   snprintf(path, sizeof path, "%s/host-test-%ld.redb", dir, id);
   remove(path);
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
   dir = argv[5];
   int n = atoi(argv[6]);
   pthread_t ts[64];
-  for (long i = 0; i < n && i < 64; i++) pthread_create(&ts[i], NULL, worker, (void *)i);
+  for (long i = 0; i < n && i < 64; i++) pthread_create(&ts[i], NULL, worker, (void *)(intptr_t)i);
   for (int i = 0; i < n && i < 64; i++) pthread_join(ts[i], NULL);
   printf("%d threads, %d failures\n", n, failures);
   return failures ? 1 : 0;

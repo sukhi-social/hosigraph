@@ -185,6 +185,15 @@ C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問�
 Haskell からは、`embed/khana_host.c` の関数を FFI で呼びます(hosigraph の `KhanaRacket` がそうしています)。
 C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
 
+**macOS と Windows。** khana-rkt そのもの(テストと 120 問)は、Linux・macOS・Windows の CI で回っています。ストアは cargo が作る名前で読みます(Windows では `khana_store.dll`)。
+`embed/` の C のホストは、Linux と macOS では POSIX のスレッド、Windows では Win32(SRW ロックと条件変数)で動きます。Windows では GCC か Clang で作ります(`__atomic` を使うので)。
+macOS と Windows では、racket-lang.org の Racket CS に動的にリンクします。`make -C embed host-test RACKET_HOME=…` の `RACKET_HOME` は、`collects` のある一番上のディレクトリです。空白のないパスにしてください(macOS ならシンボリックリンク、Windows なら `cygpath -m -s` の短い名前)。
+
+* macOS:`lib/Racket.framework/Versions/<版>/Racket` をパスで指してリンクします(このフレームワークには `Versions/Current` がないので、`-framework Racket` では見つかりません)。このライブラリは自分を相対パスで名乗っていて dyld が探さないので、リンクしたプログラムの中でその名を `@rpath/…` に書き換えて、署名し直します。ブートファイルもフレームワークの中にあります。
+* Windows:`lib/libracketcs_*.dll` をリンクして、プログラムの隣にコピーします。ブートファイルは `lib/` にあります。
+* Haskell(`-f khana-racket`)からは、`scripts/racket-link-lib.sh RACKET_HOME OUT` が `-lracketcs` で引けるライブラリを `OUT` に作ります。macOS では `@rpath/libracketcs.dylib` と名乗るライブラリのコピー、Windows では Racket が添えている `.def` から作るインポートライブラリです。手順は `docs/guide.md` にあります。
+* Racket は、マシンと同じアーキテクチャのものを入れます。Apple Silicon で x86_64 の Racket を使うと Rosetta で動き、arm64 のストアを読めません。
+
 **持ち運べる形。** `scripts/` の二つで、Racket ごと一つのディレクトリにまとめます。
 
 * `scripts/build-pic-racket.sh PREFIX`:Racket CS 8.10 をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。

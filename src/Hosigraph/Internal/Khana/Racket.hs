@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsBundle, RacketError(..), racketAvailable
+  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, RacketError(..), racketAvailable
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -39,9 +39,13 @@ import           Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
-import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath)
+import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath, listDirectory, doesFileExist)
 import           System.FilePath ((</>))
+import           System.Info (os)
+import           Data.List (sort)
 #ifdef KHANA_RACKET
+import qualified GHC.Foreign as GHC
+import           GHC.IO.Encoding (utf8)
 import qualified Data.ByteString.Unsafe as BU
 import           Foreign hiding (void)
 import           Foreign.C.String
@@ -79,6 +83,24 @@ racketPathsIn :: FilePath -> FilePath -> RacketPaths
 racketPathsIn prefix khanaRkt =
   RacketPaths (prefix </> "lib" </> "racket") (prefix </> "share" </> "racket" </> "collects") (prefix </> "etc" </> "racket")
               (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
+
+-- | The paths of a Racket from racket-lang.org (its top directory: the one with @collects@ in it), on macOS or
+-- Windows, and khana-rkt at the given directory.  The boot files are in the Racket framework on macOS (under
+-- @lib/Racket.framework/Versions/<version>@, looked for here), beside the DLL (in @lib@) on Windows; elsewhere this
+-- is 'racketPathsIn'.
+racketPathsHome :: FilePath -> FilePath -> IO RacketPaths
+racketPathsHome home khanaRkt = case os of
+  "darwin"  -> do
+    let versions = home </> "lib" </> "Racket.framework" </> "Versions"
+    -- in name order, as khana-rkt/scripts/racket-link-lib.sh picks the library (so the two agree when there are several)
+    vs <- sort <$> (listDirectory versions `catch` \(_ :: IOException) -> pure [])
+    found <- filterM (\d -> doesFileExist (d </> "petite.boot")) [versions </> v </> sub | v <- vs, sub <- ["boot", "."]]
+    case found of
+      boot : _ -> pure (at boot)
+      []       -> ioError (userError ("racketPathsHome: no petite.boot in " ++ versions ++ "/*/boot"))
+  "mingw32" -> pure (at (home </> "lib"))
+  _         -> pure (racketPathsIn home khanaRkt)
+  where at boot = RacketPaths boot (home </> "collects") (home </> "etc") (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
 -- khana-rkt (compiled, with its store) in one directory that can be moved anywhere.
@@ -123,8 +145,10 @@ racketAvailable = True
 startRacket :: RacketPaths -> IO ()
 startRacket p = do
   [boot, collects, config, embed] <- mapM canonicalizePath [rpBootDir p, rpCollectsDir p, rpConfigDir p, rpEmbedRkt p]
-  withCString boot $ \b -> withCString collects $ \c -> withCString config $ \g ->
-    withCString embed $ \e -> allocaBytes 512 $ \err -> do
+  -- UTF-8, as Racket reads them (withCString would use the locale's encoding: on Windows a code page)
+  let utf8Path = GHC.withCString utf8
+  utf8Path boot $ \b -> utf8Path collects $ \c -> utf8Path config $ \g ->
+    utf8Path embed $ \e -> allocaBytes 512 $ \err -> do
       r <- c_khr_start b c g e err 512
       unless (r == 0) $ peekCString err >>= throwIO . RacketError
 

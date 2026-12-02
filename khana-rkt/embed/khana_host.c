@@ -1,13 +1,90 @@
 /* khana_host: see khana_host.h. */
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 #include "chezscheme.h"
 #include "racketcs.h"
 #include "khana_host.h"
+
+/* Threads, locks and the clock: POSIX on Linux and macOS, Win32 on Windows
+ * (built with GCC or Clang there, as GHC's toolchain is: the __atomic builtins
+ * are theirs). */
+#ifdef _WIN32
+#include <windows.h>
+#include <process.h>
+#include <io.h>
+typedef SRWLOCK kh_mutex;
+typedef CONDITION_VARIABLE kh_cond;
+#define KH_MUTEX_INIT SRWLOCK_INIT
+#define KH_COND_INIT CONDITION_VARIABLE_INIT
+static void mutex_init(kh_mutex *m) { InitializeSRWLock(m); }
+static void mutex_destroy(kh_mutex *m) { (void)m; }
+static void mutex_lock(kh_mutex *m) { AcquireSRWLockExclusive(m); }
+static void mutex_unlock(kh_mutex *m) { ReleaseSRWLockExclusive(m); }
+static void cond_init(kh_cond *c) { InitializeConditionVariable(c); }
+static void cond_destroy(kh_cond *c) { (void)c; }
+static void cond_wait(kh_cond *c, kh_mutex *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+static void cond_signal(kh_cond *c) { WakeConditionVariable(c); }
+static void cond_broadcast(kh_cond *c) { WakeAllConditionVariable(c); }
+/* set once by clock_init, in khr_start before the Racket thread starts (so before any caller can spin) */
+static LARGE_INTEGER freq;
+static void clock_init(void) { QueryPerformanceFrequency(&freq); }
+static long long now_ns(void) {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return (long long)((double)t.QuadPart * 1e9 / (double)freq.QuadPart);
+}
+static void *racket_thread(void *);
+static unsigned __stdcall racket_thread_win(void *arg) { racket_thread(arg); return 0; }
+/* a detached thread with this much stack */
+static int start_thread(size_t stack) {
+  uintptr_t h = _beginthreadex(NULL, (unsigned)stack, racket_thread_win, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (!h) return -1;
+  CloseHandle((HANDLE)h);
+  return 0;
+}
+/* the paths are UTF-8 (as Racket reads them): asked of Windows in UTF-16 */
+static int file_readable(const char *p) {
+  wchar_t w[4096];
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, (int)(sizeof w / sizeof w[0])) == 0) return 0;
+  return _waccess(w, 4) == 0;
+}
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+typedef pthread_mutex_t kh_mutex;
+typedef pthread_cond_t kh_cond;
+#define KH_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#define KH_COND_INIT PTHREAD_COND_INITIALIZER
+static void mutex_init(kh_mutex *m) { pthread_mutex_init(m, NULL); }
+static void mutex_destroy(kh_mutex *m) { pthread_mutex_destroy(m); }
+static void mutex_lock(kh_mutex *m) { pthread_mutex_lock(m); }
+static void mutex_unlock(kh_mutex *m) { pthread_mutex_unlock(m); }
+static void cond_init(kh_cond *c) { pthread_cond_init(c, NULL); }
+static void cond_destroy(kh_cond *c) { pthread_cond_destroy(c); }
+static void cond_wait(kh_cond *c, kh_mutex *m) { pthread_cond_wait(c, m); }
+static void cond_signal(kh_cond *c) { pthread_cond_signal(c); }
+static void cond_broadcast(kh_cond *c) { pthread_cond_broadcast(c); }
+static void clock_init(void) {}
+static long long now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+static void *racket_thread(void *);
+static int start_thread(size_t stack) {
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, stack);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int r = pthread_create(&t, &attr, racket_thread, NULL);
+  pthread_attr_destroy(&attr);
+  return r == 0 ? 0 : -1;
+}
+static int file_readable(const char *p) { return access(p, R_OK) == 0; }
+#endif
 
 #define MAX_ARGS 8
 #define MAX_FNS 32
@@ -22,12 +99,12 @@ typedef struct call {
   size_t out_len;
   struct call *next;
   int done;                        /* set (under lock) when the Racket thread is through with it */
-  pthread_cond_t c;                /* its caller waits on it */
+  kh_cond c;                /* its caller waits on it */
 } call_t;
 
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;   /* the state (starting, ready, failed) */
-static pthread_cond_t has_call = PTHREAD_COND_INITIALIZER;  /* for the Racket thread: a call is queued */
+static kh_mutex lock = KH_MUTEX_INIT;
+static kh_cond changed = KH_COND_INIT;   /* the state (starting, ready, failed) */
+static kh_cond has_call = KH_COND_INIT;  /* for the Racket thread: a call is queued */
 static int state = 0;              /* 0 not started, 1 starting, 2 ready, 3 failed */
 static char start_error[256];
 static call_t *first = NULL, *last = NULL;   /* the queue, oldest first */
@@ -51,19 +128,13 @@ static inline void cpu_relax(void) {
 #endif
 }
 
-static inline long now_ns(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec * 1000000000L + t.tv_nsec;
-}
-
 /* the queue has a call in it, read without the lock */
 static int queued(const void *unused) { (void)unused; return __atomic_load_n(&first, __ATOMIC_ACQUIRE) != NULL; }
 static int flag_set(const void *flag) { return __atomic_load_n((const int *)flag, __ATOMIC_ACQUIRE) != 0; }
 
 /* until ready(arg), for SPIN_NS at most; the waiter then sleeps (under the lock) as before */
 static void spin_until(int (*ready)(const void *), const void *arg) {
-  long end = now_ns() + SPIN_NS;
+  long long end = now_ns() + SPIN_NS;
   for (int i = 0; !ready(arg); i++) {
     cpu_relax();
     if ((i & 63) == 63 && now_ns() > end) return;
@@ -141,40 +212,40 @@ static void *racket_thread(void *unused) {
   ba.collects_dir = where.collects_dir;
   ba.config_dir = where.config_dir;
   racket_boot(&ba);
-  door_module = Scons(Sstring_to_symbol("file"), Scons(Sstring(where.embed_rkt), Snil));
+  door_module = Scons(Sstring_to_symbol("file"), Scons(Sstring_utf8(where.embed_rkt, -1), Snil));
   Slock_object(door_module);
   door = Scar(racket_dynamic_require(door_module, Sstring_to_symbol("khana-door")));
   Slock_object(door);
 
-  pthread_mutex_lock(&lock);
+  mutex_lock(&lock);
   state = 2;
-  pthread_cond_broadcast(&changed);
-  pthread_mutex_unlock(&lock);
+  cond_broadcast(&changed);
+  mutex_unlock(&lock);
 
   for (;;) {
     /* waiting is done deactivated, so the reader places can collect meanwhile */
     Sdeactivate_thread();
     spin_until(queued, NULL);
-    pthread_mutex_lock(&lock);
+    mutex_lock(&lock);
     while (first == NULL) {
       racket_waiting = 1;
-      pthread_cond_wait(&has_call, &lock);
+      cond_wait(&has_call, &lock);
       racket_waiting = 0;
     }
-    pthread_mutex_unlock(&lock);
+    mutex_unlock(&lock);
     Sactivate_thread();
     /* the queued calls, one after another, while there are any */
     for (;;) {
-      pthread_mutex_lock(&lock);
+      mutex_lock(&lock);
       call_t *c = first;
       if (c) { __atomic_store_n(&first, c->next, __ATOMIC_RELEASE); if (!c->next) last = NULL; }
-      pthread_mutex_unlock(&lock);
+      mutex_unlock(&lock);
       if (!c) break;
       run(c);
-      pthread_mutex_lock(&lock);
+      mutex_lock(&lock);
       __atomic_store_n(&c->done, 1, __ATOMIC_RELEASE);
-      pthread_cond_signal(&c->c);
-      pthread_mutex_unlock(&lock);
+      cond_signal(&c->c);
+      mutex_unlock(&lock);
     }
   }
   return NULL;
@@ -183,7 +254,7 @@ static void *racket_thread(void *unused) {
 static int readable(const char *dir, const char *file) {
   char p[4096];
   snprintf(p, sizeof p, "%s%s%s", dir, file ? "/" : "", file ? file : "");
-  return access(p, R_OK) == 0;
+  return file_readable(p);
 }
 
 /* the paths Racket was started with are these */
@@ -194,7 +265,7 @@ static int same_place(const char *boot_dir, const char *collects_dir, const char
 
 int khr_start(const char *boot_dir, const char *collects_dir, const char *config_dir,
               const char *embed_rkt, char *err, size_t err_len) {
-  pthread_mutex_lock(&lock);
+  mutex_lock(&lock);
   if (state == 0) {
     /* what booting would die of, said here instead */
     const char *missing = NULL;
@@ -204,7 +275,7 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
     else if (!readable(embed_rkt, NULL)) missing = "khana/embed.rkt cannot be read";
     if (missing) {
       if (err && err_len) snprintf(err, err_len, "khana host: %s", missing);
-      pthread_mutex_unlock(&lock);
+      mutex_unlock(&lock);
       return -1;
     }
     where.boot_dir = strdup(boot_dir);
@@ -212,18 +283,13 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
     where.config_dir = strdup(config_dir);
     where.embed_rkt = strdup(embed_rkt);
     state = 1;
-    pthread_t t;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 64 * 1024 * 1024);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &attr, racket_thread, NULL) != 0) {
+    clock_init();
+    if (start_thread(64 * 1024 * 1024) != 0) {
       state = 3;
       snprintf(start_error, sizeof start_error, "khana host: could not start the Racket thread");
     }
-    pthread_attr_destroy(&attr);
   }
-  while (state == 1) pthread_cond_wait(&changed, &lock);
+  while (state == 1) cond_wait(&changed, &lock);
   int r = state == 2 ? 0 : -1;
   if (r) {
     if (err && err_len) snprintf(err, err_len, "%s", start_error);
@@ -234,32 +300,32 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
       snprintf(err, err_len, "khana host: Racket is already running in this process with other paths (boot %s, door %s); "
                "there is one Racket for the process, and it is not started again", where.boot_dir, where.embed_rkt);
   }
-  pthread_mutex_unlock(&lock);
+  mutex_unlock(&lock);
   return r;
 }
 
 int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
   call_t c = { .fn = fn, .args = args, .nargs = nargs, .code = -2 };
-  pthread_mutex_lock(&lock);
-  if (state != 2) { pthread_mutex_unlock(&lock); return -1; }
-  pthread_cond_init(&c.c, NULL);
+  mutex_lock(&lock);
+  if (state != 2) { mutex_unlock(&lock); return -1; }
+  cond_init(&c.c);
   if (last) last->next = &c; else __atomic_store_n(&first, &c, __ATOMIC_RELEASE);
   last = &c;
-  if (racket_waiting) pthread_cond_signal(&has_call);
-  pthread_mutex_unlock(&lock);
+  if (racket_waiting) cond_signal(&has_call);
+  mutex_unlock(&lock);
   caller_spin(&c.done);
-  pthread_mutex_lock(&lock);
-  while (!c.done) pthread_cond_wait(&c.c, &lock);
-  pthread_mutex_unlock(&lock);
-  pthread_cond_destroy(&c.c);
+  mutex_lock(&lock);
+  while (!c.done) cond_wait(&c.c, &lock);
+  mutex_unlock(&lock);
+  cond_destroy(&c.c);
   if (c.code == 0) { *out = c.out; *out_len = c.out_len; }
   return c.code;
 }
 
 /* A caller of khr_call_reply waiting for its answer: the tag a reader place is given is its address. */
 typedef struct {
-  pthread_mutex_t m;
-  pthread_cond_t c;
+  kh_mutex m;
+  kh_cond c;
   int done;
   uint8_t *out;
   size_t len;
@@ -271,19 +337,19 @@ static void reply(int64_t tag, const uint8_t *bytes, size_t len) {
   /* no bytes: the reader could not give an answer (see embed-reader.rkt); the caller gets -3 */
   uint8_t *copy = bytes ? malloc(len ? len : 1) : NULL;
   if (copy && len) memcpy(copy, bytes, len);
-  pthread_mutex_lock(&w->m);
+  mutex_lock(&w->m);
   w->out = copy;
   w->len = copy ? len : 0;
   __atomic_store_n(&w->done, 1, __ATOMIC_RELEASE);
-  pthread_cond_signal(&w->c);
-  pthread_mutex_unlock(&w->m);
+  cond_signal(&w->c);
+  mutex_unlock(&w->m);
 }
 
 int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
   if (nargs < 0 || nargs + 2 > MAX_ARGS) return -2;
   waiter_t w;
-  pthread_mutex_init(&w.m, NULL);
-  pthread_cond_init(&w.c, NULL);
+  mutex_init(&w.m);
+  cond_init(&w.c);
   w.done = 0; w.out = NULL; w.len = 0;
   khr_arg all[MAX_ARGS];
   for (int i = 0; i < nargs; i++) all[i] = args[i];
@@ -297,9 +363,9 @@ int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out
       /* handed to a reader: it answers once (a reader answers what it was given before it stops) */
       free(ack);
       caller_spin(&w.done);
-      pthread_mutex_lock(&w.m);
-      while (!w.done) pthread_cond_wait(&w.c, &w.m);
-      pthread_mutex_unlock(&w.m);
+      mutex_lock(&w.m);
+      while (!w.done) cond_wait(&w.c, &w.m);
+      mutex_unlock(&w.m);
       if (!w.out) r = -3;
       else { *out = w.out; *out_len = w.len; }
     } else {
@@ -307,8 +373,8 @@ int khr_call_reply(const char *fn, const khr_arg *args, int nargs, uint8_t **out
       *out_len = ack_len;
     }
   }
-  pthread_cond_destroy(&w.c);
-  pthread_mutex_destroy(&w.m);
+  cond_destroy(&w.c);
+  mutex_destroy(&w.m);
   return r;
 }
 

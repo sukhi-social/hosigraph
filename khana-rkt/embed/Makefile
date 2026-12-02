@@ -1,42 +1,96 @@
-# Embed khana in a C program (Racket CS's libracketcs).  Paths are those of the
-# Ubuntu racket package; set them for another install.
+# Embed khana in a C program (Racket CS's libracketcs).  On Linux the paths are
+# those of the Ubuntu racket package; set them for another install.
+#
+# macOS: a Racket from racket-lang.org (RACKET_HOME, its top directory); the
+# program links the library of the Racket framework in its lib/ (the framework
+# has only Versions/<version>/, so it is linked by that path, not -framework),
+# and the boot files are in the framework too.
+# Windows (MSYS2 or Git Bash, with gcc or clang): the same, linking
+# lib/libracketcs*.dll, with the boot files beside it; the DLL is copied next to
+# the program so that it is found when it runs.
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
+RACKET_HOME ?= /Applications/Racket
+RACKET_INCLUDE ?= $(RACKET_HOME)/include
+RACKET_FW_VERSION ?= $(firstword $(wildcard $(RACKET_HOME)/lib/Racket.framework/Versions/*))
+RACKET_BOOT_DIR ?= $(patsubst %/,%,$(dir $(firstword $(wildcard $(RACKET_FW_VERSION)/boot/petite.boot $(RACKET_FW_VERSION)/petite.boot))))
+RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
+RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
+RACKET_LINK ?= $(RACKET_FW_VERSION)/Racket -Wl,-rpath,$(RACKET_HOME)/lib
+# the library calls itself Racket.framework/Versions/<version>/Racket, a path dyld does not search: the program is
+# told to look for it through its rpath (and signed again, as macOS wants once a program is changed)
+RACKET_FW_NAME = $(patsubst $(RACKET_HOME)/lib/%,%,$(RACKET_FW_VERSION))/Racket
+fix-install-name = install_name_tool -change $(RACKET_FW_NAME) @rpath/$(RACKET_FW_NAME) $@ && codesign -f -s - $@
+else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
+RACKET_HOME ?= C:/PROGRA~1/Racket
+RACKET_INCLUDE ?= $(RACKET_HOME)/include
+RACKET_DLL ?= $(firstword $(wildcard $(RACKET_HOME)/lib/libracketcs*.dll))
+RACKET_BOOT_DIR ?= $(RACKET_HOME)/lib
+RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
+RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
+RACKET_LINK ?= $(RACKET_DLL) -lpthread
+else
 RACKET_INCLUDE ?= /usr/include/racket
 RACKET_LIB ?= /usr/lib/libracketcs.a
 RACKET_BOOT_DIR ?= /usr/lib/racket
 RACKET_COLLECTS_DIR ?= /usr/share/racket/collects
 RACKET_CONFIG_DIR ?= /etc/racket
+RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+endif
+
+# scratch files go here; the door (khana/embed.rkt) is this
+ifdef RACKET_DLL
+# Racket on Windows reads Windows paths (C:/...), not MSYS ones (/c/...)
+TMP_DIR ?= $(shell cygpath -m "$(or $(TEMP),/tmp)")
+EMBED_RKT ?= $(shell cygpath -m "$(abspath ../khana/embed.rkt)")
+else
+TMP_DIR ?= $(or $(TMPDIR),/tmp)
+EMBED_RKT ?= $(abspath ../khana/embed.rkt)
+endif
+
+# Windows finds a DLL next to the program; macOS, the framework through the rpath
+ifdef RACKET_DLL
+copy-dll = cp $(RACKET_DLL) .
+else ifdef RACKET_FW_VERSION
+copy-dll = $(fix-install-name)
+else
+copy-dll =
+endif
 
 embed-demo: embed-demo.c
-	$(CC) -O2 -o $@ $< -I$(RACKET_INCLUDE) \
+	$(CC) -O2 -o $@ $< -I"$(RACKET_INCLUDE)" \
 	  -DRACKET_BOOT_DIR='"$(RACKET_BOOT_DIR)"' -DRACKET_COLLECTS_DIR='"$(RACKET_COLLECTS_DIR)"' \
 	  -DRACKET_CONFIG_DIR='"$(RACKET_CONFIG_DIR)"' \
-	  $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+	  $(RACKET_LINK)
+	$(copy-dll)
 
 run: embed-demo
-	raco make ../khana/embed.rkt
-	rm -f /tmp/khana-embed-demo.redb
-	./embed-demo "$(abspath ../khana/embed.rkt)" /tmp/khana-embed-demo.redb
-	rm -f /tmp/khana-embed-demo.redb
+	raco make ../khana/embed.rkt ../khana/embed-reader.rkt
+	rm -f "$(TMP_DIR)/khana-embed-demo.redb"
+	./embed-demo "$(EMBED_RKT)" "$(TMP_DIR)/khana-embed-demo.redb"
+	rm -f "$(TMP_DIR)/khana-embed-demo.redb"
 
 # khana_host (a thread of its own for Racket) called from 8 threads at once
 # (the program is host-test-bin; host-test runs it, every time it is asked)
 host-test-bin: host-test.c khana_host.c khana_host.h
-	$(CC) -O2 -o $@ host-test.c khana_host.c -I$(RACKET_INCLUDE) $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+	$(CC) -O2 -o $@ host-test.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
+	$(copy-dll)
 
 host-test: host-test-bin
-	raco make ../khana/embed.rkt
-	./host-test-bin $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp 8
+	raco make ../khana/embed.rkt ../khana/embed-reader.rkt
+	./host-test-bin "$(RACKET_BOOT_DIR)" "$(RACKET_COLLECTS_DIR)" "$(RACKET_CONFIG_DIR)" "$(EMBED_RKT)" "$(TMP_DIR)" 8
 
 # what a call through khana_host costs, from 1, 4 and 8 threads (see host-bench.c)
 N ?= 20000
 READERS ?= 4
 host-bench-bin: host-bench.c khana_host.c khana_host.h
-	$(CC) -O2 -o $@ host-bench.c khana_host.c -I$(RACKET_INCLUDE) $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+	$(CC) -O2 -o $@ host-bench.c khana_host.c -I"$(RACKET_INCLUDE)" $(RACKET_LINK)
+	$(copy-dll)
 
 host-bench: host-bench-bin
-	raco make ../khana/embed.rkt
-	./host-bench-bin $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp/khana-host-bench.redb $(N) $(READERS)
+	raco make ../khana/embed.rkt ../khana/embed-reader.rkt
+	./host-bench-bin "$(RACKET_BOOT_DIR)" "$(RACKET_COLLECTS_DIR)" "$(RACKET_CONFIG_DIR)" "$(EMBED_RKT)" "$(TMP_DIR)/khana-host-bench.redb" $(N) $(READERS)
 
 .PHONY: run host-test host-bench clean
 clean:
-	rm -f embed-demo host-test-bin host-bench-bin
+	rm -f embed-demo host-test-bin host-bench-bin *.exe libracketcs*.dll
