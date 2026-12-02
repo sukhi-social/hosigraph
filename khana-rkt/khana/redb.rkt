@@ -223,9 +223,16 @@
   (raise (exn:khana-store (format "~a: ~a (~a)" who msg (kind-of code))
                           (current-continuation-marks) (kind-of code))))
 
-(define table-names (make-weak-hash))
-(define (tname t) (or (hash-ref table-names t #f)
-                      (let ([b (string->bytes/utf-8 t)]) (hash-set! table-names t b) b)))
+;; a table's name as bytes, made once.  An immutable hash in a box, read with no lock (as the parse cache in
+;; engine.rkt): a mutable table takes a lock on every read, which parallel threads queue on.  The tables are a few.
+(define table-names (box (hash)))
+(define (tname t)
+  (or (hash-ref (unbox table-names) t #f)
+      (let ([b (string->bytes/utf-8 t)])
+        (let retry ()
+          (define old (unbox table-names))
+          (unless (box-cas! table-names old (hash-set (if (> (hash-count old) 256) (hash) old) t b)) (retry)))
+        b)))
 
 (define (snap-get s table key)
   (define t (tname table))
