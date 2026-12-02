@@ -15,6 +15,12 @@
 ;;   reply a number    a C function void (int64_t tag, const uint8_t *bytes, size_t len),
 ;;                     called on this place's thread; the bytes live only during the call
 ;;   reply a channel   (cons tag bytes) is put on it
+;; A view holds a read transaction of its store, which keeps the pages it
+;; sees from being reused (the file grows instead).  So a view the khana has
+;; moved past (a write committed after it) is closed after each request and,
+;; while the reader waits, every 10 ms; after a second with no request, every
+;; view is closed.  A view is kept while it is the newest one because opening
+;; one costs about as much as a short query.
 ;; Closing a khana: (vector 'flush handle acks) on the shared channel, one for
 ;; each reader, behind every request sent before it.  A reader that takes one
 ;; has answered all it took before; it puts the handle on acks and waits on
@@ -24,6 +30,9 @@
 (require racket/place racket/fixnum ffi/unsafe "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
 (provide main)
+
+(define tick 0.01)                    ; s
+(define idle-ticks 100)               ; a second
 
 (define c-reply-type (_fun #:blocking? #t _int64 _pointer _size -> _void))
 
@@ -40,22 +49,53 @@
                    (lambda () (free p)))]
     [else (place-channel-put reply (cons tag bytes))]))
 
+;; The caller waits for exactly one answer: when the answer cannot be given
+;; (no memory for its copy), a short failure is, and failing that the C
+;; function is called with no bytes at all (NULL), which khana_host.c takes
+;; as an answer lost.
+(define (deliver/always reply tag bytes)
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (with-handlers ([exn:fail?
+                                      (lambda (_)
+                                        (when (exact-integer? reply)
+                                          (with-handlers ([exn:fail? void])
+                                            ((cast reply _intptr c-reply-type) tag #f 0))))])
+                       (deliver reply tag (failure (format "the reader could not give its answer: ~a" (exn-message e))))))])
+    (deliver reply tag bytes)))
+
 (define (main ch)
   (define requests (place-channel-get ch))
   (place-channel-put ch 'ready)                 ; loaded: the opener waits for it
+  ;; views: handle -> (cons view head)
   (define (drop views m)
     (define h (vector-ref m 1))
-    (define v (hash-ref views h #f))
-    (when v (with-handlers ([exn:fail? void]) (close-db v)))
+    (define vh (hash-ref views h #f))
+    (when vh (with-handlers ([exn:fail? void]) (close-db (car vh))))
     (place-channel-put (vector-ref m 2) h)
     (hash-remove views h))
-  (let loop ([views (hasheqv)])          ; handle -> its view
-    (define m (sync ch requests))
+  ;; the views their khana has moved past, closed
+  (define (drop-stale views)
+    (for/fold ([views views]) ([(h vh) (in-hash views)])
+      (define head (cdr vh))
+      (cond
+        [(or (fx= (fxvector-ref head 1) 1) (not (fx= (fxvector-ref head 0) (db-max-tx (car vh)))))
+         (with-handlers ([exn:fail? void]) (close-db (car vh)))
+         (hash-remove views h)]
+        [else views])))
+  (define (drop-all views)
+    (for ([vh (in-hash-values views)]) (with-handlers ([exn:fail? void]) (close-db (car vh))))
+    (hasheqv))
+  (let loop ([views (hasheqv)] [idle 0])          ; idle: ticks with no request
+    (define m (if (zero? (hash-count views)) (sync ch requests) (sync/timeout tick ch requests)))
     (cond
-      [(eq? (vector-ref m 0) 'drop) (loop (drop views m))]
+      [(not m) (if (>= (add1 idle) idle-ticks)
+                   (loop (drop-all views) 0)
+                   (loop (drop-stale views) (add1 idle)))]
+      [(eq? (vector-ref m 0) 'drop) (loop (drop views m) idle)]
       [(eq? (vector-ref m 0) 'flush)
        (place-channel-put (vector-ref m 2) (vector-ref m 1))
-       (loop (drop views (place-channel-get ch)))]
+       (loop (drop views (place-channel-get ch)) idle)]
       [else
        (define where (vector-ref m 0))
        (define h (vector-ref where 0))
@@ -67,10 +107,10 @@
            [(fx= (fxvector-ref head 1) 1) (exn:fail (format "khana ~a is closed" h) (current-continuation-marks))]
            [else
             (with-handlers ([exn:fail? values])
-              (define v (hash-ref views h #f))
-              (if v (db-view-newest v (fxvector-ref head 0))
+              (define vh (hash-ref views h #f))
+              (if vh (db-view-newest (car vh) (fxvector-ref head 0))
                   (db-view (vector-ref where 1) (vector-ref where 2))))]))
-       (define views2 (if (exn? v2) views (hash-set views h v2)))
+       (define views2 (if (exn? v2) views (hash-set views h (cons v2 head))))
        (define bytes
          (if (exn? v2)
              (failure (exn-message v2))
@@ -79,7 +119,5 @@
                (case (vector-ref job 0)
                  [(q) (ask v2 (vector-ref job 1) (vector-ref job 2))]
                  [(op) (answer (hosi-out (hosi-read v2 (hosi-in (string->edn (vector-ref job 1))))))]))))
-       ;; a host whose callback fails must not stop the reader
-       (with-handlers ([exn:fail? void])
-         (deliver (vector-ref m 2) (vector-ref m 3) bytes))
-       (loop views2)])))
+       (deliver/always (vector-ref m 2) (vector-ref m 3) bytes)
+       (loop (drop-stale views2) 0)])))

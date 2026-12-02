@@ -268,7 +268,8 @@ typedef struct {
 /* called by a reader place, on its own thread (never into Racket): the bytes live only during the call */
 static void reply(int64_t tag, const uint8_t *bytes, size_t len) {
   waiter_t *w = (waiter_t *)(intptr_t)tag;
-  uint8_t *copy = malloc(len ? len : 1);
+  /* no bytes: the reader could not give an answer (see embed-reader.rkt); the caller gets -3 */
+  uint8_t *copy = bytes ? malloc(len ? len : 1) : NULL;
   if (copy && len) memcpy(copy, bytes, len);
   pthread_mutex_lock(&w->m);
   w->out = copy;
