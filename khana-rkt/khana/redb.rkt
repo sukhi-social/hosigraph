@@ -37,8 +37,9 @@
 
 (struct exn:khana-store exn:fail (kind) #:transparent)
 
+(define load-error #f)                  ; why the library did not load
 (define lib
-  (with-handlers ([exn:fail? (lambda (e) #f)])
+  (with-handlers ([exn:fail? (lambda (e) (set! load-error (exn-message e)) #f)])
     ;; cargo names it libkhana_store.so on Linux, libkhana_store.dylib on macOS, khana_store.dll on Windows
     ;; (ffi-lib adds the suffix)
     (ffi-lib (build-path lib-dir (if (eq? (system-type) 'windows) "khana_store" "libkhana_store")))))
@@ -47,7 +48,8 @@
 (define (fn name type)
   (if lib
       (get-ffi-obj name lib type)
-      (lambda args (error 'khana-store "libkhana_store is not built (cargo build --release in store/)"))))
+      (lambda args (error 'khana-store "libkhana_store is not built (cargo build --release in store/), or did not load: ~a"
+                          load-error))))
 
 (define OPEN (- (expt 2 64) 1))         ; a bound of this length is open
 
@@ -64,7 +66,7 @@
                                       -> (r : _int) -> (values r o n))))
 (define c-verify (fn "khs_verify2" (_fun _pointer (n : (_ptr o _uint64)) (w : (_ptr o _int)) -> (r : _int) -> (values r n w))))
 
-(struct store ([ptr #:mutable] repaired? [whole? #:mutable #:auto]) #:auto-value #f)
+(struct store ([ptr #:mutable] repaired? [whole? #:mutable #:auto] [snaps #:auto #:mutable]) #:auto-value #f)
 
 ;; the error text, copied while the store (or snapshot) holds it locked: other
 ;; places may be calling on the same store while this one reads its error
@@ -102,7 +104,9 @@
     (define msg (let ([i (for/first ([b err] [i (in-naturals)] #:when (zero? b)) i)]) (subbytes err 0 (or i 512))))
     (raise (exn:khana-store (format "store-open: ~a (~a)" (bytes->string/utf-8 msg #\?) (kind-of r))
                             (current-continuation-marks) (kind-of r))))
-  (store p (= rep 1)))
+  (define st (store p (= rep 1)))
+  (set-store-snaps! st (make-weak-hasheq))
+  st)
 
 ;; Another place may read through a store this place opened: it is given the
 ;; store's address (a number can cross between places) and attaches to it.
@@ -113,6 +117,10 @@
 
 (define (store-close st)
   (when (store-ptr st)
+    ;; the snapshots still held go first: each keeps the file open (redb keeps the database for its read
+    ;; transaction), and Windows does not move or delete a file that is open
+    (when (store-snaps st)
+      (for ([s (in-list (hash-keys (store-snaps st)))]) (snap-close s)))
     (c-close (store-ptr st))
     (set-store-ptr! st #f)))
 
@@ -194,6 +202,7 @@
   (unless (zero? r) (fail 'store-snapshot st r))
   (define s (snap p st))
   (register-finalizer s snap-close)
+  (when (store-snaps st) (hash-set! (store-snaps st) s #t))
   s)
 
 (define (snap-close s)

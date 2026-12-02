@@ -279,12 +279,13 @@ jobs:
         with:
           version: "8.10"
           variant: CS
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
       # RACKET_HOME without spaces: a symlink on macOS, the short name on Windows
       - name: Where Racket is
         run: |
-          home=$(dirname "$(command -v racket)")
-          [ "$(basename "$home")" = bin ] && home=$(dirname "$home")
+          # the install's top directory: the one its collects are in (racket on PATH may be a symlink)
+          home=$(racket -l racket/base -l setup/dirs -e '(display (simplify-path (build-path (find-collects-dir) (quote up))))')
           if [ "$RUNNER_OS" = Windows ]; then
             home=$(cygpath -m -s "$home")
           else
