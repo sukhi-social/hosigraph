@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsBundle, RacketError(..), racketAvailable
+  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, RacketError(..), racketAvailable
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -41,6 +41,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
 import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath)
 import           System.FilePath ((</>))
+import           System.Info (os)
 #ifdef KHANA_RACKET
 import qualified Data.ByteString.Unsafe as BU
 import           Foreign hiding (void)
@@ -79,6 +80,16 @@ racketPathsIn :: FilePath -> FilePath -> RacketPaths
 racketPathsIn prefix khanaRkt =
   RacketPaths (prefix </> "lib" </> "racket") (prefix </> "share" </> "racket" </> "collects") (prefix </> "etc" </> "racket")
               (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
+
+-- | The paths of a Racket from racket-lang.org (its top directory: the one with @collects@ in it), on macOS or
+-- Windows, and khana-rkt at the given directory.  The boot files are in the Racket framework on macOS, beside the DLL
+-- (in @lib@) on Windows; elsewhere this is 'racketPathsIn'.
+racketPathsHome :: FilePath -> FilePath -> RacketPaths
+racketPathsHome home khanaRkt = case os of
+  "darwin"  -> at (home </> "lib" </> "Racket.framework" </> "Versions" </> "Current" </> "boot")
+  "mingw32" -> at (home </> "lib")
+  _         -> racketPathsIn home khanaRkt
+  where at boot = RacketPaths boot (home </> "collects") (home </> "etc") (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
 -- khana-rkt (compiled, with its store) in one directory that can be moved anywhere.

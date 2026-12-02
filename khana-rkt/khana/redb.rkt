@@ -39,7 +39,9 @@
 
 (define lib
   (with-handlers ([exn:fail? (lambda (e) #f)])
-    (ffi-lib (build-path lib-dir "libkhana_store"))))
+    ;; cargo names it libkhana_store.so on Linux, libkhana_store.dylib on macOS, khana_store.dll on Windows
+    ;; (ffi-lib adds the suffix)
+    (ffi-lib (build-path lib-dir (if (eq? (system-type) 'windows) "khana_store" "libkhana_store")))))
 (define (store-available?) (and lib #t))
 
 (define (fn name type)

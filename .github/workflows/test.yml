@@ -239,6 +239,92 @@ jobs:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
 
+  # The same, on macOS and Windows, with racket-lang.org's Racket linked dynamically (its framework on macOS,
+  # its DLL on Windows, through an import library).  Windows has not been seen working, so that leg may fail
+  # without turning the run red; take `experimental` out once it has been green.
+  rkt-os:
+    name: rkt (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15 }
+          - { os: windows-2022, experimental: true }
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental == true }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash   # Git Bash on Windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-${{ github.sha }}
+          restore-keys: |
+            rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
+            rkt-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
+
+      - uses: Bogdanp/setup-racket@v1.11
+        with:
+          version: "8.10"
+          variant: CS
+
+      # RACKET_HOME without spaces: a symlink on macOS, the short name on Windows
+      - name: Where Racket is
+        run: |
+          home=$(dirname "$(command -v racket)")
+          [ "$(basename "$home")" = bin ] && home=$(dirname "$home")
+          if [ "$RUNNER_OS" = Windows ]; then
+            home=$(cygpath -m -s "$home")
+          else
+            ln -s "$home" "$RUNNER_TEMP/racket-home"
+            home=$RUNNER_TEMP/racket-home
+          fi
+          echo "RACKET_HOME=$home" >> "$GITHUB_ENV"
+          ls "$home/lib"
+
+      - name: khana-rkt (its store, its door)
+        working-directory: khana-rkt
+        run: |
+          cargo build --release --manifest-path store/Cargo.toml
+          raco make khana/embed.rkt khana/embed-reader.rkt
+
+      - name: Build
+        run: |
+          cabal update
+          flags=(-f khana-racket --disable-shared --enable-tests --extra-include-dirs="$RACKET_HOME/include")
+          if [ "$RUNNER_OS" = macOS ]; then
+            flags+=(--extra-framework-dirs="$RACKET_HOME/lib" --ghc-options="-optl-Wl,-rpath,$RACKET_HOME/lib")
+          else
+            khana-rkt/scripts/racket-import-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-imp"
+            flags+=(--extra-lib-dirs="$(cygpath -m "$RUNNER_TEMP/racket-imp")")
+          fi
+          echo "${flags[@]}" > "$RUNNER_TEMP/flags"
+          cabal build "${flags[@]}" hosigraph:test:spec
+
+      - name: Test
+        env:
+          HOSIGRAPH_TEST_ONLY: "[rkt]"
+        run: |
+          export HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt HOSIGRAPH_RACKET_HOME=$RACKET_HOME
+          if [ "$RUNNER_OS" = Windows ]; then
+            export HOSIGRAPH_KHANA_RKT=$(cygpath -m "$HOSIGRAPH_KHANA_RKT")
+            export PATH="$(cygpath -u "$RACKET_HOME")/lib:$PATH"   # the DLL
+          fi
+          read -ra flags < "$RUNNER_TEMP/flags"
+          "$(cabal list-bin "${flags[@]}" hosigraph:test:spec)"
+
   # libhosi with khana-rkt inside it: no other process at all.  A Racket CS built from its source with
   # -fPIC (Ubuntu's libracketcs.a cannot go into a shared library), kept in the cache once built; khana-rkt
   # bundled with it (khana-rkt/scripts/bundle-racket.sh); libhosi built with the flag khana-racket and gathered
