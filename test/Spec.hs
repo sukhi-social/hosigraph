@@ -30,6 +30,7 @@ import qualified System.IO as SysIO
 import           System.Exit
 import           System.FilePath ((</>))
 import           System.Info (os)
+import           System.IO.Error (isPermissionError)
 import           System.IO
 import           System.Process (CreateProcess(..), StdStream(..), callProcess, createProcess, proc, readProcess, terminateProcess, waitForProcess, readProcessWithExitCode)
 import           System.Timeout (timeout)
@@ -123,6 +124,9 @@ runTests = do
   mrktPrefix <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_RACKET_PREFIX"
   -- or, on macOS and Windows, racket-lang.org's Racket: its top directory
   mrktHome <- (>>= nonEmpty) <$> lookupEnv "HOSIGRAPH_RACKET_HOME"
+  mrktHomePaths <- case (mrktHome, mrkt) of
+    (Just h, Just dir) -> Just <$> racketPathsHome h dir
+    _                  -> pure Nothing
   let java = maybe "java" id mjava
       tag t = map (\(n, a) -> (t ++ " " ++ n, a))
       replRun = case mexe of
@@ -138,8 +142,8 @@ runTests = do
       -- khana-rkt inside the process: HOSIGRAPH_KHANA_RKT names the khana-rkt directory (its door compiled, its store built),
       -- in a hosigraph built with the khana-racket flag.  Racket's own files are where Ubuntu's racket package puts them.
       rktRun = case mrkt of
-        Just dir -> let paths = case (mrktHome, mrktPrefix) of
-                          (Just h, _)  -> racketPathsHome h dir
+        Just dir -> let paths = case (mrktHomePaths, mrktPrefix) of
+                          (Just hp, _) -> hp
                           (_, Just p)  -> racketPathsIn p dir
                           _            -> racketPathsUnder dir
                         be = KhanaRacket paths
@@ -445,7 +449,11 @@ withFixtureAt from act = withTmp $ \tmp -> do
   act (tmp </> "w")
 
 expectedLines :: FilePath -> IO [String]
-expectedLines dir = filter (\l -> not (null l) && take 1 l /= "#") . lines <$> readFile (dir </> "expected.txt")
+expectedLines dir = do
+  -- read whole now: a lazy read keeps the file open, and Windows does not delete an open file
+  txt <- readFile (dir </> "expected.txt")
+  _ <- evaluate (length txt)
+  pure (filter (\l -> not (null l) && take 1 l /= "#") (lines txt))
 
 formatTests :: [Test]
 formatTests =
@@ -998,8 +1006,11 @@ markerCount marker root = do
     if isDir then markerCount marker p else do
       countFile p
   where
-    -- read in blocks of 4 MB: on Linux Datalevin's data.mdb is a sparse file of 1 GB, and B.readFile took it whole
+    -- read in blocks of 4 MB: on Linux Datalevin's data.mdb is a sparse file of 1 GB, and B.readFile took it whole.
+    -- On Windows a khana that is open is locked (redb locks its file), and cannot be read until it is closed: it is
+    -- left out there, and each test that counts also counts again once the world is closed.
     countFile p = SysIO.withBinaryFile p SysIO.ReadMode (\hd -> blocks hd 0 B.empty)
+                    `catch` \(e :: IOException) -> if os == "mingw32" && isPermissionError e then pure 0 else throwIO e
     keep = B.length marker - 1
     blocks hd n carry = do
       blk <- B.hGet hd (4 * 1024 * 1024)
@@ -3567,7 +3578,8 @@ hosiTests be =
       checkEq "after reopen: still in no file; still clean" (0, []) =<< ((,) <$> count 2 <*> verify h2)
       rep3 <- clean h2 defaultCleanOptions
       checkEq "and a clean after the reopen knows the khana is clean" False (crKhanaCleaned rep3)
-      closeHosi h2)
+      closeHosi h2
+      checkEq "closed: b's marker is in no file, a's and c's are" (0, True) =<< ((,) <$> count 2 <*> (all (> 0) <$> mapM count [1, 3])))
 
   , ("clean: a month erased whole needs no rewrite, but the khana is made new all the same", withTmp $ \dir -> do
       (clk, clock) <- newClock nov11
@@ -3587,7 +3599,8 @@ hosiTests be =
       check "December's is" . (> 0) =<< count 2
       checkEq "December's person is there" (Just [VInt 2]) =<< ageOf h b
       checkEq "verify clean" [] =<< verify h
-      closeHosi h)
+      closeHosi h
+      checkEq "closed: November's marker is in no file, December's is" (0, True) =<< ((,) <$> count 1 <*> ((> 0) <$> count 2)))
 
   , ("clean: a few chunks at a time; the khana waits for the last one", withTmp $ \dir -> do
       (clk, clock) <- newClock nov11
@@ -3608,7 +3621,8 @@ hosiTests be =
       checkEq "...by the compacted copy" False (crKhanaRebuilt c2)
       checkEq "the erased markers are in no file, the others are" ([0, 0], True) =<< ((,) <$> mapM count [2, 4] <*> (all (> 0) <$> mapM count [1, 3]))
       checkEq "verify clean" [] =<< verify h
-      closeHosi h)
+      closeHosi h
+      checkEq "closed: the erased markers are in no file, the others are" ([0, 0], True) =<< ((,) <$> mapM count [2, 4] <*> (all (> 0) <$> mapM count [1, 3])))
 
   , ("erase by owner: what an account owns goes, in any month and what it had deleted too; the account, b's things and a reply to a thing stay (the reply as a number); after a clean it is on no disk", withTmp $ \dir -> do
       (clk, clock) <- newClock nov11
@@ -3646,7 +3660,8 @@ hosiTests be =
       none <- erase h2 [EraseOwnedBy owns [a] Nothing]
       checkEq "after a clean there is nothing of them to find" ([], 1, 0) (erOwned none, erGeneration none, erRetracted none)
       checkEq "verify clean" [] =<< verify h2
-      closeHosi h2)
+      closeHosi h2
+      checkEq "closed: the erased markers are in no file, b's is" ([0, 0, 0], True) =<< ((,) <$> mapM count [1, 3, 4] <*> ((> 0) <$> count 2)))
 
   , ("erase by owner: a window is on the creation time; a second call can take what the first found owns, with the account; nothing to match writes nothing; a window that ends before it starts is refused", withTmp $ \dir -> do
       (clk, clock) <- newClock nov11

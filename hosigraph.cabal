@@ -105,15 +105,11 @@ library
     -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket and /usr/lib (on the
     -- linker's path).  Another Racket (one built with -fPIC, for a shared library): --extra-include-dirs and --extra-lib-dirs.
     include-dirs:    khana-rkt/embed
-    if os(darwin)
-      -- racket-lang.org's Racket: its Racket.framework (--extra-framework-dirs=RACKET_HOME/lib, and
-      -- --extra-include-dirs=RACKET_HOME/include); the program finds the framework at run time where it was linked
-      -- from (an rpath: --ghc-options=-optl-Wl,-rpath,RACKET_HOME/lib)
-      frameworks:      Racket
-    elif os(windows)
-      -- racket-lang.org's Racket: lib/libracketcs_*.dll, through an import library named libracketcs.dll.a
-      -- (khana-rkt/scripts/racket-import-lib.sh makes one; --extra-lib-dirs to its directory, and
-      -- --extra-include-dirs=RACKET_HOME/include).  The DLL is found at run time on PATH or beside the program.
+    if os(darwin) || os(windows)
+      -- racket-lang.org's Racket, linked dynamically as -lracketcs: khana-rkt/scripts/racket-link-lib.sh makes that
+      -- library in a directory (a symlink to the framework's library on macOS, an import library for the DLL on
+      -- Windows); --extra-lib-dirs to it, and --extra-include-dirs=RACKET_HOME/include.  At run time macOS finds it
+      -- through an rpath (--ghc-options=-optl-Wl,-rpath,RACKET_HOME/lib), Windows on PATH or beside the program.
       extra-libraries: racketcs
     else
       include-dirs:    /usr/include/racket

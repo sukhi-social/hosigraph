@@ -416,6 +416,19 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
     ```
 
     Then give `racketPathsIn PREFIX khanaRktDir`, so that the boot files are that Racket's own (they must match the library). The tests take `HOSIGRAPH_RACKET_PREFIX=PREFIX`.
+* **macOS and Windows** link racket-lang.org's Racket CS dynamically (8.10 was tried, on the runner's own architecture: an x86_64 Racket under Rosetta cannot load an arm64 store). `RACKET_HOME` is its top directory, the one with `collects` in it.
+  `khana-rkt/scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library the build links as `-lracketcs`:
+  * on macOS, a symlink to the library inside `lib/Racket.framework` (the framework has only `Versions/<version>/`, so `-framework Racket` does not find it);
+  * on Windows, an import library for `lib/libracketcs_*.dll`, made from the `.def` Racket ships (GHC's linker does not link a DLL itself).
+
+  ```sh
+  cabal build -f khana-racket --disable-shared --extra-include-dirs=RACKET_HOME/include --extra-lib-dirs=OUT ...
+  ```
+
+  At run time, macOS finds the library through an rpath: add `--ghc-options=-optl-Wl,-rpath,RACKET_HOME/lib`. Windows finds the DLL on `PATH` (add `RACKET_HOME/lib`) or beside the program.
+  Then give `racketPathsHome RACKET_HOME khanaRktDir`. It is in `IO`, because on macOS it looks for the boot files in the framework. The tests take `HOSIGRAPH_RACKET_HOME=RACKET_HOME`.
+  A path with spaces in it (`/Applications/Racket v8.10`, `C:\Program Files\Racket`) works from Haskell. For `make -C khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
+  * On Windows, an open khana's file is locked (redb locks it), so it cannot be read or moved until it is closed. A closed khana lets go of its file at once: the snapshots it still holds are closed with it.
 * **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
   `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
 * **How it runs.**

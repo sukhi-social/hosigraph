@@ -2,7 +2,9 @@
 # those of the Ubuntu racket package; set them for another install.
 #
 # macOS: a Racket from racket-lang.org (RACKET_HOME, its top directory); the
-# program links the Racket framework in its lib/, and the boot files are in it.
+# program links the library of the Racket framework in its lib/ (the framework
+# has only Versions/<version>/, so it is linked by that path, not -framework),
+# and the boot files are in the framework too.
 # Windows (MSYS2 or Git Bash, with gcc or clang): the same, linking
 # lib/libracketcs*.dll, with the boot files beside it; the DLL is copied next to
 # the program so that it is found when it runs.
@@ -10,10 +12,11 @@ UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)
 RACKET_HOME ?= /Applications/Racket
 RACKET_INCLUDE ?= $(RACKET_HOME)/include
-RACKET_BOOT_DIR ?= $(firstword $(wildcard $(RACKET_HOME)/lib/Racket.framework/Versions/*/boot))
+RACKET_FW_VERSION ?= $(firstword $(wildcard $(RACKET_HOME)/lib/Racket.framework/Versions/*))
+RACKET_BOOT_DIR ?= $(patsubst %/,%,$(dir $(firstword $(wildcard $(RACKET_FW_VERSION)/boot/petite.boot $(RACKET_FW_VERSION)/petite.boot))))
 RACKET_COLLECTS_DIR ?= $(RACKET_HOME)/collects
 RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
-RACKET_LINK ?= -F$(RACKET_HOME)/lib -framework Racket -Wl,-rpath,$(RACKET_HOME)/lib
+RACKET_LINK ?= $(RACKET_FW_VERSION)/Racket -Wl,-rpath,$(RACKET_HOME)/lib
 else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
 RACKET_HOME ?= C:/PROGRA~1/Racket
 RACKET_INCLUDE ?= $(RACKET_HOME)/include

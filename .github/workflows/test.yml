@@ -239,9 +239,9 @@ jobs:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
 
-  # The same, on macOS and Windows, with racket-lang.org's Racket linked dynamically (its framework on macOS,
-  # its DLL on Windows, through an import library).  Windows has not been seen working, so that leg may fail
-  # without turning the run red; take `experimental` out once it has been green.
+  # The same, on macOS and Windows, with racket-lang.org's Racket linked dynamically (its framework's library on
+  # macOS, its DLL through an import library on Windows: khana-rkt/scripts/racket-link-lib.sh).  Windows has not
+  # been seen working, so that leg may fail without turning the run red; take `experimental` out once it is green.
   rkt-os:
     name: rkt (${{ matrix.os }})
     strategy:
@@ -305,11 +305,11 @@ jobs:
         run: |
           cabal update
           flags=(-f khana-racket --disable-shared --enable-tests --extra-include-dirs="$RACKET_HOME/include")
+          khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
           if [ "$RUNNER_OS" = macOS ]; then
-            flags+=(--extra-framework-dirs="$RACKET_HOME/lib" --ghc-options="-optl-Wl,-rpath,$RACKET_HOME/lib")
+            flags+=(--extra-lib-dirs="$RUNNER_TEMP/racket-lib" --ghc-options="-optl-Wl,-rpath,$RACKET_HOME/lib")
           else
-            khana-rkt/scripts/racket-import-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-imp"
-            flags+=(--extra-lib-dirs="$(cygpath -m "$RUNNER_TEMP/racket-imp")")
+            flags+=(--extra-lib-dirs="$(cygpath -m "$RUNNER_TEMP/racket-lib")")
           fi
           echo "${flags[@]}" > "$RUNNER_TEMP/flags"
           cabal build "${flags[@]}" hosigraph:test:spec

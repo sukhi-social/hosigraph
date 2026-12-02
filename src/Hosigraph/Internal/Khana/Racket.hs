@@ -39,7 +39,7 @@ import           Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
-import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath)
+import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath, listDirectory, doesFileExist)
 import           System.FilePath ((</>))
 import           System.Info (os)
 #ifdef KHANA_RACKET
@@ -82,13 +82,20 @@ racketPathsIn prefix khanaRkt =
               (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | The paths of a Racket from racket-lang.org (its top directory: the one with @collects@ in it), on macOS or
--- Windows, and khana-rkt at the given directory.  The boot files are in the Racket framework on macOS, beside the DLL
--- (in @lib@) on Windows; elsewhere this is 'racketPathsIn'.
-racketPathsHome :: FilePath -> FilePath -> RacketPaths
+-- Windows, and khana-rkt at the given directory.  The boot files are in the Racket framework on macOS (under
+-- @lib/Racket.framework/Versions/<version>@, looked for here), beside the DLL (in @lib@) on Windows; elsewhere this
+-- is 'racketPathsIn'.
+racketPathsHome :: FilePath -> FilePath -> IO RacketPaths
 racketPathsHome home khanaRkt = case os of
-  "darwin"  -> at (home </> "lib" </> "Racket.framework" </> "Versions" </> "Current" </> "boot")
-  "mingw32" -> at (home </> "lib")
-  _         -> racketPathsIn home khanaRkt
+  "darwin"  -> do
+    let versions = home </> "lib" </> "Racket.framework" </> "Versions"
+    vs <- listDirectory versions `catch` \(_ :: IOException) -> pure []
+    found <- filterM (\d -> doesFileExist (d </> "petite.boot")) [versions </> v </> sub | v <- vs, sub <- ["boot", "."]]
+    case found of
+      boot : _ -> pure (at boot)
+      []       -> ioError (userError ("racketPathsHome: no petite.boot in " ++ versions ++ "/*/boot"))
+  "mingw32" -> pure (at (home </> "lib"))
+  _         -> pure (racketPathsIn home khanaRkt)
   where at boot = RacketPaths boot (home </> "collects") (home </> "etc") (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
 -- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
