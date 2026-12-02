@@ -19,4 +19,8 @@ target=$(cygpath -w "$dest")
 powershell -NoProfile -Command "Start-Process -Wait -FilePath '$installer' -ArgumentList '/S','/D=$target'"
 [ -x "$dest/Racket.exe" ] || { echo "install-racket-windows: no $dest/Racket.exe after the installer ran" >&2; exit 1; }
 if [ -n "${GITHUB_PATH:-}" ]; then cygpath -w "$dest" >> "$GITHUB_PATH"; fi
-"$dest/Racket.exe" -e '(printf "installed Racket ~a (~a)\n" (version) (system-type (quote arch)))'
+if ! "$dest/Racket.exe" -e '(printf "installed Racket ~a (~a)\n" (version) (system-type (quote arch)))'; then
+  echo "install-racket-windows: Racket does not start; what was installed:" >&2
+  ls "$dest" "$dest/lib" >&2 || true
+  exit 1
+fi

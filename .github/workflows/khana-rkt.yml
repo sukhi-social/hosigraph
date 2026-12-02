@@ -7,7 +7,7 @@
 #
 # Racket is 8.10 where there is one for the machine: racket-lang.org's on x64 and on macOS arm64, Ubuntu's
 # package on Linux arm64 (racket-lang.org has none for 8.10).  Windows arm64 has racket-lang.org builds
-# from 8.14 only, so it gets 8.18; and setup-racket does not know that build (nor Linux arm64's), so it is
+# from 8.14 only, so it gets a newer one; and setup-racket does not know that build (nor Linux arm64's), so it is
 # installed here.  The Windows arm64 leg has not been seen working, so it may fail without turning the run
 # red; take `experimental` out once it is green.
 name: khana-rkt
@@ -66,7 +66,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y racket liblz4-dev libncurses-dev
       - if: matrix.racket == 'win-arm64'
-        run: scripts/install-racket-windows.sh 8.18 arm64 "C:/Racket"
+        run: scripts/install-racket-windows.sh 9.1 arm64 "C:/Racket"
       - name: Which Racket, which machine
         run: |
           racket -e '(printf "Racket ~a, ~a ~a\n" (version) (system-type (quote os*)) (system-type (quote arch)))'
