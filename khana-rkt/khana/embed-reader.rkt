@@ -5,8 +5,8 @@
 ;; reader takes the next request from one shared channel, so the reads run
 ;; side by side, and beside the writes.
 ;;
-;; Start: the shared request channel, on the place's own channel; the reader
-;; answers 'ready on it.
+;; Start: the reader puts 'ready on the place's own channel, once loaded,
+;; and is then given the shared request channel on it.
 ;; A request: (vector where job reply tag), where = (vector handle
 ;; store-address path head) of the khana (head: a shared fxvector, slot 0 its
 ;; newest max-tx, slot 1 set to 1 when it is closed); job (vector 'q query
@@ -65,8 +65,8 @@
     (deliver reply tag bytes)))
 
 (define (main ch)
-  (define requests (place-channel-get ch))
   (place-channel-put ch 'ready)                 ; loaded: the opener waits for it
+  (define requests (place-channel-get ch))
   ;; views: handle -> (cons view head)
   (define (drop views m)
     (define h (vector-ref m 1))

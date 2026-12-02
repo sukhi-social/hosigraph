@@ -70,20 +70,27 @@
 (define pool '())
 (define pool-lock (make-semaphore 1))
 
-;; New readers are waited for (each says so once its modules are loaded), and
-;; then what every place holds is settled (see settle-heap!).
+;; A new reader says 'ready once its modules are loaded; only then is it
+;; given the shared request channel and counted in the pool, both at once, so
+;; a reader that does not start has taken no request and is not waited for
+;; at a close.  One that dies first, or is not ready in a minute, is killed
+;; and the growth fails (the readers started before it stay).  Then what every
+;; place holds is settled (see settle-heap!).
+(define ready-seconds 60)
 (define (grow-pool! n)
   (call-with-semaphore pool-lock
     (lambda ()
-      (define new
-        (for/list ([_ (in-range (- n (length pool)))])
+      (define added
+        (for/sum ([_ (in-range (- n (length pool)))])
           (define p (dynamic-place reader-module 'main))
+          (define r (sync/timeout ready-seconds p (wrap-evt (place-dead-evt p) (lambda (_) 'dead))))
+          (unless (eq? r 'ready)
+            (place-kill p)
+            (error 'khana "a reader place did not start (~a)" (if (eq? r 'dead) "it died" "not ready in time")))
           (place-channel-put p pool-their-end)
-          p))
-      (unless (null? new)
-        (for ([p (in-list new)]) (place-channel-get p))
-        (set! pool (append new pool))
-        (settle-heap!)))))
+          (set! pool (cons p pool))
+          1))
+      (when (positive? added) (settle-heap!)))))
 
 ;; Racket CS collects every place at once: a collection stops them all, and a
 ;; major one goes over the heap of each, mostly code and module instances

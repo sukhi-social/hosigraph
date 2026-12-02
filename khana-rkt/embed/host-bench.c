@@ -50,11 +50,16 @@ int main(int argc, char **argv) {
   remove(path);
   const char *schema = "{:p/name {:db/unique :db.unique/identity} :p/n {}}";
   khr_arg o[] = { KHR_BYTES(path, strlen(path)), KHR_BYTES(schema, strlen(schema)), KHR_BYTES("long", 4), KHR_INT(readers) };
-  khr_call("khana-open-file", o, 4, &out, &len); sscanf((char *)out, "[:ok %d]", &h); khr_free(out);
+  if (khr_call("khana-open-file", o, 4, &out, &len) != 0) { fprintf(stderr, "open: the call failed\n"); return 1; }
+  char *opened = malloc(len + 1);
+  memcpy(opened, out, len); opened[len] = 0; khr_free(out);
+  if (sscanf(opened, "[:ok %d]", &h) != 1) { fprintf(stderr, "open: %s\n", opened); return 1; }
+  free(opened);
   for (int i = 0; i < 2000; i++) {
     char req[256]; snprintf(req, sizeof req, "{:op :transact :ops [[:db/add %d :p/name \"p%d\"] [:db/add %d :p/n %d]]}", i + 1, i + 1, i + 1, i);
     khr_arg t[] = { KHR_INT(h), KHR_BYTES(req, strlen(req)) };
-    khr_call("khana-op", t, 2, &out, &len); khr_free(out);
+    if (khr_call("khana-op", t, 2, &out, &len) != 0) { fprintf(stderr, "write: the call failed\n"); return 1; }
+    must(0, out, len, "[:ok"); khr_free(out);
   }
   const char *names[] = { "trivial", "entities", "query (readers)" };
   for (kind = 0; kind < 3; kind++) {
