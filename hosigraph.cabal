@@ -102,8 +102,9 @@ library
   if flag(khana-racket)
     cpp-options:     -DKHANA_RACKET
     c-sources:       khana-rkt/embed/khana_host.c
-    -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket and /usr/lib (on the
-    -- linker's path).  Another Racket (one built with -fPIC, for a shared library): --extra-include-dirs and --extra-lib-dirs.
+    -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket (khana_host.c falls
+    -- back to <racket/racketcs.h>) and /usr/lib (on the linker's path).  Another Racket (one built from its source, as
+    -- CI uses): --extra-include-dirs=PREFIX/include/racket and --extra-lib-dirs=PREFIX/lib, which win over Ubuntu's.
     include-dirs:    khana-rkt/embed
     if os(darwin) || os(windows)
       -- racket-lang.org's Racket, linked dynamically as -lracketcs: khana-rkt/scripts/racket-link-lib.sh makes that
@@ -112,7 +113,6 @@ library
       -- through an rpath (--ghc-options=-optl-Wl,-rpath,OUT), Windows on PATH or beside the program.
       extra-libraries: racketcs
     else
-      include-dirs:    /usr/include/racket
       extra-libraries: racketcs lz4 z ncurses m dl pthread
       -- Racket finds its own C entry points in the program (as Racket's own embedding examples link it)
       ld-options:      -rdynamic
