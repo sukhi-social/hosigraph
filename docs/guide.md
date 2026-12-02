@@ -429,6 +429,7 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
   Then give `racketPathsHome RACKET_HOME khanaRktDir`. It is in `IO`, because on macOS it looks for the boot files in the framework. The tests take `HOSIGRAPH_RACKET_HOME=RACKET_HOME`.
   A path with spaces in it (`/Applications/Racket v8.10`, `C:\Program Files\Racket`) works from Haskell. For `make -C khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
   * On Windows, an open khana's file is locked (redb locks it), so it cannot be read or moved until it is closed. A closed khana lets go of its file at once: the snapshots it still holds are closed with it.
+* **arm64.** CI runs khana-rkt and the `[rkt]` tests on Linux arm64 (Ubuntu's `racket` 8.10, linked as on x64: racket-lang.org has no Linux arm64 build before 8.18) and on macOS arm64. Not on Windows arm64: racket-lang.org's arm64 Racket (8.14 and later) does not start on GitHub's Windows arm64 runner, and GHC has no Windows arm64 build, so `KhanaRacket` cannot be built there in any case.
 * **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
   `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
 * **How it runs.**

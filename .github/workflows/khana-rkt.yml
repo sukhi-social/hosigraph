@@ -2,14 +2,12 @@
 #
 # Its unit tests (the engine, the ActivityPub and Matrix vocabularies, and the store on redb), and the
 # 120 queries of conformance/ whose answers are pinned in conformance/expected.edn, with the db in
-# memory and on disk; on Linux, macOS and Windows, each on x64 and on arm64.  Also khana_host (embed/), the
-# C host that embeds Racket CS, called from 8 threads at once (on x64 Linux that is test.yml's).
+# memory and on disk; on Linux and macOS, each on x64 and on arm64, and on Windows x64.  Also khana_host
+# (embed/), the C host that embeds Racket CS, called from 8 threads at once (on x64 Linux that is test.yml's).
 #
-# Racket is 8.10 where there is one for the machine: racket-lang.org's on x64 and on macOS arm64, Ubuntu's
-# package on Linux arm64 (racket-lang.org has none for 8.10).  Windows arm64 has racket-lang.org builds
-# from 8.14 only, so it gets a newer one; and setup-racket does not know that build (nor Linux arm64's), so it is
-# installed here.  The Windows arm64 leg has not been seen working, so it may fail without turning the run
-# red; take `experimental` out once it is green.
+# Racket is 8.10: racket-lang.org's on x64 and on macOS arm64, Ubuntu's package on Linux arm64 (racket-lang.org
+# has none for 8.10).  Windows arm64 is not here: racket-lang.org's arm64 Racket does not start on the
+# windows-11-arm runner (#62).
 name: khana-rkt
 
 on:
@@ -43,9 +41,7 @@ jobs:
           - { os: ubuntu-24.04-arm, racket: apt,   host: true }
           - { os: macos-15,         racket: setup, host: true }    # arm64
           - { os: windows-2022,     racket: setup, host: true }
-          - { os: windows-11-arm,   racket: win-arm64, host: true, experimental: true }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental == true }}
     defaults:
       run:
         working-directory: khana-rkt
@@ -65,13 +61,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y racket liblz4-dev libncurses-dev
-      - if: matrix.racket == 'win-arm64'
-        # the first that starts (racket-lang.org's arm64 builds have not been seen starting on the runner yet)
-        run: |
-          for v in 9.1 8.14; do
-            if scripts/install-racket-windows.sh "$v" arm64 "C:/Racket-$v"; then exit 0; fi
-          done
-          exit 1
       - name: Which Racket, which machine
         run: |
           racket -e '(printf "Racket ~a, ~a ~a\n" (version) (system-type (quote os*)) (system-type (quote arch)))'
@@ -111,15 +100,7 @@ jobs:
           echo "RACKET_HOME=$home"
           ls "$home" "$home/lib" "$home/include"
           cc=cc
-          if [ "$RUNNER_OS" = Windows ]; then
-            # MinGW's gcc on x64; on arm64 (no MinGW there) LLVM's clang, for MSVC's runtime
-            if [ "$RUNNER_ARCH" = ARM64 ]; then
-              export PATH="/c/Program Files/LLVM/bin:$PATH"    # clang, and llvm-dlltool for the import library
-              cc=clang
-            else
-              cc=gcc
-            fi
-          fi
+          if [ "$RUNNER_OS" = Windows ]; then cc=gcc; fi   # MinGW's
           "$cc" --version | head -n 1
           make=$(command -v make || command -v mingw32-make)
           "$make" -C embed host-test RACKET_HOME="$home" CC="$cc"

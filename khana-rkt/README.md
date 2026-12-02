@@ -190,9 +190,11 @@ C から持つ Racket の値は、GC で動くので `Slock_object` で止めて
 macOS と Windows では、racket-lang.org の Racket CS に動的にリンクします。`make -C embed host-test RACKET_HOME=…` の `RACKET_HOME` は、`collects` のある一番上のディレクトリです。空白のないパスにしてください(macOS ならシンボリックリンク、Windows なら `cygpath -m -s` の短い名前)。
 
 * macOS:`lib/Racket.framework/Versions/<版>/Racket` をパスで指してリンクします(このフレームワークには `Versions/Current` がないので、`-framework Racket` では見つかりません)。このライブラリは自分を相対パスで名乗っていて dyld が探さないので、リンクしたプログラムの中でその名を `@rpath/…` に書き換えて、署名し直します。ブートファイルもフレームワークの中にあります。
-* Windows:`lib/libracketcs_*.dll` をリンクして、プログラムの隣にコピーします。ブートファイルは `lib/` にあります。
+* Windows:`scripts/racket-link-lib.sh` が作る `lib/libracketcs_*.dll` のインポートライブラリでリンクして、DLL をプログラムの隣にコピーします。ブートファイルは `lib/` にあります。
 * Haskell(`-f khana-racket`)からは、`scripts/racket-link-lib.sh RACKET_HOME OUT` が `-lracketcs` で引けるライブラリを `OUT` に作ります。macOS では `@rpath/libracketcs.dylib` と名乗るライブラリのコピー、Windows では Racket が添えている `.def` から作るインポートライブラリです。手順は `docs/guide.md` にあります。
 * Racket は、マシンと同じアーキテクチャのものを入れます。Apple Silicon で x86_64 の Racket を使うと Rosetta で動き、arm64 のストアを読めません。
+
+**arm64。** Linux arm64 と macOS arm64 でも CI が回っています。Linux arm64 では Ubuntu の `racket` 8.10 を使います(racket-lang.org の Linux arm64 版は 8.18 からです)。Windows arm64 は CI にありません。racket-lang.org の arm64 版(8.14 から)が GitHub の Windows arm64 ランナーで起動しないためです。
 
 **持ち運べる形。** `scripts/` の二つで、Racket ごと一つのディレクトリにまとめます。
 
