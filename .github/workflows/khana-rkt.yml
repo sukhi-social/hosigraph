@@ -66,7 +66,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y racket liblz4-dev libncurses-dev
       - if: matrix.racket == 'win-arm64'
-        run: scripts/install-racket-windows.sh 9.1 arm64 "C:/Racket"
+        # the first that starts (racket-lang.org's arm64 builds have not been seen starting on the runner yet)
+        run: |
+          for v in 9.1 8.14; do
+            if scripts/install-racket-windows.sh "$v" arm64 "C:/Racket-$v"; then exit 0; fi
+          done
+          exit 1
       - name: Which Racket, which machine
         run: |
           racket -e '(printf "Racket ~a, ~a ~a\n" (version) (system-type (quote os*)) (system-type (quote arch)))'
