@@ -1,10 +1,10 @@
 /* khana_host from several threads at once: each opens its own khana file (with two reader places),
  * writes, and asks, on the Racket thread and through its readers.  make -C embed host-test */
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include "khana_host.h"
+#include "host-compat.h"
 
 static const char *dir;
 static int failures = 0;
@@ -69,6 +69,7 @@ static void *worker(void *arg) {
 }
 
 int main(int argc, char **argv) {
+  hc_init(&argc, &argv);
   if (argc < 7) { fprintf(stderr, "usage: host-test BOOT COLLECTS CONFIG EMBED.rkt TMPDIR THREADS\n"); return 2; }
   char err[256];
   if (khr_start(argv[1], argv[2], argv[3], argv[4], err, sizeof err) != 0) { fprintf(stderr, "%s\n", err); return 1; }
@@ -81,9 +82,11 @@ int main(int argc, char **argv) {
   }
   dir = argv[5];
   int n = atoi(argv[6]);
-  pthread_t ts[64];
-  for (long i = 0; i < n && i < 64; i++) pthread_create(&ts[i], NULL, worker, (void *)(intptr_t)i);
-  for (int i = 0; i < n && i < 64; i++) pthread_join(ts[i], NULL);
+  hc_thread ts[64];
+  int started = 0;
+  for (long i = 0; i < n && i < 64; i++, started++)
+    if (hc_thread_start(&ts[i], worker, (void *)(intptr_t)i) != 0) { fprintf(stderr, "a thread did not start\n"); failures++; break; }
+  for (int i = 0; i < started; i++) hc_thread_join(ts[i]);
   printf("%d threads, %d failures\n", n, failures);
   return failures ? 1 : 0;
 }

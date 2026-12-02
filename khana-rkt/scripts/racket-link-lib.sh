@@ -8,14 +8,16 @@
 #            framework has only Versions/<version>/, so -framework Racket does not find it, and the library
 #            calls itself by a relative path, which dyld does not search): the copy calls itself
 #            @rpath/libracketcs.dylib, so the program finds it through an rpath to OUT_DIR.
-#   Windows  OUT_DIR/libracketcs.dll.a, an import library for RACKET_HOME/lib/libracketcs_*.dll: GHC's
-#            linker (lld) does not link a DLL itself, and the DLL's name changes with each Racket version.
-#            It uses the .def that Racket ships beside the DLL (gendef makes one when there is none), and
-#            dlltool or llvm-dlltool, as MinGW-w64 and MSYS2 have them.  The DLL is found at run time on
-#            PATH or beside the program.
+#   Windows  OUT_DIR/libracketcs.dll.a, an import library for RACKET_HOME/lib/libracketcs_*.dll (and the
+#            same as OUT_DIR/racketcs.lib, the name an MSVC-style linker looks for): GHC's linker (lld) does not
+#            link a DLL itself, and the DLL's name changes with each Racket version.  It is made for the DLL's
+#            own machine (x64 or arm64, read from its header), from the .def that Racket ships beside the DLL
+#            (gendef makes one when there is none), with dlltool or llvm-dlltool.  The DLL is found at run time
+#            on PATH or beside the program.
 #
 # It says where the boot files are, on its last line.
 set -euo pipefail
+export LC_ALL=C     # globs in byte order: the order racketPathsHome sorts in
 home=${1:?RACKET_HOME}
 out=${2:?OUT_DIR}
 mkdir -p "$out"
@@ -23,9 +25,13 @@ mkdir -p "$out"
 home=$(cd "$home" && pwd)
 case "$(uname -s)" in
   Darwin)
-    # the first version in name order, as racketPathsHome picks the boot files (so the two agree when there are several)
-    fw=$(LC_ALL=C ls -d "$home"/lib/Racket.framework/Versions/*/ 2>/dev/null | head -n 1)
-    [ -n "$fw" ] && [ -e "${fw}Racket" ] || { echo "racket-link-lib: no Racket.framework/Versions/*/Racket in $home/lib" >&2; exit 1; }
+    # the first version, in name order, that has both its library and its boot files: racketPathsHome picks
+    # the boot files the same way, so they are this library's own
+    fw=
+    for v in "$home"/lib/Racket.framework/Versions/*/; do
+      if [ -e "${v}Racket" ] && { [ -e "${v}boot/petite.boot" ] || [ -e "${v}petite.boot" ]; }; then fw=$v; break; fi
+    done
+    [ -n "$fw" ] || { echo "racket-link-lib: no version in $home/lib/Racket.framework/Versions has both Racket and its boot files" >&2; exit 1; }
     # a copy that calls itself @rpath/libracketcs.dylib (the framework's own calls itself by a relative path,
     # which dyld does not search), signed again as macOS wants once it is changed
     rm -f "$out/libracketcs.dylib"
@@ -48,12 +54,24 @@ case "$(uname -s)" in
       def=$work/${name%.dll}.def
       [ -r "$def" ] || { echo "racket-link-lib: no .def beside $dll, and gendef gave none" >&2; exit 1; }
     fi
-    if command -v dlltool >/dev/null; then
-      dlltool -d "$def" -D "$name" -l "$out/libracketcs.dll.a"
+    # the DLL's machine, from its PE header (the offset of the header is at 0x3c; the machine follows "PE\0\0")
+    pe=$(od -An -tu4 -j60 -N4 "$dll" | tr -d ' ')
+    machine=$(od -An -tx2 -j$((pe + 4)) -N2 "$dll" | tr -d ' ')
+    case $machine in
+      8664) llvm_m=i386:x86-64; gnu=dlltool ;;
+      aa64) llvm_m=arm64;       gnu= ;;          # MinGW's dlltool is for x86
+      *) echo "racket-link-lib: $name is for machine 0x$machine, not x64 or arm64" >&2; exit 1 ;;
+    esac
+    llvm=$(command -v llvm-dlltool || ls "/c/Program Files/LLVM/bin/llvm-dlltool.exe" 2>/dev/null || true)
+    if [ -n "$gnu" ] && command -v "$gnu" >/dev/null; then
+      "$gnu" -d "$def" -D "$name" -l "$out/libracketcs.dll.a"
+    elif [ -n "$llvm" ]; then
+      "$llvm" -m "$llvm_m" -d "$def" -D "$name" -l "$out/libracketcs.dll.a"
     else
-      llvm-dlltool -m i386:x86-64 -d "$def" -D "$name" -l "$out/libracketcs.dll.a"
+      echo "racket-link-lib: no dlltool for 0x$machine (llvm-dlltool, from LLVM, makes one for x64 and arm64)" >&2; exit 1
     fi
-    echo "$out/libracketcs.dll.a (for $name)"
+    cp "$out/libracketcs.dll.a" "$out/racketcs.lib"
+    echo "$out/libracketcs.dll.a and racketcs.lib (for $name, machine 0x$machine)"
     boot=$home/lib
     ;;
   *) echo "racket-link-lib: for macOS and Windows; on Linux link libracketcs.a" >&2; exit 1 ;;
