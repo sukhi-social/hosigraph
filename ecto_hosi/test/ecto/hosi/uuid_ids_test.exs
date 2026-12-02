@@ -5,12 +5,12 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
   alias Ecto.Changeset
   alias Ecto.Hosi.{PublicId, UUIDv7}
-  alias Ecto.Hosi.Test.{UNote, UPerson, UProfile}
+  alias Ecto.Hosi.Test.{UNote, UPerson, UProfile, UReport}
 
   @uuid ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
 
   setup do
-    start_repo(ids: :uuidv7, schemas: [UPerson, UProfile, UNote])
+    start_repo(ids: :uuidv7, schemas: [UPerson, UProfile, UNote, UReport])
     :ok
   end
 
@@ -44,6 +44,21 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
     assert_raise Ecto.Hosi.Error, fn -> Repo.insert(%UPerson{id: given, username: "again"}) end
     assert Repo.get_by(UPerson, username: "again") == nil
+  end
+
+  test "on_conflict: :nothing does not pass over a taken id" do
+    taken = person!("ada").id
+
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UPerson{id: taken, username: "bo"}, on_conflict: :nothing)
+      end
+
+    assert error.reason == :id_taken
+    assert Repo.get_by(UPerson, username: "bo") == nil
+
+    # a conflict on the username is still nothing to do
+    assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
   end
 
   test "upper case is the same id" do
@@ -88,10 +103,29 @@ defmodule Ecto.Hosi.UuidIdsTest do
     theirs = Repo.insert!(%UProfile{person_id: bo.id, display_name: "Bo"})
 
     assert {:ok, %{erased: erased}} = Repo.erase_account(ada)
-    assert Enum.map(erased, &(&1 |> UUIDv7.load() |> elem(1))) == [mine.id]
+    assert erased == [mine.id]
     assert Repo.get(UProfile, mine.id) == nil
     assert Repo.get(UProfile, theirs.id).display_name == "Bo"
     assert Repo.get(UPerson, ada.id) == nil
+  end
+
+  test "erase_account names what a restrict reference left by its UUID" do
+    ada = person!("ada")
+    note = Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+    report = Repo.insert!(%UReport{about_id: note.id})
+
+    assert {:ok, %{erased: [erased], left: [{left, "ureport_about_fk"}]}} = Repo.erase_account(ada)
+    assert erased == note.id
+    assert left == report.id
+  end
+
+  # the stand-in keeps owners as integers, so it does not find one given as UUID text
+  @tag :real_only
+  test "erase names what it took by its UUID" do
+    bo = person!("bo")
+    profile = Repo.insert!(%UProfile{person_id: bo.id, display_name: "Bo"})
+    assert %{owned: owned} = Repo.erase([[:"owned-by", [Ecto.Hosi.Model.owner()], [bo.id]]])
+    assert owned == [profile.id]
   end
 
   test "an integer Repo still refuses a given id" do

@@ -184,7 +184,7 @@ defmodule Ecto.Hosi.Backend do
     erasures = if public?(meta), do: encode_erasures(erasures), else: erasures
 
     case meta.backend.erase(meta.conn, erasures, opts) do
-      {:ok, report} -> {:ok, if(public?(meta), do: decode_erase_report(report), else: report)}
+      {:ok, report} -> {:ok, decode_erase_report(meta, report)}
       other -> other
     end
   end
@@ -394,9 +394,27 @@ defmodule Ecto.Hosi.Backend do
 
   defp decode_place(place), do: decode_value(place)
 
-  defp decode_erase_report(report) do
-    Map.update(report, :owned, [], fn ids -> Enum.map(ids, &PublicId.read!/1) end)
+  defp decode_erase_report(meta, report) do
+    cond do
+      public?(meta) ->
+        Map.update(report, :owned, [], fn ids -> Enum.map(ids, &app_id(meta, PublicId.read!(&1))) end)
+
+      Map.has_key?(report, :owned) ->
+        Map.update!(report, :owned, fn ids -> Enum.map(ids, &app_id(meta, &1)) end)
+
+      true ->
+        report
+    end
   end
+
+  @doc """
+  An id as the app sees it: UUID text for a Repo with `ids: :uuidv7` (as `Ecto.Hosi.UUIDv7` loads
+  it), the integer otherwise.
+  """
+  def app_id(meta, id) when is_integer(id),
+    do: if(ids(meta) == :uuidv7, do: PublicId.uuid_text(id), else: id)
+
+  def app_id(_meta, id), do: id
 
   defp decode_entity(entity) do
     entity

@@ -290,6 +290,21 @@ defmodule Ecto.Hosi.Test.UProfile do
   end
 end
 
+defmodule Ecto.Hosi.Test.UReport do
+  use Ecto.Schema
+  use Ecto.Hosi.View
+
+  hosi_where type: "report"
+  hosi_owner :nobody
+  hosi_ref :about_id, on_delete: :restrict, name: "ureport_about_fk"
+
+  @primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+  schema "ureport" do
+    hosi_attributes Ecto.Hosi.Test.AP, type: :type
+    field :about_id, Ecto.Hosi.UUIDv7
+  end
+end
+
 defmodule Ecto.Hosi.Test.UNote do
   use Ecto.Schema
   use Ecto.Hosi.View

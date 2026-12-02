@@ -411,8 +411,10 @@ defmodule Ecto.Adapters.Hosi do
             id = report |> Backend.temp_ids() |> Backend.temp_id(1)
             {:ok, returning_values(meta, view, id, returning)}
 
+          # a given id that is taken is not a conflict `:nothing` may skip: `rejected/4` raises
           {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-            if nothing? and nothing_suppresses?(meta, view, facts, msg, on_conflict),
+            if nothing? and not mentions?(msg, PublicId.attr()) and
+                 nothing_suppresses?(meta, view, facts, msg, on_conflict),
               do: {:ok, []},
               else: {:invalid, rejected(meta, view, facts, msg)}
 
