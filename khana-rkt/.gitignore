@@ -1,6 +1,7 @@
 compiled/
 embed/embed-demo
 embed/host-test-bin
+embed/host-bench-bin
 storage-eval/kv_eval_lmdb
 storage-eval/kv_eval_mdbx
 storage-eval/redb-eval/target/

@@ -27,6 +27,16 @@ host-test: host-test-bin
 	raco make ../khana/embed.rkt
 	./host-test-bin $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp 8
 
-.PHONY: run host-test clean
+# what a call through khana_host costs, from 1, 4 and 8 threads (see host-bench.c)
+N ?= 20000
+READERS ?= 4
+host-bench-bin: host-bench.c khana_host.c khana_host.h
+	$(CC) -O2 -o $@ host-bench.c khana_host.c -I$(RACKET_INCLUDE) $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
+
+host-bench: host-bench-bin
+	raco make ../khana/embed.rkt
+	./host-bench-bin $(RACKET_BOOT_DIR) $(RACKET_COLLECTS_DIR) $(RACKET_CONFIG_DIR) "$(abspath ../khana/embed.rkt)" /tmp/khana-host-bench.redb $(N) $(READERS)
+
+.PHONY: run host-test host-bench clean
 clean:
-	rm -f embed-demo host-test-bin
+	rm -f embed-demo host-test-bin host-bench-bin

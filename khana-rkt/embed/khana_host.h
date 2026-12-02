@@ -6,7 +6,10 @@
  * next collection.  So this keeps one thread for Racket: it boots it, and then
  * waits for calls deactivated (Sdeactivate_thread), and runs each one
  * activated.  A caller on any thread hands it a call and waits for the answer.
- * Calls run one at a time, in the order they come.
+ * Calls run one at a time, in the order they come: they are queued, and the
+ * Racket thread runs the queued ones one after another.  Between calls it, and
+ * one waiting caller, spin some 50 microseconds before they sleep (waking a
+ * sleeping thread costs more than a light call).
  *
  *   khr_start(boot_dir, collects_dir, config_dir, "/…/khana/embed.rkt", err, sizeof err)
  *   khr_arg args[] = { KHR_INT(h), KHR_BYTES(req, len) };

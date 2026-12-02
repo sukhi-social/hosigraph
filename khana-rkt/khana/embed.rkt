@@ -44,7 +44,7 @@
 ;; deactivated (Sdeactivate_thread(), and Sactivate_thread() before the next
 ;; call; see embed/embed-demo.c and embed/khana_host.c).  An active thread that
 ;; is not running Racket stops every other place at its next collection.
-(require racket/place racket/fixnum racket/runtime-path
+(require racket/place racket/fixnum racket/runtime-path ffi/unsafe/vm
          "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
 (provide khana-door khana-open khana-open-file khana-transact khana-query khana-query-async khana-op-async khana-close khana-op
@@ -70,13 +70,47 @@
 (define pool '())
 (define pool-lock (make-semaphore 1))
 
+;; A new reader says 'ready once its modules are loaded; only then is it
+;; given the shared request channel and counted in the pool, both at once, so
+;; a reader that does not start has taken no request and is not waited for
+;; at a close.  One that dies first, or is not ready in a minute, is killed
+;; and the growth fails (the readers started before it stay).  Then what every
+;; place holds is settled (see settle-heap!).
+(define ready-seconds 60)
 (define (grow-pool! n)
   (call-with-semaphore pool-lock
     (lambda ()
-      (for ([_ (in-range (- n (length pool)))])
-        (define p (dynamic-place reader-module 'main))
-        (place-channel-put p pool-their-end)
-        (set! pool (cons p pool))))))
+      (define added
+        (for/sum ([_ (in-range (- n (length pool)))])
+          (define p (dynamic-place reader-module 'main))
+          (define r (sync/timeout ready-seconds p (wrap-evt (place-dead-evt p) (lambda (_) 'dead))))
+          (unless (eq? r 'ready)
+            (place-kill p)
+            (error 'khana "a reader place did not start (~a)" (if (eq? r 'dead) "it died" "not ready in time")))
+          (place-channel-put p pool-their-end)
+          (set! pool (cons p pool))
+          1))
+      (when (positive? added) (settle-heap!)))))
+
+;; Racket CS collects every place at once: a collection stops them all, and a
+;; major one goes over the heap of each, mostly code and module instances
+;; (some 60 MB for the opener and 12 MB for each reader) that live as long as
+;; the process.  Moved into Chez Scheme's static generation, they are not
+;; gone over again: a major collection of the opener and four readers drops
+;; from some 45 ms to a few, and so does the longest wait of a read (in a C
+;; host, 120,000 reads through four readers: 25-65 ms before, 8-19 after).
+;; What else is alive at that moment is moved there too and is never freed,
+;; so it is done only when the pool grows (a few times in a process at most).
+;; The collection runs with every place stopped, as any does, under the
+;; collect-request handler Racket set, which is put back first.
+(define (settle-heap!)
+  (when (eq? (system-type 'vm) 'chez-scheme)
+    (vm-eval '(let ([racket-handler (collect-request-handler)])
+                (collect-request-handler
+                 (lambda ()
+                   (collect-request-handler racket-handler)
+                   (collect (collect-maximum-generation) 'static 'static)))
+                (collect-rendezvous)))))
 
 (define-syntax-rule (guarded body ...)
   (with-handlers ([exn:fail? (lambda (e) (failure (exn-message e)))])
