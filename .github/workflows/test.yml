@@ -269,15 +269,17 @@ jobs:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: ${{ env.CABAL_VERSION }}
 
+      # with Racket's version in it: a khana_host.o built against another Racket's headers is not rebuilt by cabal,
+      # and boots that Racket wrongly (racket_boot_arguments_t is not the same in 8.10 and 9.3)
       - uses: actions/cache@v4
         with:
           path: |
             ${{ steps.setup.outputs.cabal-store }}
             dist-newstyle
-          key: rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-${{ github.sha }}
+          key: rkt-racket9.3-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-${{ github.sha }}
           restore-keys: |
-            rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
-            rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-
+            rkt-racket9.3-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
+            rkt-racket9.3-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-
 
       - if: runner.os == 'Linux'
         uses: ./.github/actions/linux-racket
@@ -364,9 +366,9 @@ jobs:
           path: |
             ${{ steps.setup.outputs.cabal-store }}
             dist-newstyle
-          key: cabal-rkt-abi-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}
+          key: cabal-rkt-abi-racket9.3-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}
           restore-keys: |
-            cabal-rkt-abi-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
+            cabal-rkt-abi-racket9.3-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
 
       - uses: ./.github/actions/linux-racket
 

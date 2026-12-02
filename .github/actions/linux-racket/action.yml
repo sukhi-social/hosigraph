@@ -37,11 +37,14 @@ runs:
       id: cache
       with:
         path: ${{ steps.where.outputs.prefix }}
-        key: pic-racket-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
+        key: pic-racket-${{ inputs.version }}-pkgs1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
     - name: Racket CS ${{ inputs.version }}, built with -fPIC
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
-      run: khana-rkt/scripts/build-pic-racket.sh "${{ steps.where.outputs.prefix }}" "${{ inputs.version }}"
+      run: |
+        khana-rkt/scripts/build-pic-racket.sh "${{ steps.where.outputs.prefix }}" "${{ inputs.version }}"
+        # Minimal Racket has no `raco make` and no rackunit, which khana-rkt's build and tests use
+        "${{ steps.where.outputs.prefix }}/bin/raco" pkg install --auto --batch --installation --no-docs compiler-lib rackunit-lib
     - shell: bash
       run: |
         prefix=${{ steps.where.outputs.prefix }}
