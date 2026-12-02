@@ -188,8 +188,9 @@ jobs:
       - name: Test
         run: cabal test hosigraph:spec --test-show-details=direct
 
-  # The same suite on khana-rkt inside the process (KhanaRacket): Racket CS linked in (Ubuntu's racket package has
-  # libracketcs.a and its headers), khana-rkt's store built with cargo.  The flag is off in every other job.
+  # The same suite on khana-rkt inside the process (KhanaRacket): Racket CS 9.3 linked in (built from its source,
+  # .github/actions/linux-racket, for its libracketcs.a and headers), khana-rkt's store built with cargo.  The flag
+  # is off in every other job.
   rkt:
     needs: build
     runs-on: ubuntu-24.04
@@ -212,18 +213,13 @@ jobs:
           restore-keys: |
             cabal-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'setu/setu.cabal', 'hosigraph-abi/hosigraph-abi.cabal') }}-
 
-      - name: Racket CS, with libracketcs.a
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y racket liblz4-dev libncurses-dev
-          racket --version
-          ls -l /usr/lib/libracketcs.a /usr/include/racket/racketcs.h
+      - uses: ./.github/actions/linux-racket
 
       - name: khana-rkt (its store, its door)
         working-directory: khana-rkt
         run: |
           cargo build --release --manifest-path store/Cargo.toml
-          raco make khana/embed.rkt
+          raco make khana/embed.rkt khana/embed-reader.rkt
 
       - name: Racket on a thread of its own, called from 8 threads
         run: make -C khana-rkt/embed host-test
@@ -231,15 +227,19 @@ jobs:
       - name: Build
         run: |
           cabal update
-          cabal build -f khana-racket --disable-shared --enable-tests hosigraph:test:spec
+          cabal build -f khana-racket --disable-shared --enable-tests \
+            --extra-include-dirs="$RACKET_PREFIX/include/racket" --extra-lib-dirs="$RACKET_PREFIX/lib" hosigraph:test:spec
 
       - name: Test
         env:
           HOSIGRAPH_KHANA_RKT: ${{ github.workspace }}/khana-rkt
           HOSIGRAPH_TEST_ONLY: "[rkt]"
-        run: $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
+        run: |
+          export HOSIGRAPH_RACKET_PREFIX=$RACKET_PREFIX
+          "$(cabal list-bin -f khana-racket --disable-shared --extra-include-dirs="$RACKET_PREFIX/include/racket" \
+              --extra-lib-dirs="$RACKET_PREFIX/lib" hosigraph:test:spec)"
 
-  # The same on other machines: Linux on arm64 (Ubuntu's racket, as above), macOS on arm64 and Windows on x64, with
+  # The same on other machines: Linux on arm64 (Racket built from its source, as above), macOS on arm64 and Windows on x64, with
   # racket-lang.org's Racket linked dynamically (its framework's library on macOS, its DLL through an import library
   # on Windows: khana-rkt/scripts/racket-link-lib.sh).  Windows has not been seen green often, so that leg may fail
   # without turning the run red; take `experimental` out once it is steady.  Not Windows on arm64: GHC has no build
@@ -279,17 +279,13 @@ jobs:
             rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal') }}-
             rkt-${{ runner.os }}-${{ runner.arch }}-ghc${{ env.GHC_VERSION }}-
 
-      - name: Racket CS, with libracketcs.a
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y racket liblz4-dev libncurses-dev
-          ls -l /usr/lib/libracketcs.a /usr/include/racket/racketcs.h
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-racket
 
       - if: runner.os != 'Linux'
         uses: Bogdanp/setup-racket@v1.11
         with:
-          version: "8.10"
+          version: "9.3"
           variant: CS
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
@@ -319,7 +315,7 @@ jobs:
           cabal update
           flags=(-f khana-racket --disable-shared --enable-tests)
           if [ "$RUNNER_OS" = Linux ]; then
-            :   # Ubuntu's libracketcs.a and headers, where the flag looks by default
+            flags+=(--extra-include-dirs="$RACKET_PREFIX/include/racket" --extra-lib-dirs="$RACKET_PREFIX/lib")
           else
             flags+=(--extra-include-dirs="$RACKET_HOME/include")
             khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
@@ -337,7 +333,8 @@ jobs:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: |
           export HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
-          [ -n "${RACKET_HOME:-}" ] && export HOSIGRAPH_RACKET_HOME=$RACKET_HOME   # not on Linux: Ubuntu's paths
+          [ -n "${RACKET_HOME:-}" ] && export HOSIGRAPH_RACKET_HOME=$RACKET_HOME       # macOS, Windows
+          [ -n "${RACKET_PREFIX:-}" ] && export HOSIGRAPH_RACKET_PREFIX=$RACKET_PREFIX   # Linux
           if [ "$RUNNER_OS" = Windows ]; then
             export HOSIGRAPH_KHANA_RKT=$(cygpath -m "$HOSIGRAPH_KHANA_RKT")
             export PATH="$(cygpath -u "$RACKET_HOME")/lib:$PATH"   # the DLL
@@ -371,20 +368,10 @@ jobs:
           restore-keys: |
             cabal-rkt-abi-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-
 
-      - name: What Racket's build and the bundles want
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y liblz4-dev libncurses-dev zlib1g-dev patchelf
+      - uses: ./.github/actions/linux-racket
 
-      - uses: actions/cache@v4
-        id: pic-racket
-        with:
-          path: ~/pic-racket
-          key: pic-racket-8.10-${{ runner.os }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
-
-      - name: Racket CS 8.10, built with -fPIC
-        if: steps.pic-racket.outputs.cache-hit != 'true'
-        run: khana-rkt/scripts/build-pic-racket.sh ~/pic-racket 8.10
+      - name: What the bundles want
+        run: sudo apt-get install -y patchelf
 
       - name: khana-rkt's store, and the Racket bundle
         run: |

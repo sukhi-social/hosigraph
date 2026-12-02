@@ -1,0 +1,51 @@
+# Racket CS on Linux (x64 or arm64), with libracketcs.a and its headers, for khana-rkt and KhanaRacket.
+#
+# Built from its source with -fPIC (khana-rkt/scripts/build-pic-racket.sh), and kept in the cache once built.
+# racket-lang.org's Linux builds have no libracketcs.a (their boot files are inside bin/racket), and Ubuntu's
+# package is 8.10.  A -fPIC library links into a program as well as into a shared library.
+#
+# Afterwards: Racket's bin/ is on PATH, and RACKET_PREFIX is where it is installed
+# (include/racket, lib/libracketcs.a, lib/racket/*.boot, share/racket/collects, etc/racket).
+name: Racket CS from source (Linux)
+description: Build Racket CS with -fPIC, or take it from the cache, and put it on PATH.
+inputs:
+  version:
+    description: The Racket version (one build-pic-racket.sh knows the SHA-256 of).
+    default: "9.3"
+  prefix:
+    description: Where it is installed.
+    default: ~/pic-racket
+outputs:
+  prefix:
+    description: Where it is installed (absolute).
+    value: ${{ steps.where.outputs.prefix }}
+runs:
+  using: composite
+  steps:
+    - name: What Racket's build and a program that links it want
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y liblz4-dev libncurses-dev zlib1g-dev
+    - id: where
+      shell: bash
+      run: |
+        prefix=${{ inputs.prefix }}
+        prefix=${prefix/#\~/$HOME}
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: cache
+      with:
+        path: ${{ steps.where.outputs.prefix }}
+        key: pic-racket-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
+    - name: Racket CS ${{ inputs.version }}, built with -fPIC
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: khana-rkt/scripts/build-pic-racket.sh "${{ steps.where.outputs.prefix }}" "${{ inputs.version }}"
+    - shell: bash
+      run: |
+        prefix=${{ steps.where.outputs.prefix }}
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+        echo "RACKET_PREFIX=$prefix" >> "$GITHUB_ENV"
+        "$prefix/bin/racket" --version
+        ls -l "$prefix/lib/libracketcs.a" "$prefix/include/racket/racketcs.h"

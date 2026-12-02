@@ -406,17 +406,17 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 ```
 
 * **Build.** It is behind the cabal flag `khana-racket`, off by default: `cabal build -f khana-racket --disable-shared`.
-  It links Racket CS (`libracketcs.a`, with its headers; Ubuntu's `racket` package has both, in `/usr/lib` and `/usr/include/racket`), and also `liblz4`, `zlib` and `ncurses`.
+  It links Racket CS (`libracketcs.a`, with its headers), and also `liblz4`, `zlib` and `ncurses`. CI uses Racket 9.3, built from its source (below), on Linux: racket-lang.org's Linux builds have no `libracketcs.a`. Ubuntu's `racket` package has both, in `/usr/lib` and `/usr/include/racket`, and the flag looks there by default; it is 8.10 on Ubuntu 24.04, which CI tested until 0.3.0-rc.3 and no longer does.
   `--disable-shared` is needed because that `libracketcs.a` is not position-independent, so it cannot go into a shared library. A program built without the flag stops with `BackendMissing` at open, before it touches anything.
   * **No prebuilt position-independent Racket was found for Linux.** Racket's own Linux builds and Ubuntu's package have a static `libracketcs.a` only: Racket CS turns `--enable-shared` off.
-  * A Racket built from its source with `-fPIC` goes into a shared library. Racket 8.10 CS, from `racket-minimal-8.10-src-builtpkgs.tgz`, was built with `CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix=…`, `make` and `make install`. With it, hosigraph builds with its shared library, and the 67 `[rkt]` tests pass:
+  * A Racket built from its source with `-fPIC` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` builds Racket 9.3 CS from `racket-minimal-9.3-src-builtpkgs.tgz` (checked against its SHA-256) with `CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix=PREFIX`, `make` and `make install`. With it, hosigraph builds with its shared library, and the `[rkt]` tests pass. The same Racket is what CI links into programs on Linux:
 
     ```sh
     cabal build -f khana-racket --extra-lib-dirs=PREFIX/lib --extra-include-dirs=PREFIX/include/racket ...
     ```
 
     Then give `racketPathsIn PREFIX khanaRktDir`, so that the boot files are that Racket's own (they must match the library). The tests take `HOSIGRAPH_RACKET_PREFIX=PREFIX`.
-* **macOS and Windows** link racket-lang.org's Racket CS dynamically (8.10 was tried, on the runner's own architecture: an x86_64 Racket under Rosetta cannot load an arm64 store). `RACKET_HOME` is its top directory, the one with `collects` in it.
+* **macOS and Windows** link racket-lang.org's Racket CS dynamically (9.3, as CI uses; on the machine's own architecture: an x86_64 Racket under Rosetta cannot load an arm64 store). `RACKET_HOME` is its top directory, the one with `collects` in it.
   `khana-rkt/scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library the build links as `-lracketcs`:
   * on macOS, a copy of the library inside `lib/Racket.framework` that calls itself `@rpath/libracketcs.dylib`. The framework has only `Versions/<version>/`, so `-framework Racket` does not find it, and its library calls itself by a relative path, which dyld does not search;
   * on Windows, an import library for `lib/libracketcs_*.dll`, made from the `.def` Racket ships (GHC's linker does not link a DLL itself).
@@ -427,11 +427,11 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
   At run time, macOS finds the library through an rpath: add `--ghc-options=-optl-Wl,-rpath,OUT`. Windows finds the DLL on `PATH` (add `RACKET_HOME/lib`) or beside the program.
   Then give `racketPathsHome RACKET_HOME khanaRktDir`. It is in `IO`, because on macOS it looks for the boot files in the framework. The tests take `HOSIGRAPH_RACKET_HOME=RACKET_HOME`.
-  A path with spaces in it (`/Applications/Racket v8.10`, `C:\Program Files\Racket`) works from Haskell. For `make -C khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
+  A path with spaces in it (`/Applications/Racket v9.3`, `C:\Program Files\Racket`) works from Haskell. For `make -C khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
   * On Windows, an open khana's file is locked (redb locks it), so it cannot be read or moved until it is closed. A closed khana lets go of its file at once: the snapshots it still holds are closed with it.
-* **arm64.** CI runs khana-rkt and the `[rkt]` tests on Linux arm64 (Ubuntu's `racket` 8.10, linked as on x64: racket-lang.org has no Linux arm64 build before 8.18) and on macOS arm64. Not on Windows arm64: racket-lang.org's arm64 Racket (8.14 and later) does not start on GitHub's Windows arm64 runner, and GHC has no Windows arm64 build, so `KhanaRacket` cannot be built there in any case.
+* **arm64.** CI runs khana-rkt and the `[rkt]` tests on Linux arm64 (Racket 9.3 built from its source, as on x64) and on macOS arm64. Not on Windows arm64: racket-lang.org's arm64 Racket (8.14 and later) does not start on GitHub's Windows arm64 runner, and GHC has no Windows arm64 build, so `KhanaRacket` cannot be built there in any case.
 * **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
-  `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files. Give `RacketPaths` for another install.
+  `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files; `racketPathsIn PREFIX` those of a Racket installed under a prefix. Give `RacketPaths` for another install. The door must be compiled by the same Racket version as the one linked in.
 * **How it runs.**
   * Racket is booted once for the process, on a thread of its own (`khana-rkt/embed/khana_host.c`). It can only be called from that thread.
   * A call from any Haskell thread is handed to that thread and waited for. Calls run one at a time, in the order they come: they are queued, and Racket's thread runs the queued ones one after another. It is a `safe` foreign call, so other Haskell threads keep running.
@@ -478,7 +478,7 @@ libhosi (the C ABI, `hosigraph-abi`) can carry khana-rkt inside it. Opened with 
 
 It takes three steps to build, and gives two directories to ship:
 
-1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 8.10's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
+1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 9.3's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
 2. **The Racket bundle**: `khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 80 MB). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
 3. **libhosi with the flag**:
 
