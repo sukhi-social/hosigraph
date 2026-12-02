@@ -4,7 +4,7 @@
 # can go into a shared library (libhosi, or hosigraph's own).  No prebuilt one is known for Linux:
 # Racket's own builds and Ubuntu's package have a libracketcs.a that is not position-independent.
 #
-#   khana-rkt/scripts/build-pic-racket.sh PREFIX [VERSION]      (VERSION: 8.10)
+#   khana-rkt/scripts/build-pic-racket.sh PREFIX [VERSION]      (VERSION: 9.3)
 #
 # The source archive is checked against its SHA-256 (the one the release page gives) before it is
 # unpacked; for a version not listed below, give SHA256=… in the environment.
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 prefix=${1:?usage: $0 PREFIX [VERSION]}
-version=${2:-8.10}
+version=${2:-9.3}
 mkdir -p "$prefix"
 prefix=$(cd "$prefix" && pwd)
 work=$(mktemp -d)
@@ -21,6 +21,7 @@ trap 'rm -rf "$work"' EXIT
 
 tgz=racket-minimal-$version-src-builtpkgs.tgz
 case "$version" in
+  9.3)  known=3a01324d559a15e3f1f58b0c57a92bb344dce534e72e564e0d8b75e3b9c65295 ;;
   8.10) known=7d1521b020faac87e7d9db15cb4700cee0dbf4b0d4a0300f4cd91048693c74a9 ;;
   *)    known= ;;
 esac

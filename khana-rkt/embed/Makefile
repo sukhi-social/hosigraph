@@ -1,5 +1,6 @@
 # Embed khana in a C program (Racket CS's libracketcs).  On Linux the paths are
-# those of the Ubuntu racket package; set them for another install.
+# those of the Ubuntu racket package, or, with RACKET_PREFIX, those of a Racket
+# installed under that prefix (as ../scripts/build-pic-racket.sh does); or set them.
 #
 # macOS: a Racket from racket-lang.org (RACKET_HOME, its top directory); the
 # program links the library of the Racket framework in its lib/ (the framework
@@ -33,6 +34,14 @@ RACKET_CONFIG_DIR ?= $(RACKET_HOME)/etc
 RACKET_LINK ?= -Lracket-lib -lracketcs -lshell32
 EXE = .exe
 prepare = ../scripts/racket-link-lib.sh "$(RACKET_HOME)" racket-lib "$(RACKET_DLL)"
+else ifdef RACKET_PREFIX
+# a Racket built from its source and installed under a prefix (../scripts/build-pic-racket.sh)
+RACKET_INCLUDE ?= $(RACKET_PREFIX)/include/racket
+RACKET_LIB ?= $(RACKET_PREFIX)/lib/libracketcs.a
+RACKET_BOOT_DIR ?= $(RACKET_PREFIX)/lib/racket
+RACKET_COLLECTS_DIR ?= $(RACKET_PREFIX)/share/racket/collects
+RACKET_CONFIG_DIR ?= $(RACKET_PREFIX)/etc/racket
+RACKET_LINK ?= $(RACKET_LIB) -lm -ldl -lpthread -lz -llz4 -lncurses -rdynamic
 else
 RACKET_INCLUDE ?= /usr/include/racket
 RACKET_LIB ?= /usr/lib/libracketcs.a

@@ -5,9 +5,10 @@
 # memory and on disk; on Linux and macOS, each on x64 and on arm64, and on Windows x64.  Also khana_host
 # (embed/), the C host that embeds Racket CS, called from 8 threads at once (on x64 Linux that is test.yml's).
 #
-# Racket is 8.10: racket-lang.org's on x64 and on macOS arm64, Ubuntu's package on Linux arm64 (racket-lang.org
-# has none for 8.10).  Windows arm64 is not here: racket-lang.org's arm64 Racket does not start on the
-# windows-11-arm runner (#62).
+# Racket is 9.3: racket-lang.org's, except on Linux arm64, where it is built from its source
+# (.github/actions/linux-racket), as the C host wants a libracketcs.a, which racket-lang.org's Linux builds do not
+# have (and setup-racket cannot install their arm64 one).  Windows arm64 is not here: racket-lang.org's arm64
+# Racket does not start on the windows-11-arm runner (#62).
 name: khana-rkt
 
 on:
@@ -15,12 +16,14 @@ on:
     paths:
       - "khana-rkt/**"
       - ".github/workflows/khana-rkt.yml"
+      - ".github/actions/linux-racket/**"
   push:
     branches:
       - main
     paths:
       - "khana-rkt/**"
       - ".github/workflows/khana-rkt.yml"
+      - ".github/actions/linux-racket/**"
   workflow_dispatch:
 
 permissions:
@@ -38,7 +41,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest,    racket: setup, host: false }   # the C host is test.yml's here
-          - { os: ubuntu-24.04-arm, racket: apt,   host: true }
+          - { os: ubuntu-24.04-arm, racket: source, host: true }
           - { os: macos-15,         racket: setup, host: true }    # arm64
           - { os: windows-2022,     racket: setup, host: true }
     runs-on: ${{ matrix.os }}
@@ -51,16 +54,14 @@ jobs:
       - if: matrix.racket == 'setup'
         uses: Bogdanp/setup-racket@v1.11
         with:
-          version: "8.10"
+          version: "9.3"
           variant: CS
           # the runner's own: an x86_64 Racket on an Apple Silicon runner runs under Rosetta and cannot load the
           # store cargo builds there
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
-      # Ubuntu's racket, with libracketcs.a and its headers (as test.yml's x64 jobs have it)
-      - if: matrix.racket == 'apt'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y racket liblz4-dev libncurses-dev
+      # with libracketcs.a and its headers (as test.yml's Linux jobs have it)
+      - if: matrix.racket == 'source'
+        uses: ./.github/actions/linux-racket
       - name: Which Racket, which machine
         run: |
           racket -e '(printf "Racket ~a, ~a ~a\n" (version) (system-type (quote os*)) (system-type (quote arch)))'
@@ -83,7 +84,7 @@ jobs:
         run: racket conformance/run.rkt
       - name: The pinned answers, with the db on disk
         run: racket conformance/run.rkt --disk
-      # The C host.  On Linux, with Ubuntu's libracketcs.a; elsewhere with racket-lang.org's Racket, linked
+      # The C host.  On Linux, with the libracketcs.a built from source (RACKET_PREFIX); elsewhere with racket-lang.org's Racket, linked
       # dynamically.  RACKET_HOME must have no spaces in it: a symlink on macOS, the short name on Windows.
       - name: The C host (khana_host), from 8 threads
         if: matrix.host

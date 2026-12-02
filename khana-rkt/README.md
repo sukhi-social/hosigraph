@@ -10,7 +10,7 @@ Datalevin は大好きなプロジェクトです。ぜひ見てみてね。
 
 ## 使いかた
 
-Racket 8.10 以上。
+Racket 9.3(CI はこの版で回しています。8.10 でも動いていましたが、もう CI では試していません)。
 
 ```racket
 (require "khana/main.rkt" "khana/vocab/activitypub.rkt" json)
@@ -180,7 +180,7 @@ hosigraph の `KhanaRacket` が、これをプロセスの中から使います(
 
 C から、読み手 4 つに軽い問いを 1 万回渡したときは、1 問あたり 47 µs でした(`make -C embed run`)。
 
-`embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`。Ubuntu の `racket` と `liblz4-dev` で確かめました)。
+`embed/` に、Racket CS(`libracketcs`)を C のプログラムに入れて、これを呼ぶ例があります(`make -C embed run`)。Linux では、Ubuntu の `racket` のパスか、`RACKET_PREFIX=…` でソースから作った Racket(`scripts/build-pic-racket.sh`)のパスを使います。CI は後者で 9.3 を使っています(racket-lang.org の Linux 版には `libracketcs.a` がありません)。
 1 回の問いは、C から呼んで **56〜74 µs** でした(2 回測って)。いまの JVM の khana へのパイプの往復は約 100 µs、`dtlv` は 2〜6 ms です。
 Haskell からは、`embed/khana_host.c` の関数を FFI で呼びます(hosigraph の `KhanaRacket` がそうしています)。
 C から持つ Racket の値は、GC で動くので `Slock_object` で止めておきます(例の `keep`)。
@@ -194,11 +194,11 @@ macOS と Windows では、racket-lang.org の Racket CS に動的にリンク�
 * Haskell(`-f khana-racket`)からは、`scripts/racket-link-lib.sh RACKET_HOME OUT` が `-lracketcs` で引けるライブラリを `OUT` に作ります。macOS では `@rpath/libracketcs.dylib` と名乗るライブラリのコピー、Windows では Racket が添えている `.def` から作るインポートライブラリです。手順は `docs/guide.md` にあります。
 * Racket は、マシンと同じアーキテクチャのものを入れます。Apple Silicon で x86_64 の Racket を使うと Rosetta で動き、arm64 のストアを読めません。
 
-**arm64。** Linux arm64 と macOS arm64 でも CI が回っています。Linux arm64 では Ubuntu の `racket` 8.10 を使います(racket-lang.org の Linux arm64 版は 8.18 からです)。Windows arm64 は CI にありません。racket-lang.org の arm64 版(8.14 から)が GitHub の Windows arm64 ランナーで起動しないためです。
+**arm64。** Linux arm64 と macOS arm64 でも CI が回っています。Linux では x64 も arm64 も、ソースから作った Racket 9.3 を使います。Windows arm64 は CI にありません。racket-lang.org の arm64 版(8.14 から)が GitHub の Windows arm64 ランナーで起動しないためです。
 
 **持ち運べる形。** `scripts/` の二つで、Racket ごと一つのディレクトリにまとめます。
 
-* `scripts/build-pic-racket.sh PREFIX`:Racket CS 8.10 をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。
+* `scripts/build-pic-racket.sh PREFIX`:Racket CS(既定で 9.3)をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。
 * `scripts/bundle-racket.sh PREFIX DIR`:その Racket のブートファイルと collects、同じ Racket でコンパイルした khana-rkt、ストアを `DIR` に集めます(約 80 MB)。中に絶対パスはないので、どこに動かしても使えます。
 
 hosigraph の libhosi は、`:khana [:racket DIR]` でこれを使います(`docs/guide.md` の「In libhosi」)。

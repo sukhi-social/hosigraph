@@ -2,8 +2,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Racket's headers from the include directories given (-I, --extra-include-dirs), or else Ubuntu's package's, under
+ * /usr/include/racket.  The first are tried first so that a Racket given on purpose wins over Ubuntu's, whose
+ * racket_boot_arguments_t (8.10) is not that of another version: compiled against the wrong one, Racket does not boot. */
+#if defined(__has_include)
+#if __has_include("racketcs.h")
 #include "chezscheme.h"
 #include "racketcs.h"
+#else
+#include <racket/chezscheme.h>
+#include <racket/racketcs.h>
+#endif
+#else
+#include "chezscheme.h"
+#include "racketcs.h"
+#endif
 #include "khana_host.h"
 
 /* Threads, locks and the clock: POSIX on Linux and macOS, Win32 on Windows
