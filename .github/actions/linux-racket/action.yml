@@ -25,7 +25,9 @@ runs:
     - name: What Racket's build and a program that links it want
       shell: bash
       run: |
-        sudo apt-get update
+        # Ubuntu's mirrors fail an update while they sync ("Mirror sync in progress?"): tried again, and at the
+        # last with the lists there are, as the install needs only packages that are in them
+        for i in 1 2 3; do sudo apt-get update && break; echo "apt-get update failed ($i); again in $((i * 20)) s"; sleep $((i * 20)); done
         sudo apt-get install -y liblz4-dev libncurses-dev zlib1g-dev
     - id: where
       shell: bash

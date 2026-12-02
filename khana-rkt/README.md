@@ -212,7 +212,7 @@ macOS と Windows では、racket-lang.org の Racket CS に動的にリンク�
 **持ち運べる形。** `scripts/` の二つで、Racket ごと一つのディレクトリにまとめます。
 
 * `scripts/build-pic-racket.sh PREFIX`:Racket CS(既定で 9.3)をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。
-* `scripts/bundle-racket.sh PREFIX DIR`:その Racket のブートファイルと collects、同じ Racket でコンパイルした khana-rkt、ストアを `DIR` に集めます(約 80 MB)。中に絶対パスはないので、どこに動かしても使えます。
+* `scripts/bundle-racket.sh PREFIX DIR`:その Racket のブートファイルと collects、同じ Racket でコンパイルした khana-rkt、ストアを `DIR` に集めます(Linux で約 22 MB)。collects は khana-rkt が読み込むモジュールのコンパイル済みのものだけを入れ(`scripts/collects-used.rkt` で調べます)、ソースは入れません。ブートファイルは `build-pic-racket.sh` が圧縮します。中に絶対パスはないので、どこに動かしても使えます。
 
 hosigraph の libhosi は、`:khana [:racket DIR]` でこれを使います(`docs/guide.md` の「In libhosi」)。
 

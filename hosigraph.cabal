@@ -114,8 +114,10 @@ library
       extra-libraries: racketcs
     else
       extra-libraries: racketcs lz4 z ncurses m dl pthread
-      -- Racket finds its own C entry points in the program (as Racket's own embedding examples link it)
-      ld-options:      -rdynamic
+      -- Racket finds its own C entry points (rktio_*) in the program.  Only those are exported: -rdynamic, as
+      -- Racket's own embedding examples link, exports every Haskell symbol too, and keeps all their code
+      -- (hosigraph: 63 MB, against 28 MB with this)
+      ld-options:      -Wl,--export-dynamic-symbol=rktio_*
 
 executable hosigraph-demo
   import:           shared

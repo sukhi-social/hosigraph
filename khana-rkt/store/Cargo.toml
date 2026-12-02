@@ -15,3 +15,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [profile.release]
 panic = "unwind"
+# smaller (1.9 MB to 1.4 on Linux x64): no symbol table beyond the C entry points, one unit, optimized whole
+strip = true
+lto = true
+codegen-units = 1
