@@ -50,7 +50,7 @@ defmodule Ecto.Hosi.Case do
       if backend == Hosi do
         Enum.map(ops, fn
           [kind, id, attr, value] when kind in [:create, :delete] and is_integer(id) ->
-            [kind, Integer.to_string(id), attr, direct_value(model, attr, value)]
+            [kind, Ecto.Hosi.PublicId.wire(id), attr, direct_value(model, attr, value)]
 
           other ->
             other
@@ -65,7 +65,7 @@ defmodule Ecto.Hosi.Case do
 
   defp direct_value(model, attr, id) when is_integer(id) do
     if match?(%{type: :ref}, model.attrs[attr]),
-      do: [:ref, Integer.to_string(id)],
+      do: [:ref, Ecto.Hosi.PublicId.wire(id)],
       else: id
   end
 
@@ -102,10 +102,10 @@ defmodule Ecto.Hosi.Case do
     end
   end
 
-  defp wire_id([:"hosi/ref", id]) when is_binary(id), do: String.to_integer(id)
+  defp wire_id([:"hosi/ref", id]) when is_binary(id), do: Ecto.Hosi.PublicId.read!(id)
   defp wire_id(id), do: id
 
-  defp wire_value([:"hosi/ref", id]) when is_binary(id), do: String.to_integer(id)
+  defp wire_value([:"hosi/ref", id]) when is_binary(id), do: Ecto.Hosi.PublicId.read!(id)
   defp wire_value(values) when is_list(values), do: Enum.map(values, &wire_value/1)
   defp wire_value(other), do: other
 end

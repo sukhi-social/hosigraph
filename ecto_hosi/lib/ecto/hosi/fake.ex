@@ -302,9 +302,9 @@ defmodule Ecto.Hosi.Fake do
   # The fake still speaks the adapter's integer ids. Query/condition values may carry 0.3's
   # public reference marker, so the marker is taken off at the fake boundary.
   defp canon([:"hosi/ref", id]) when is_binary(id) do
-    case Integer.parse(id) do
-      {n, ""} -> n
-      _ -> [:"hosi/ref", id]
+    case Ecto.Hosi.PublicId.read(id) do
+      {:ok, n} -> n
+      :error -> [:"hosi/ref", id]
     end
   end
 
@@ -317,6 +317,38 @@ defmodule Ecto.Hosi.Fake do
     seq = st.events |> List.last(%{seq: 0}) |> Map.fetch!(:seq)
     acc = %{facts: st.facts, events: [], tmp: %{}, next_id: st.next_id, seq: seq}
 
+    with {:ok, ops, acc} <- claims(ops, acc, st) do
+      apply_each(ops, acc, st)
+    end
+  end
+
+  # `[:create, [:tmp, n], :"ecto-hosi/id", id]`: the new record n is `id` (the adapter chose it, or
+  # the app gave it). The fake speaks the adapter's integer ids, so the id is the entity, and the
+  # fact is not kept; an id some record has already is refused, as hosigraph refuses the unique.
+  defp claims(ops, acc, st) do
+    attr = Ecto.Hosi.PublicId.attr()
+
+    Enum.reduce_while(ops, {:ok, [], acc}, fn
+      [:create, [:tmp, n], ^attr, id], {:ok, kept, acc} when is_integer(id) ->
+        cond do
+          id in st.erased or Enum.any?(acc.facts, fn {{e, _}, _} -> e == id end) or
+              id in Map.values(acc.tmp) ->
+            {:halt, {:error, {:app, :"unique-violation", "unique: :#{attr} #{id} is taken"}}}
+
+          true ->
+            {:cont, {:ok, kept, %{acc | tmp: Map.put(acc.tmp, n, id)}}}
+        end
+
+      op, {:ok, kept, acc} ->
+        {:cont, {:ok, [op | kept], acc}}
+    end)
+    |> case do
+      {:ok, kept, acc} -> {:ok, Enum.reverse(kept), acc}
+      error -> error
+    end
+  end
+
+  defp apply_each(ops, acc, st) do
     Enum.reduce_while(ops, {:ok, acc}, fn op, {:ok, acc} ->
       case apply_op(op, acc, st.schema) do
         {:ok, acc} -> {:cont, {:ok, acc}}
@@ -649,9 +681,9 @@ defmodule Ecto.Hosi.Fake.Datalog do
   defp value(lit, _b), do: canon(lit)
 
   defp canon([:"hosi/ref", id]) when is_binary(id) do
-    case Integer.parse(id) do
-      {n, ""} -> n
-      _ -> [:"hosi/ref", id]
+    case Ecto.Hosi.PublicId.read(id) do
+      {:ok, n} -> n
+      :error -> [:"hosi/ref", id]
     end
   end
 

@@ -193,6 +193,23 @@ in front of it. Use `source:` for another name (`source: :"s3/path"`), or a voca
 that name one attribute share it, so give two meanings two names. `:id` is ecto_hosi's public number
 for the record; an id that you give to clients is an attribute of its own (`ap/uri` here).
 
+**UUIDv7 ids.** A Repo with `ids: :uuidv7` makes a UUIDv7 for each new record, and the app sees it
+as UUID text through the type `Ecto.Hosi.UUIDv7`, on the primary key and on the references:
+
+```elixir
+config :my_app, MyApp.Repo, ids: :uuidv7, ...
+
+@primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+schema "note" do
+  hosi_attributes MyApp.ActivityPub, author_id: {:attributed_to, type: Ecto.Hosi.UUIDv7}
+end
+```
+
+So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, or an insert step of
+`write_batch`, may give its own id (one PostgreSQL's `uuidv7()` made, say); one that a record has
+already is refused, and nothing is written. With `ids: :integer`, the default, an id is never given.
+The ids of one BEAM go up in the order they were made.
+
 ### Field types
 
 | Ecto type | Kept as |

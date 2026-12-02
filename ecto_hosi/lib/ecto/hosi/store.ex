@@ -49,6 +49,8 @@ defmodule Ecto.Hosi.Store do
   end
 
   @doc "An entity id as a public query value."
+  # an id no record has (0, 1, a negative) is asked for as it is: it finds nothing
+  def id_out(id) when is_integer(id) and id > 1, do: [:"hosi/ref", Ecto.Hosi.PublicId.wire(id)]
   def id_out(id) when is_integer(id), do: [:"hosi/ref", Integer.to_string(id)]
   def id_out([:"hosi/ref", _] = tagged), do: tagged
   def id_out(ids) when is_list(ids), do: Enum.map(ids, &id_out/1)

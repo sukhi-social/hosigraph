@@ -23,6 +23,8 @@ defmodule Ecto.Adapters.Hosi do
   vocabulary (`Ecto.Hosi.Vocabulary`), and rules belong to attributes.
 
   The integer `:id` of a view is the record's adapter-generated public id. hosigraph's internal numeric id never crosses the ABI.
+  With `ids: :uuidv7` it is a UUIDv7, seen as UUID text through `Ecto.Hosi.UUIDv7`, and an insert
+  may give its own.
 
   ## What works as in Ecto
 
@@ -112,6 +114,7 @@ defmodule Ecto.Adapters.Hosi do
     Delete,
     Derived,
     Model,
+    PublicId,
     Reader,
     Store,
     Tx,
@@ -209,7 +212,7 @@ defmodule Ecto.Adapters.Hosi do
     end
   end
 
-  @shared_meta [:backend, :conn, :model, :declared, :precheck_unique]
+  @shared_meta [:backend, :conn, :model, :declared, :precheck_unique, :ids]
 
   @impl Ecto.Adapter
   def ensure_all_started(_config, _type), do: {:ok, []}
@@ -262,10 +265,22 @@ defmodule Ecto.Adapters.Hosi do
       model: model,
       declared: for({attr, spec} <- open.schema, is_atom(attr), into: %{}, do: {attr, spec}),
       precheck_unique: Keyword.get(config, :precheck_unique, true),
-      timeout: Keyword.get(config, :timeout, 15_000)
+      timeout: Keyword.get(config, :timeout, 15_000),
+      ids: ids!(config)
     }
 
     {:ok, child_spec, meta}
+  end
+
+  # what kind of id the Repo makes: `Ecto.Hosi.PublicId`
+  defp ids!(config) do
+    case Keyword.get(config, :ids, :integer) do
+      kind when kind in [:integer, :uuidv7] ->
+        kind
+
+      other ->
+        raise ArgumentError, "ids: is :integer (the default) or :uuidv7, got #{inspect(other)}"
+    end
   end
 
   defp warn_undeclared(model) do
@@ -337,6 +352,7 @@ defmodule Ecto.Adapters.Hosi do
     view = view!(meta, into)
     meta = Backend.with_timeout(meta, opts)
     Conflict.check!(on_conflict)
+    {given, fields} = given_id(meta, fields)
     values = field_values(meta, fields)
 
     case Conflict.find(meta, view, values, on_conflict) do
@@ -349,9 +365,20 @@ defmodule Ecto.Adapters.Hosi do
           else: Conflict.elsewhere!(view, id)
 
       :none ->
-        insert_new(meta, view, Change.new(meta, view, values), on_conflict, returning)
+        insert_new(meta, view, Change.new(meta, view, values), given, on_conflict, returning)
     end
   end
+
+  # With `ids: :uuidv7` an insert may give its own id (a UUID made elsewhere). It is claimed in the
+  # write; hosigraph refuses one that is taken.
+  defp given_id(%{ids: :uuidv7}, fields) do
+    case Keyword.pop(fields, :id) do
+      {nil, fields} -> {nil, fields}
+      {id, fields} when is_integer(id) -> {id, fields}
+    end
+  end
+
+  defp given_id(_meta, fields), do: {nil, fields}
 
   defp upsert_existing(meta, view, id, values, on_conflict, returning) do
     if Conflict.nothing?(on_conflict) do
@@ -372,12 +399,14 @@ defmodule Ecto.Adapters.Hosi do
   end
 
   # `on_conflict: :nothing` treats a unique violation as "nothing to do".
-  defp insert_new(meta, view, facts, on_conflict, returning) do
+  defp insert_new(meta, view, facts, given, on_conflict, returning) do
     nothing? = Conflict.nothing?(on_conflict)
 
     case __check_unique__(meta, view, facts, nil) do
       [] ->
-        case Backend.write(meta, Change.create_ops(meta, [:tmp, 1], facts)) do
+        ops = Backend.claim([:tmp, 1], given) ++ Change.create_ops(meta, [:tmp, 1], facts)
+
+        case Backend.write(meta, ops) do
           {:ok, report} ->
             id = report |> Backend.temp_ids() |> Backend.temp_id(1)
             {:ok, returning_values(meta, view, id, returning)}
@@ -941,6 +970,13 @@ defmodule Ecto.Adapters.Hosi do
   end
 
   defp rejected(meta, view, values, message) do
+    # an id given to an insert (`ids: :uuidv7`) that a record has already
+    if mentions?(message, PublicId.attr()) do
+      raise Ecto.Hosi.Error,
+        reason: :id_taken,
+        message: "the id given to the insert is taken by another record: " <> message
+    end
+
     # a tuple the khana keeps is never in the write, but it is what hosigraph names
     uniques =
       for(

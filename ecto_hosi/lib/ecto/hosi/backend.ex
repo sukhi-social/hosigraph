@@ -46,7 +46,12 @@ defmodule Ecto.Hosi.Backend do
         :error -> opts
       end
 
-    {ops, opts} = if public?(meta), do: public_write(meta, ops, opts), else: {ops, opts}
+    {ops, opts} =
+      cond do
+        public?(meta) -> public_write(meta, ops, opts)
+        ids(meta) == :uuidv7 -> {add_primary_ids(meta, ops), opts}
+        true -> {ops, opts}
+      end
 
     waited(timeout, fn ->
       meta.backend.write(meta.conn, ops, Keyword.put(opts, :timeout, timeout))
@@ -190,6 +195,13 @@ defmodule Ecto.Hosi.Backend do
   @doc "Preserve pre-0.3 numeric application ids as decimal-string public ids."
   def migrate_primary_ids(meta), do: meta.backend.migrate_primary_ids(meta.conn)
 
+  @doc """
+  The op that gives the new record `ref` the id `id` (none when `id` is nil). Only a Repo with
+  `ids: :uuidv7` takes ids from outside.
+  """
+  def claim(_ref, nil), do: []
+  def claim(ref, id) when is_integer(id), do: [[:create, ref, PublicId.attr(), id]]
+
   def ok!({:ok, value}), do: value
   def ok!({:error, reason}), do: raise(Ecto.Hosi.Error, reason: reason)
 
@@ -236,9 +248,12 @@ defmodule Ecto.Hosi.Backend do
 
   ## ---- hosigraph 0.3's public-id edge
   #
-  # The adapter still uses its own positive integer ids inside Elixir. On the ABI they are decimal
-  # strings, chosen here and kept in the reserved unique attribute ecto-hosi/id. They are host ids;
-  # hosigraph's internal numeric id never crosses this boundary.
+  # The adapter still uses its own positive integer ids inside Elixir. On the ABI they are strings
+  # (`PublicId.wire/1`), chosen here and kept in the reserved unique attribute ecto-hosi/id. They are
+  # host ids; hosigraph's internal numeric id never crosses this boundary. With `ids: :uuidv7` they
+  # are chosen here for any backend, so that the ids a test double makes are UUIDv7 too.
+
+  defp ids(meta), do: Map.get(meta, :ids, :integer)
 
   defp public?(meta) do
     meta.backend == Hosi or
@@ -246,8 +261,8 @@ defmodule Ecto.Hosi.Backend do
          meta.backend.public_ids?())
   end
 
-  defp public_write(_meta, ops, opts) do
-    ops = add_primary_ids(ops)
+  defp public_write(meta, ops, opts) do
+    ops = add_primary_ids(meta, ops)
     ops = Enum.map(ops, &encode_op/1)
 
     opts =
@@ -259,7 +274,7 @@ defmodule Ecto.Hosi.Backend do
     {ops, opts}
   end
 
-  defp add_primary_ids(ops) do
+  defp add_primary_ids(meta, ops) do
     tmps =
       ops
       |> Enum.flat_map(fn
@@ -273,7 +288,7 @@ defmodule Ecto.Hosi.Backend do
 
     primary =
       for n <- tmps, not MapSet.member?(claimed, n) do
-        [:create, [:tmp, n], PublicId.attr(), PublicId.wire(PublicId.new())]
+        [:create, [:tmp, n], PublicId.attr(), PublicId.new(ids(meta))]
       end
 
     primary ++ ops
@@ -291,6 +306,9 @@ defmodule Ecto.Hosi.Backend do
         other
     end)
   end
+
+  defp encode_op([:create, ref, attr, id]) when attr == :"ecto-hosi/id" and is_integer(id),
+    do: [:create, encode_entity_ref(ref), attr, PublicId.wire(id)]
 
   defp encode_op([kind, ref, attr, value]) when kind in [:create, :delete],
     do: [kind, encode_entity_ref(ref), attr, encode_write_value(value)]
