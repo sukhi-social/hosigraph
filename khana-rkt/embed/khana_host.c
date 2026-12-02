@@ -26,10 +26,11 @@ static void cond_destroy(kh_cond *c) { (void)c; }
 static void cond_wait(kh_cond *c, kh_mutex *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
 static void cond_signal(kh_cond *c) { WakeConditionVariable(c); }
 static void cond_broadcast(kh_cond *c) { WakeAllConditionVariable(c); }
+/* set once by clock_init, in khr_start before the Racket thread starts (so before any caller can spin) */
+static LARGE_INTEGER freq;
+static void clock_init(void) { QueryPerformanceFrequency(&freq); }
 static long long now_ns(void) {
-  static LARGE_INTEGER freq;
   LARGE_INTEGER t;
-  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
   QueryPerformanceCounter(&t);
   return (long long)((double)t.QuadPart * 1e9 / (double)freq.QuadPart);
 }
@@ -42,7 +43,12 @@ static int start_thread(size_t stack) {
   CloseHandle((HANDLE)h);
   return 0;
 }
-static int file_readable(const char *p) { return _access(p, 4) == 0; }
+/* the paths are UTF-8 (as Racket reads them): asked of Windows in UTF-16 */
+static int file_readable(const char *p) {
+  wchar_t w[4096];
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, (int)(sizeof w / sizeof w[0])) == 0) return 0;
+  return _waccess(w, 4) == 0;
+}
 #else
 #include <pthread.h>
 #include <time.h>
@@ -60,6 +66,7 @@ static void cond_destroy(kh_cond *c) { pthread_cond_destroy(c); }
 static void cond_wait(kh_cond *c, kh_mutex *m) { pthread_cond_wait(c, m); }
 static void cond_signal(kh_cond *c) { pthread_cond_signal(c); }
 static void cond_broadcast(kh_cond *c) { pthread_cond_broadcast(c); }
+static void clock_init(void) {}
 static long long now_ns(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -205,7 +212,7 @@ static void *racket_thread(void *unused) {
   ba.collects_dir = where.collects_dir;
   ba.config_dir = where.config_dir;
   racket_boot(&ba);
-  door_module = Scons(Sstring_to_symbol("file"), Scons(Sstring(where.embed_rkt), Snil));
+  door_module = Scons(Sstring_to_symbol("file"), Scons(Sstring_utf8(where.embed_rkt, -1), Snil));
   Slock_object(door_module);
   door = Scar(racket_dynamic_require(door_module, Sstring_to_symbol("khana-door")));
   Slock_object(door);
@@ -276,6 +283,7 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
     where.config_dir = strdup(config_dir);
     where.embed_rkt = strdup(embed_rkt);
     state = 1;
+    clock_init();
     if (start_thread(64 * 1024 * 1024) != 0) {
       state = 3;
       snprintf(start_error, sizeof start_error, "khana host: could not start the Racket thread");

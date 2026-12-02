@@ -19,9 +19,12 @@ set -euo pipefail
 home=${1:?RACKET_HOME}
 out=${2:?OUT_DIR}
 mkdir -p "$out"
+# absolute, so that it holds in the subshell below that works elsewhere
+home=$(cd "$home" && pwd)
 case "$(uname -s)" in
   Darwin)
-    fw=$(ls -d "$home"/lib/Racket.framework/Versions/*/ 2>/dev/null | head -n 1)
+    # the first version in name order, as racketPathsHome picks the boot files (so the two agree when there are several)
+    fw=$(LC_ALL=C ls -d "$home"/lib/Racket.framework/Versions/*/ 2>/dev/null | head -n 1)
     [ -n "$fw" ] && [ -e "${fw}Racket" ] || { echo "racket-link-lib: no Racket.framework/Versions/*/Racket in $home/lib" >&2; exit 1; }
     # a copy that calls itself @rpath/libracketcs.dylib (the framework's own calls itself by a relative path,
     # which dyld does not search), signed again as macOS wants once it is changed

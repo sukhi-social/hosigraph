@@ -52,7 +52,8 @@ typedef struct {
  * started before with the same paths); otherwise the reason is in err.  There
  * is one Racket for the process and it is never stopped: a start with other
  * paths is refused (-1), as is a start after one that failed.  boot_dir holds
- * petite.boot, scheme.boot and racket.boot. */
+ * petite.boot, scheme.boot and racket.boot.  The paths are UTF-8 (as Racket
+ * reads them, on Windows too). */
 int khr_start(const char *boot_dir, const char *collects_dir, const char *config_dir,
               const char *embed_rkt, char *err, size_t err_len);
 

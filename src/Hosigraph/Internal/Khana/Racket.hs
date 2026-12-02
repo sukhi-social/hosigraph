@@ -42,7 +42,10 @@ import qualified Data.Text.Encoding.Error as TE
 import           System.Directory (createDirectoryIfMissing, makeAbsolute, canonicalizePath, listDirectory, doesFileExist)
 import           System.FilePath ((</>))
 import           System.Info (os)
+import           Data.List (sort)
 #ifdef KHANA_RACKET
+import qualified GHC.Foreign as GHC
+import           GHC.IO.Encoding (utf8)
 import qualified Data.ByteString.Unsafe as BU
 import           Foreign hiding (void)
 import           Foreign.C.String
@@ -89,7 +92,8 @@ racketPathsHome :: FilePath -> FilePath -> IO RacketPaths
 racketPathsHome home khanaRkt = case os of
   "darwin"  -> do
     let versions = home </> "lib" </> "Racket.framework" </> "Versions"
-    vs <- listDirectory versions `catch` \(_ :: IOException) -> pure []
+    -- in name order, as khana-rkt/scripts/racket-link-lib.sh picks the library (so the two agree when there are several)
+    vs <- sort <$> (listDirectory versions `catch` \(_ :: IOException) -> pure [])
     found <- filterM (\d -> doesFileExist (d </> "petite.boot")) [versions </> v </> sub | v <- vs, sub <- ["boot", "."]]
     case found of
       boot : _ -> pure (at boot)
@@ -141,8 +145,10 @@ racketAvailable = True
 startRacket :: RacketPaths -> IO ()
 startRacket p = do
   [boot, collects, config, embed] <- mapM canonicalizePath [rpBootDir p, rpCollectsDir p, rpConfigDir p, rpEmbedRkt p]
-  withCString boot $ \b -> withCString collects $ \c -> withCString config $ \g ->
-    withCString embed $ \e -> allocaBytes 512 $ \err -> do
+  -- UTF-8, as Racket reads them (withCString would use the locale's encoding: on Windows a code page)
+  let utf8Path = GHC.withCString utf8
+  utf8Path boot $ \b -> utf8Path collects $ \c -> utf8Path config $ \g ->
+    utf8Path embed $ \e -> allocaBytes 512 $ \err -> do
       r <- c_khr_start b c g e err 512
       unless (r == 0) $ peekCString err >>= throwIO . RacketError
 
