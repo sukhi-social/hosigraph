@@ -210,6 +210,14 @@ So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, or
 already is refused, and nothing is written. With `ids: :integer`, the default, an id is never given.
 The ids of one BEAM go up in the order they were made. `Ecto.Hosi.UUIDv7` takes only a UUIDv7.
 
+With a given id, `on_conflict` is about that one record. A conflict on the record that has the id
+is an upsert of it, or nothing to do. The id does not make an upsert idempotent: an update such as
+an `inc` runs again each time; `on_conflict: :nothing` is the one that can be sent again safely. A
+conflict with another record is refused, so a success always means the record has the given id:
+with `conflict_target` on a record the view shows, as `Ecto.Hosi.Error` `{:id_differs, id}`;
+otherwise `:nothing` does not pass over it, and it is the unique error an insert without
+`on_conflict` gives (a record the view does not show is not named).
+
 `ids: :uuidv7` is one way: once a world has UUID ids, a Repo with `ids: :integer`, or an ecto_hosi
 before 0.3, cannot read them. Going back means making the world again.
 

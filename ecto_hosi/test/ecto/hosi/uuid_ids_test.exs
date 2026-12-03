@@ -63,18 +63,91 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert error.reason == :id_taken
     assert Repo.get_by(UPerson, username: "bo") == nil
 
-    # also when the username is taken as well, with or without a target
-    for opts <- [[on_conflict: :nothing], [on_conflict: :nothing, conflict_target: :username]] do
-      error =
-        assert_raise Ecto.Hosi.Error, fn ->
-          Repo.insert(%UPerson{id: taken, username: "ada"}, opts)
-        end
+    # also when the username is taken as well
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UPerson{id: taken, username: "ada"}, on_conflict: :nothing)
+      end
 
-      assert error.reason == :id_taken
+    assert error.reason == :id_taken
+
+    # without a given id, a conflict on the username is still nothing to do
+    assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
+  end
+
+  describe "a given id with on_conflict" do
+    test "a conflict on the record that has the id is the same insert again" do
+      ada = person!("ada")
+
+      assert {:ok, _} =
+               Repo.insert(%UPerson{id: ada.id, username: "ada"},
+                 on_conflict: :nothing,
+                 conflict_target: :username
+               )
+
+      assert {:ok, _} =
+               Repo.insert(%UPerson{id: ada.id, username: "ada"},
+                 on_conflict: {:replace, [:username]},
+                 conflict_target: :username
+               )
+
+      assert [%{id: id}] = Repo.all(UPerson)
+      assert id == ada.id
     end
 
-    # a conflict on the username is still nothing to do
-    assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
+    test "a conflict on another record is refused, and nothing is written" do
+      ada = person!("ada")
+      bo = person!("bo")
+      free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+      for id <- [free, bo.id],
+          on_conflict <- [:nothing, {:replace, [:username]}] do
+        error =
+          assert_raise Ecto.Hosi.Error, fn ->
+            Repo.insert(%UPerson{id: id, username: "ada"},
+              on_conflict: on_conflict,
+              conflict_target: :username
+            )
+          end
+
+        assert error.reason == {:id_differs, ada.id}
+      end
+
+      assert Repo.get(UPerson, free) == nil
+      assert Repo.get(UPerson, bo.id).username == "bo"
+    end
+
+    test "a conflict with a record the view does not show is the unique error, and names no id" do
+      # a tombstone keeps the username, and UPerson does not show it
+      ada = person!("ada")
+      Repo.delete!(ada)
+      free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+      for on_conflict <- [:nothing, {:replace, [:username]}] do
+        error =
+          assert_raise Ecto.ConstraintError, fn ->
+            Repo.insert(%UPerson{id: free, username: "ada"},
+              on_conflict: on_conflict,
+              conflict_target: :username
+            )
+          end
+
+        refute Exception.message(error) =~ ada.id
+      end
+
+      assert Repo.get(UPerson, free) == nil
+    end
+
+    test "without a target, :nothing does not pass over a conflict with another record" do
+      person!("ada")
+      free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+      assert_raise Ecto.ConstraintError, fn ->
+        Repo.insert(%UPerson{id: free, username: "ada"}, on_conflict: :nothing)
+      end
+
+      assert Repo.get(UPerson, free) == nil
+    end
   end
 
   test "a deleted record's id stays taken until an erase" do

@@ -354,11 +354,19 @@ defmodule Ecto.Adapters.Hosi do
     Conflict.check!(on_conflict)
     {given, fields} = given_id(meta, fields)
     values = field_values(meta, fields)
-    id_free!(meta, given)
 
     case Conflict.find(meta, view, values, on_conflict) do
+      # a given id says which record the insert is: a conflict with another is not its to resolve
+      {:conflict, id} when given != nil and id != given ->
+        id_differs!(meta, given, id)
+
       {:conflict, id} ->
         upsert_existing(meta, view, id, values, on_conflict, returning)
+
+      # a record the view does not show is not named: the insert goes on as without a target, and
+      # the unique it meets is its error
+      {:elsewhere, _} when given != nil ->
+        create(meta, view, values, given, on_conflict, returning)
 
       {:elsewhere, id} ->
         if Conflict.nothing?(on_conflict),
@@ -366,8 +374,13 @@ defmodule Ecto.Adapters.Hosi do
           else: Conflict.elsewhere!(view, id)
 
       :none ->
-        insert_new(meta, view, Change.new(meta, view, values), given, on_conflict, returning)
+        create(meta, view, values, given, on_conflict, returning)
     end
+  end
+
+  defp create(meta, view, values, given, on_conflict, returning) do
+    id_free!(meta, given)
+    insert_new(meta, view, Change.new(meta, view, values), given, on_conflict, returning)
   end
 
   # With `ids: :uuidv7` an insert may give its own id (a UUID made elsewhere). It is claimed in the
@@ -381,9 +394,9 @@ defmodule Ecto.Adapters.Hosi do
 
   defp given_id(_meta, fields), do: {nil, fields}
 
-  # a given id that is taken (also by a deleted record, until an erase) is refused before a
-  # conflict may pass the insert over or point it at another record; the claim in the write still
-  # refuses one taken meanwhile
+  # A given id that is taken (also by a deleted record, until an erase) is refused when no
+  # conflict found the record that has it; the claim in the write still refuses one taken meanwhile.
+  # (A conflict on that record is an upsert of it, or nothing to do.)
   defp id_free!(_meta, nil), do: :ok
 
   defp id_free!(meta, given) do
@@ -394,6 +407,15 @@ defmodule Ecto.Adapters.Hosi do
     end
 
     :ok
+  end
+
+  defp id_differs!(meta, given, id) do
+    raise Ecto.Hosi.Error,
+      reason: {:id_differs, Backend.app_id(meta, id)},
+      message:
+        "the insert gives the id #{Backend.app_id(meta, given)}, and its conflict is with " <>
+          "record #{Backend.app_id(meta, id)}: on_conflict acts only on the record that has the " <>
+          "given id"
   end
 
   defp upsert_existing(meta, view, id, values, on_conflict, returning) do
@@ -414,9 +436,10 @@ defmodule Ecto.Adapters.Hosi do
     end
   end
 
-  # `on_conflict: :nothing` treats a unique violation as "nothing to do".
+  # `on_conflict: :nothing` treats a unique violation as "nothing to do", unless the insert gives
+  # its id: the id is free here, so the violation is with another record.
   defp insert_new(meta, view, facts, given, on_conflict, returning) do
-    nothing? = Conflict.nothing?(on_conflict)
+    nothing? = given == nil and Conflict.nothing?(on_conflict)
 
     case __check_unique__(meta, view, facts, nil) do
       [] ->
@@ -427,12 +450,11 @@ defmodule Ecto.Adapters.Hosi do
             id = report |> Backend.temp_ids() |> Backend.temp_id(1)
             {:ok, returning_values(meta, view, id, returning)}
 
-          # a given id that is taken is not a conflict `:nothing` may skip: `rejected/4` raises
+          # a given id taken meanwhile: `rejected/4` raises
           {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-            if nothing? and not mentions?(msg, PublicId.attr()) and
-                 nothing_suppresses?(meta, view, facts, msg, on_conflict),
-               do: {:ok, []},
-               else: {:invalid, rejected(meta, view, facts, msg)}
+            if nothing? and nothing_suppresses?(meta, view, facts, msg, on_conflict),
+              do: {:ok, []},
+              else: {:invalid, rejected(meta, view, facts, msg)}
 
           {:error, reason} ->
             raise Ecto.Hosi.Error, reason: reason
