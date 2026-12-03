@@ -52,3 +52,34 @@ defmodule Ecto.Hosi.Test.NoOpen do
   def query_many(_conn, _queries),
     do: {:error, {:app, :"backend-missing", "KhanaDatalevinJvm: no Datalevin jar at \"/nonexistent.jar\""}}
 end
+
+defmodule Ecto.Hosi.Test.Unnamed do
+  @moduledoc false
+  # The tests' backend, with one more record in every answer whose entity column cannot be named:
+  # what a query sees while an erase has taken a record's public id and hosigraph's index still
+  # holds it.
+
+  defp real, do: Application.fetch_env!(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi]
+
+  def start_link(opts), do: real().start_link(opts)
+  def public_ids?, do: real() == Hosi
+
+  def query_many(conn, queries) do
+    with {:ok, answers} <- Ecto.Hosi.Test.Slow.query_many(conn, queries) do
+      {:ok, Enum.zip_with(queries, answers, &with_unnamed/2)}
+    end
+  end
+
+  defp with_unnamed(%{columns: columns}, rows) do
+    if [:entity] in columns,
+      do: rows ++ [Enum.map(columns, fn _ -> [:"hosi/unresolved"] end)],
+      else: rows
+  end
+
+  defp with_unnamed(_query, rows), do: rows
+
+  def get_entities(conn, ids), do: real().get_entities(conn, ids)
+  def history(conn, id), do: real().history(conn, id)
+  def write(conn, ops, opts \\ []), do: real().write(conn, ops, opts)
+  def erase(conn, erasures, opts \\ []), do: real().erase(conn, erasures, opts)
+end
