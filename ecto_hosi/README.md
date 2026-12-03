@@ -14,7 +14,7 @@ the **history** of any row, and **real erasure**. It has no SQL, joins or migrat
 ```elixir
 # mix.exs
 {:ecto_hosi, github: "sukhi-social/hosigraph", sparse: "ecto_hosi"}
-# or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.2.0"
+# or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.2.1"
 ```
 
 You also need:

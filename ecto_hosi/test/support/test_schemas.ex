@@ -261,3 +261,24 @@ defmodule Ecto.Hosi.Test.BadTuple do
     field(:b, :string)
   end
 end
+
+defmodule Ecto.Hosi.Test.Outside do
+  @moduledoc false
+  # a table of another Repo (never in the hosi Repo's schemas)
+  use Ecto.Schema
+
+  @primary_key {:id, :string, autogenerate: false}
+  schema "outside" do
+    field(:name, :string)
+  end
+end
+
+defmodule Ecto.Hosi.Test.Mark do
+  @moduledoc false
+  use Ecto.Schema
+
+  schema "mark" do
+    field(:label, :string)
+    belongs_to(:owner, Ecto.Hosi.Test.Outside, type: :string)
+  end
+end

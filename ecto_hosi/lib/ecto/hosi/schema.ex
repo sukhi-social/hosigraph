@@ -149,13 +149,15 @@ defmodule Ecto.Hosi.Schema do
   @doc """
   The hosigraph schema for these Ecto schemas: `%{attr => %{type: .., unique: ..}}`.
 
-  `belongs_to` foreign keys become `:ref` attributes; the primary key is the entity id and has no attribute.
+  `belongs_to` foreign keys of a parent among `schemas` become `:ref` attributes. A parent outside
+  them (a table of another Repo) is not a record here, so its key is a plain value of the key's
+  type. The primary key is the entity id and has no attribute.
   """
   def build(schemas) do
-    Enum.reduce(schemas, %{}, fn mod, acc -> Map.merge(acc, build_one(mod)) end)
+    Enum.reduce(schemas, %{}, fn mod, acc -> Map.merge(acc, build_one(mod, schemas)) end)
   end
 
-  defp build_one(mod) do
+  defp build_one(mod, schemas) do
     Code.ensure_compiled!(mod)
     source = mod.__schema__(:source)
 
@@ -167,7 +169,9 @@ defmodule Ecto.Hosi.Schema do
 
     fks =
       for name <- mod.__schema__(:associations),
-          %Ecto.Association.BelongsTo{owner_key: key} <- [mod.__schema__(:association, name)],
+          %Ecto.Association.BelongsTo{owner_key: key, related: parent} <-
+            [mod.__schema__(:association, name)],
+          parent in schemas,
           do: key
 
     uniques = if function_exported?(mod, :__hosi__, 1), do: mod.__hosi__(:unique), else: []
