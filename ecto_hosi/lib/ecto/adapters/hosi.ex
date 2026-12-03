@@ -357,11 +357,16 @@ defmodule Ecto.Adapters.Hosi do
 
     case Conflict.find(meta, view, values, on_conflict) do
       # a given id says which record the insert is: a conflict with another is not its to resolve
-      {_, id} when given != nil and id != given ->
+      {:conflict, id} when given != nil and id != given ->
         id_differs!(meta, given, id)
 
       {:conflict, id} ->
         upsert_existing(meta, view, id, values, on_conflict, returning)
+
+      # a record the view does not show is not named: the insert goes on as without a target, and
+      # the unique it meets is its error
+      {:elsewhere, _} when given != nil ->
+        create(meta, view, values, given, on_conflict, returning)
 
       {:elsewhere, id} ->
         if Conflict.nothing?(on_conflict),
@@ -369,9 +374,13 @@ defmodule Ecto.Adapters.Hosi do
           else: Conflict.elsewhere!(view, id)
 
       :none ->
-        id_free!(meta, given)
-        insert_new(meta, view, Change.new(meta, view, values), given, on_conflict, returning)
+        create(meta, view, values, given, on_conflict, returning)
     end
+  end
+
+  defp create(meta, view, values, given, on_conflict, returning) do
+    id_free!(meta, given)
+    insert_new(meta, view, Change.new(meta, view, values), given, on_conflict, returning)
   end
 
   # With `ids: :uuidv7` an insert may give its own id (a UUID made elsewhere). It is claimed in the
@@ -387,7 +396,7 @@ defmodule Ecto.Adapters.Hosi do
 
   # A given id that is taken (also by a deleted record, until an erase) is refused when no
   # conflict found the record that has it; the claim in the write still refuses one taken meanwhile.
-  # (A conflict on that record is the same insert again: an upsert of it, or nothing to do.)
+  # (A conflict on that record is an upsert of it, or nothing to do.)
   defp id_free!(_meta, nil), do: :ok
 
   defp id_free!(meta, given) do

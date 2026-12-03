@@ -117,6 +117,27 @@ defmodule Ecto.Hosi.UuidIdsTest do
       assert Repo.get(UPerson, bo.id).username == "bo"
     end
 
+    test "a conflict with a record the view does not show is the unique error, and names no id" do
+      # a tombstone keeps the username, and UPerson does not show it
+      ada = person!("ada")
+      Repo.delete!(ada)
+      free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+      for on_conflict <- [:nothing, {:replace, [:username]}] do
+        error =
+          assert_raise Ecto.ConstraintError, fn ->
+            Repo.insert(%UPerson{id: free, username: "ada"},
+              on_conflict: on_conflict,
+              conflict_target: :username
+            )
+          end
+
+        refute Exception.message(error) =~ ada.id
+      end
+
+      assert Repo.get(UPerson, free) == nil
+    end
+
     test "without a target, :nothing does not pass over a conflict with another record" do
       person!("ada")
       free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
