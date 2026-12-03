@@ -354,6 +354,7 @@ defmodule Ecto.Adapters.Hosi do
     Conflict.check!(on_conflict)
     {given, fields} = given_id(meta, fields)
     values = field_values(meta, fields)
+    id_free!(meta, given)
 
     case Conflict.find(meta, view, values, on_conflict) do
       {:conflict, id} ->
@@ -379,6 +380,20 @@ defmodule Ecto.Adapters.Hosi do
   end
 
   defp given_id(_meta, fields), do: {nil, fields}
+
+  # a given id that is taken is refused before a conflict may pass the insert over or point it at
+  # another record; the claim in the write still refuses one taken meanwhile
+  defp id_free!(_meta, nil), do: :ok
+
+  defp id_free!(meta, given) do
+    if Backend.read_one(meta, given) != %{} do
+      raise Ecto.Hosi.Error,
+        reason: :id_taken,
+        message: "the id given to the insert is taken by another record: #{PublicId.wire(given)}"
+    end
+
+    :ok
+  end
 
   defp upsert_existing(meta, view, id, values, on_conflict, returning) do
     if Conflict.nothing?(on_conflict) do
@@ -415,8 +430,8 @@ defmodule Ecto.Adapters.Hosi do
           {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
             if nothing? and not mentions?(msg, PublicId.attr()) and
                  nothing_suppresses?(meta, view, facts, msg, on_conflict),
-              do: {:ok, []},
-              else: {:invalid, rejected(meta, view, facts, msg)}
+               do: {:ok, []},
+               else: {:invalid, rejected(meta, view, facts, msg)}
 
           {:error, reason} ->
             raise Ecto.Hosi.Error, reason: reason
@@ -498,6 +513,7 @@ defmodule Ecto.Adapters.Hosi do
       true
     else
       target_attrs = conflict_target_attrs(meta, on_conflict)
+
       violated_attrs(msg, meta, view, facts) != [] and
         Enum.all?(violated_attrs(msg, meta, view, facts), &(&1 in target_attrs))
     end
@@ -858,10 +874,17 @@ defmodule Ecto.Adapters.Hosi do
       {:ok, on_ok.()}
     else
       case Backend.write(meta, ops, when: conds) do
-        {:ok, _} -> {:ok, on_ok.()}
-        {:error, {_, :conflict, _}} -> {:error, :stale}
-        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] -> {:invalid, rejected(meta, view, values, msg)}
-        {:error, reason} -> raise Ecto.Hosi.Error, reason: reason
+        {:ok, _} ->
+          {:ok, on_ok.()}
+
+        {:error, {_, :conflict, _}} ->
+          {:error, :stale}
+
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
+          {:invalid, rejected(meta, view, values, msg)}
+
+        {:error, reason} ->
+          raise Ecto.Hosi.Error, reason: reason
       end
     end
   end

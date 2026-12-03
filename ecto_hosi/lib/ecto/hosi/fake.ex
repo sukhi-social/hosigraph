@@ -142,6 +142,8 @@ defmodule Ecto.Hosi.Fake do
 
     owned =
       for [:"owned-by", attrs, owners] <- erasures,
+          # an owner may be given as its UUID text, as the app sees it; the fake keeps integers
+          owners = Enum.map(owners, &owner_id/1),
           %{kind: :create, attr: attr, val: owner, id: id} <- st.events,
           attr in attrs,
           owner in owners,
@@ -188,6 +190,15 @@ defmodule Ecto.Hosi.Fake do
   end
 
   def handle_call(:dump, _from, st), do: {:reply, %{open: st.open, facts: st.facts}, st}
+
+  defp owner_id(text) when is_binary(text) do
+    case Ecto.Hosi.PublicId.read(text) do
+      {:ok, n} -> n
+      :error -> text
+    end
+  end
+
+  defp owner_id(other), do: other
 
   ## ---- what is refused before anything is looked at
 

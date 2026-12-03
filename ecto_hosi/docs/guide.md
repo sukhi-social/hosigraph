@@ -208,7 +208,10 @@ end
 So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, or an insert step of
 `write_batch`, may give its own id (one PostgreSQL's `uuidv7()` made, say); one that a record has
 already is refused, and nothing is written. With `ids: :integer`, the default, an id is never given.
-The ids of one BEAM go up in the order they were made.
+The ids of one BEAM go up in the order they were made. `Ecto.Hosi.UUIDv7` takes only a UUIDv7.
+
+`ids: :uuidv7` is one way: once a world has UUID ids, a Repo with `ids: :integer`, or an ecto_hosi
+before 0.3, cannot read them. Going back means making the world again.
 
 ### Field types
 

@@ -24,7 +24,7 @@ defmodule Ecto.Hosi.UUIDv7 do
 
   @impl true
   def cast(text) when is_binary(text) do
-    case PublicId.uuid_integer(text) do
+    case v7(text) do
       {:ok, n} -> {:ok, PublicId.uuid_text(n)}
       :error -> :error
     end
@@ -37,12 +37,17 @@ defmodule Ecto.Hosi.UUIDv7 do
   def load(_), do: :error
 
   @impl true
-  def dump(text) when is_binary(text) do
-    case PublicId.uuid_integer(text) do
-      {:ok, n} -> {:ok, n}
-      :error -> :error
+  def dump(text) when is_binary(text), do: v7(text)
+  def dump(_), do: :error
+
+  # only a UUIDv7 (version 7, variant 10): another UUID, or a small number written as one, would
+  # land among the integer ids of the first kind
+  defp v7(text) do
+    with {:ok, n} <- PublicId.uuid_integer(text),
+         <<_::48, 7::4, _::12, 2::2, _::62>> <- <<n::128>> do
+      {:ok, n}
+    else
+      _ -> :error
     end
   end
-
-  def dump(_), do: :error
 end

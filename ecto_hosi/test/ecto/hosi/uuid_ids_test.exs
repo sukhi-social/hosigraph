@@ -27,11 +27,17 @@ defmodule Ecto.Hosi.UuidIdsTest do
   test "a reference holds the same UUID, and a query finds by it" do
     ada = person!("ada")
     profile = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
-    note = Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+    note =
+      Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
 
     assert Repo.get(UProfile, profile.id).person_id == ada.id
-    assert Repo.all(from p in UProfile, where: p.person_id == ^ada.id, select: p.id) == [profile.id]
-    assert Repo.all(from n in UNote, where: n.id in ^[note.id], select: n.content) == ["hi"]
+
+    assert Repo.all(from(p in UProfile, where: p.person_id == ^ada.id, select: p.id)) == [
+             profile.id
+           ]
+
+    assert Repo.all(from(n in UNote, where: n.id in ^[note.id], select: n.content)) == ["hi"]
     assert [%{id: id}] = Repo.highest_in(UNote, {:author_id, :published_at}, [ada.id], 5)
     assert id == note.id
   end
@@ -57,6 +63,16 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert error.reason == :id_taken
     assert Repo.get_by(UPerson, username: "bo") == nil
 
+    # also when the username is taken as well, with or without a target
+    for opts <- [[on_conflict: :nothing], [on_conflict: :nothing, conflict_target: :username]] do
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert(%UPerson{id: taken, username: "ada"}, opts)
+        end
+
+      assert error.reason == :id_taken
+    end
+
     # a conflict on the username is still nothing to do
     assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
   end
@@ -72,8 +88,9 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert {:ok, %{person: person, profile: profile}} =
              Repo.write_batch(
                insert: {:person, Changeset.change(%UPerson{id: given}, username: "bo")},
-               insert: {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
-                        refs: [person_id: :person]}
+               insert:
+                 {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
+                  refs: [person_id: :person]}
              )
 
     assert person.id == given
@@ -87,8 +104,9 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert {:error, _step, {:rejected, message}} =
              Repo.write_batch(
                insert: {:person, Changeset.change(%UPerson{id: taken}, username: "bo")},
-               insert: {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
-                        refs: [person_id: :person]}
+               insert:
+                 {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
+                  refs: [person_id: :person]}
              )
 
     assert message =~ "ecto-hosi/id"
@@ -111,16 +129,19 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
   test "erase_account names what a restrict reference left by its UUID" do
     ada = person!("ada")
-    note = Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+    note =
+      Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
     report = Repo.insert!(%UReport{about_id: note.id})
 
-    assert {:ok, %{erased: [erased], left: [{left, "ureport_about_fk"}]}} = Repo.erase_account(ada)
+    assert {:ok, %{erased: [erased], left: [{left, "ureport_about_fk"}]}} =
+             Repo.erase_account(ada)
+
     assert erased == note.id
     assert left == report.id
   end
 
-  # the stand-in keeps owners as integers, so it does not find one given as UUID text
-  @tag :real_only
   test "erase names what it took by its UUID" do
     bo = person!("bo")
     profile = Repo.insert!(%UProfile{person_id: bo.id, display_name: "Bo"})
@@ -164,6 +185,22 @@ defmodule Ecto.Hosi.UuidIdsTest do
       assert PublicId.read("0190a1b2-0000-7000-8000-00000000000g") == :error
       assert PublicId.read("+190a1b2-0000-7000-8000-000000000000") == :error
       assert UUIDv7.cast("nope") == :error
+    end
+
+    test "the type takes only a UUIDv7" do
+      v7 = "0190a1b2-0000-7000-8000-000000000000"
+      assert {:ok, ^v7} = UUIDv7.cast(v7)
+      assert {:ok, _} = UUIDv7.dump(v7)
+
+      # a v4, a wrong variant, and a small number written as a UUID
+      for text <- [
+            "0190a1b2-0000-4000-8000-000000000000",
+            "0190a1b2-0000-7000-c000-000000000000",
+            "00000000-0000-0000-0000-000000000001"
+          ] do
+        assert UUIDv7.cast(text) == :error
+        assert UUIDv7.dump(text) == :error
+      end
     end
   end
 end
