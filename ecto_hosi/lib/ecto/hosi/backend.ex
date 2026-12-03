@@ -139,6 +139,8 @@ defmodule Ecto.Hosi.Backend do
 
     case meta.backend.query_many(meta.conn, [req]) do
       {:ok, [rows]} ->
+        rows = Enum.reject(rows, &unnamed?(&1, req.columns))
+
         rows =
           if public?(meta),
             do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end),
@@ -152,6 +154,14 @@ defmodule Ecto.Hosi.Backend do
       {:error, _} = e ->
         e
     end
+  end
+
+  # A record found by the query whose public id is gone: an erase has taken its id, and hosigraph's
+  # index has not yet let it go. It is being erased, so a read leaves it out.
+  defp unnamed?(row, columns) do
+    row
+    |> Enum.zip(columns)
+    |> Enum.any?(&match?({[:"hosi/unresolved"], [:entity]}, &1))
   end
 
   @doc "The events of one id, with public-id conversion at the ABI edge."
