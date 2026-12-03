@@ -90,9 +90,19 @@ defmodule Ecto.Hosi.Backend do
     wire_ids = if public?(meta), do: Enum.map(ids, &PublicId.wire/1), else: ids
 
     with {:ok, entities} <- meta.backend.get_entities(meta.conn, wire_ids) do
-      entities = if public?(meta), do: Enum.map(entities, &decode_entity/1), else: entities
+      entities = Enum.map(entities, &decode(meta, &1))
       {:ok, Enum.map(entities, &Store.entity(meta.model, &1))}
     end
+  end
+
+  @doc """
+  Whether a record has the id, or had it: a delete leaves the id (an empty record) until an erase,
+  and the id stays taken.
+  """
+  def taken?(meta, id) do
+    wire = if public?(meta), do: PublicId.wire(id), else: id
+    {:ok, [entity]} = meta.backend.get_entities(meta.conn, [wire])
+    entity != %{}
   end
 
   @doc "`{:ok, entities}` after public-id reference conversion, but before field conversion."
@@ -100,7 +110,7 @@ defmodule Ecto.Hosi.Backend do
     wire_ids = if public?(meta), do: Enum.map(ids, &PublicId.wire/1), else: ids
 
     with {:ok, entities} <- meta.backend.get_entities(meta.conn, wire_ids) do
-      {:ok, if(public?(meta), do: Enum.map(entities, &decode_entity/1), else: entities)}
+      {:ok, Enum.map(entities, &decode(meta, &1))}
     end
   end
 
@@ -129,7 +139,11 @@ defmodule Ecto.Hosi.Backend do
 
     case meta.backend.query_many(meta.conn, [req]) do
       {:ok, [rows]} ->
-        rows = if public?(meta), do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end), else: rows
+        rows =
+          if public?(meta),
+            do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end),
+            else: rows
+
         {:ok, rows}
 
       {:ok, other} ->
@@ -323,7 +337,9 @@ defmodule Ecto.Hosi.Backend do
 
   # Only explicit entity markers are converted inside values. A plain integer is often an ordinary
   # long attribute and must stay a long.
-  defp encode_nested([:"hosi/tuple", parts]), do: [:"hosi/tuple", Enum.map(parts, &encode_nested/1)]
+  defp encode_nested([:"hosi/tuple", parts]),
+    do: [:"hosi/tuple", Enum.map(parts, &encode_nested/1)]
+
   defp encode_nested([:"hosi/ref", id]) when is_integer(id), do: [:"hosi/ref", PublicId.wire(id)]
   defp encode_nested(values) when is_list(values), do: Enum.map(values, &encode_nested/1)
 
@@ -397,7 +413,9 @@ defmodule Ecto.Hosi.Backend do
   defp decode_erase_report(meta, report) do
     cond do
       public?(meta) ->
-        Map.update(report, :owned, [], fn ids -> Enum.map(ids, &app_id(meta, PublicId.read!(&1))) end)
+        Map.update(report, :owned, [], fn ids ->
+          Enum.map(ids, &app_id(meta, PublicId.read!(&1)))
+        end)
 
       Map.has_key?(report, :owned) ->
         Map.update!(report, :owned, fn ids -> Enum.map(ids, &app_id(meta, &1)) end)
@@ -415,6 +433,11 @@ defmodule Ecto.Hosi.Backend do
     do: if(ids(meta) == :uuidv7, do: PublicId.uuid_text(id), else: id)
 
   def app_id(_meta, id), do: id
+
+  # the public id is not a field of the record: it is read as the id
+  defp decode(meta, entity) do
+    if public?(meta), do: decode_entity(entity), else: Map.delete(entity, PublicId.attr())
+  end
 
   defp decode_entity(entity) do
     entity
@@ -546,8 +569,11 @@ defmodule Ecto.Hosi.Backend do
   defp sections(form) do
     form
     |> Enum.reduce({nil, %{}}, fn
-      k, {_, acc} when k in [:find, :in, :where, :with, :"order-by", :limit, :offset] -> {k, Map.put(acc, k, [])}
-      x, {k, acc} -> {k, Map.update!(acc, k, &(&1 ++ [x]))}
+      k, {_, acc} when k in [:find, :in, :where, :with, :"order-by", :limit, :offset] ->
+        {k, Map.put(acc, k, [])}
+
+      x, {k, acc} ->
+        {k, Map.update!(acc, k, &(&1 ++ [x]))}
     end)
     |> elem(1)
   end

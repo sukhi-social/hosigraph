@@ -381,12 +381,13 @@ defmodule Ecto.Adapters.Hosi do
 
   defp given_id(_meta, fields), do: {nil, fields}
 
-  # a given id that is taken is refused before a conflict may pass the insert over or point it at
-  # another record; the claim in the write still refuses one taken meanwhile
+  # a given id that is taken (also by a deleted record, until an erase) is refused before a
+  # conflict may pass the insert over or point it at another record; the claim in the write still
+  # refuses one taken meanwhile
   defp id_free!(_meta, nil), do: :ok
 
   defp id_free!(meta, given) do
-    if Backend.read_one(meta, given) != %{} do
+    if Backend.taken?(meta, given) do
       raise Ecto.Hosi.Error,
         reason: :id_taken,
         message: "the id given to the insert is taken by another record: #{PublicId.wire(given)}"

@@ -77,6 +77,35 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
   end
 
+  test "a deleted record's id stays taken until an erase" do
+    ada = person!("ada")
+    gone = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+    Repo.delete!(gone)
+    assert Repo.get(UProfile, gone.id) == nil
+
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UProfile{id: gone.id, display_name: "x"})
+      end
+
+    assert error.reason == :id_taken
+
+    # also where a conflict could pass the insert over
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UPerson{id: gone.id, username: "ada"}, on_conflict: :nothing)
+      end
+
+    assert error.reason == :id_taken
+
+    assert {:error, _step, {:rejected, _}} =
+             Repo.write_batch(
+               insert:
+                 {:p,
+                  Changeset.change(%UProfile{id: gone.id, person_id: ada.id}, display_name: "y")}
+             )
+  end
+
   test "upper case is the same id" do
     ada = person!("ada")
     assert Repo.get(UPerson, String.upcase(ada.id)).username == "ada"

@@ -334,8 +334,9 @@ defmodule Ecto.Hosi.Fake do
   end
 
   # `[:create, [:tmp, n], :"ecto-hosi/id", id]`: the new record n is `id` (the adapter chose it, or
-  # the app gave it). The fake speaks the adapter's integer ids, so the id is the entity, and the
-  # fact is not kept; an id some record has already is refused, as hosigraph refuses the unique.
+  # the app gave it). The fake speaks the adapter's integer ids, so the id is the entity. The fact
+  # is kept, as hosigraph keeps it: a delete leaves it, so the id stays taken until an erase; an id
+  # some record has already is refused, as hosigraph refuses the unique.
   defp claims(ops, acc, st) do
     attr = Ecto.Hosi.PublicId.attr()
 
@@ -347,7 +348,13 @@ defmodule Ecto.Hosi.Fake do
             {:halt, {:error, {:app, :"unique-violation", "unique: :#{attr} #{id} is taken"}}}
 
           true ->
-            {:cont, {:ok, kept, %{acc | tmp: Map.put(acc.tmp, n, id)}}}
+            acc = %{
+              acc
+              | tmp: Map.put(acc.tmp, n, id),
+                facts: Map.put(acc.facts, {id, attr}, [id])
+            }
+
+            {:cont, {:ok, kept, acc}}
         end
 
       op, {:ok, kept, acc} ->
