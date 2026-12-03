@@ -65,7 +65,7 @@ defmodule Ecto.Hosi.Account do
            {:ok, left} <- references(meta, owned),
            %{owned: erased} <- RepoApi.erase!(meta, [[:"owned-by", [Model.owner()], [id]]]),
            :ok <- bury(meta, view, id) do
-        {:ok, %{erased: erased, left: left}}
+        {:ok, %{erased: erased, left: for({e, name} <- left, do: {Backend.app_id(meta, e), name})}}
       end
     end
   end

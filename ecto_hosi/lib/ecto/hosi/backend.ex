@@ -46,7 +46,12 @@ defmodule Ecto.Hosi.Backend do
         :error -> opts
       end
 
-    {ops, opts} = if public?(meta), do: public_write(meta, ops, opts), else: {ops, opts}
+    {ops, opts} =
+      cond do
+        public?(meta) -> public_write(meta, ops, opts)
+        ids(meta) == :uuidv7 -> {add_primary_ids(meta, ops), opts}
+        true -> {ops, opts}
+      end
 
     waited(timeout, fn ->
       meta.backend.write(meta.conn, ops, Keyword.put(opts, :timeout, timeout))
@@ -85,9 +90,19 @@ defmodule Ecto.Hosi.Backend do
     wire_ids = if public?(meta), do: Enum.map(ids, &PublicId.wire/1), else: ids
 
     with {:ok, entities} <- meta.backend.get_entities(meta.conn, wire_ids) do
-      entities = if public?(meta), do: Enum.map(entities, &decode_entity/1), else: entities
+      entities = Enum.map(entities, &decode(meta, &1))
       {:ok, Enum.map(entities, &Store.entity(meta.model, &1))}
     end
+  end
+
+  @doc """
+  Whether a record has the id, or had it: a delete leaves the id (an empty record) until an erase,
+  and the id stays taken.
+  """
+  def taken?(meta, id) do
+    wire = if public?(meta), do: PublicId.wire(id), else: id
+    {:ok, [entity]} = meta.backend.get_entities(meta.conn, [wire])
+    entity != %{}
   end
 
   @doc "`{:ok, entities}` after public-id reference conversion, but before field conversion."
@@ -95,7 +110,7 @@ defmodule Ecto.Hosi.Backend do
     wire_ids = if public?(meta), do: Enum.map(ids, &PublicId.wire/1), else: ids
 
     with {:ok, entities} <- meta.backend.get_entities(meta.conn, wire_ids) do
-      {:ok, if(public?(meta), do: Enum.map(entities, &decode_entity/1), else: entities)}
+      {:ok, Enum.map(entities, &decode(meta, &1))}
     end
   end
 
@@ -124,7 +139,11 @@ defmodule Ecto.Hosi.Backend do
 
     case meta.backend.query_many(meta.conn, [req]) do
       {:ok, [rows]} ->
-        rows = if public?(meta), do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end), else: rows
+        rows =
+          if public?(meta),
+            do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end),
+            else: rows
+
         {:ok, rows}
 
       {:ok, other} ->
@@ -179,7 +198,7 @@ defmodule Ecto.Hosi.Backend do
     erasures = if public?(meta), do: encode_erasures(erasures), else: erasures
 
     case meta.backend.erase(meta.conn, erasures, opts) do
-      {:ok, report} -> {:ok, if(public?(meta), do: decode_erase_report(report), else: report)}
+      {:ok, report} -> {:ok, decode_erase_report(meta, report)}
       other -> other
     end
   end
@@ -189,6 +208,13 @@ defmodule Ecto.Hosi.Backend do
 
   @doc "Preserve pre-0.3 numeric application ids as decimal-string public ids."
   def migrate_primary_ids(meta), do: meta.backend.migrate_primary_ids(meta.conn)
+
+  @doc """
+  The op that gives the new record `ref` the id `id` (none when `id` is nil). Only a Repo with
+  `ids: :uuidv7` takes ids from outside.
+  """
+  def claim(_ref, nil), do: []
+  def claim(ref, id) when is_integer(id), do: [[:create, ref, PublicId.attr(), id]]
 
   def ok!({:ok, value}), do: value
   def ok!({:error, reason}), do: raise(Ecto.Hosi.Error, reason: reason)
@@ -236,9 +262,12 @@ defmodule Ecto.Hosi.Backend do
 
   ## ---- hosigraph 0.3's public-id edge
   #
-  # The adapter still uses its own positive integer ids inside Elixir. On the ABI they are decimal
-  # strings, chosen here and kept in the reserved unique attribute ecto-hosi/id. They are host ids;
-  # hosigraph's internal numeric id never crosses this boundary.
+  # The adapter still uses its own positive integer ids inside Elixir. On the ABI they are strings
+  # (`PublicId.wire/1`), chosen here and kept in the reserved unique attribute ecto-hosi/id. They are
+  # host ids; hosigraph's internal numeric id never crosses this boundary. With `ids: :uuidv7` they
+  # are chosen here for any backend, so that the ids a test double makes are UUIDv7 too.
+
+  defp ids(meta), do: Map.get(meta, :ids, :integer)
 
   defp public?(meta) do
     meta.backend == Hosi or
@@ -246,8 +275,8 @@ defmodule Ecto.Hosi.Backend do
          meta.backend.public_ids?())
   end
 
-  defp public_write(_meta, ops, opts) do
-    ops = add_primary_ids(ops)
+  defp public_write(meta, ops, opts) do
+    ops = add_primary_ids(meta, ops)
     ops = Enum.map(ops, &encode_op/1)
 
     opts =
@@ -259,7 +288,7 @@ defmodule Ecto.Hosi.Backend do
     {ops, opts}
   end
 
-  defp add_primary_ids(ops) do
+  defp add_primary_ids(meta, ops) do
     tmps =
       ops
       |> Enum.flat_map(fn
@@ -273,7 +302,7 @@ defmodule Ecto.Hosi.Backend do
 
     primary =
       for n <- tmps, not MapSet.member?(claimed, n) do
-        [:create, [:tmp, n], PublicId.attr(), PublicId.wire(PublicId.new())]
+        [:create, [:tmp, n], PublicId.attr(), PublicId.new(ids(meta))]
       end
 
     primary ++ ops
@@ -292,6 +321,9 @@ defmodule Ecto.Hosi.Backend do
     end)
   end
 
+  defp encode_op([:create, ref, attr, id]) when attr == :"ecto-hosi/id" and is_integer(id),
+    do: [:create, encode_entity_ref(ref), attr, PublicId.wire(id)]
+
   defp encode_op([kind, ref, attr, value]) when kind in [:create, :delete],
     do: [kind, encode_entity_ref(ref), attr, encode_write_value(value)]
 
@@ -305,7 +337,9 @@ defmodule Ecto.Hosi.Backend do
 
   # Only explicit entity markers are converted inside values. A plain integer is often an ordinary
   # long attribute and must stay a long.
-  defp encode_nested([:"hosi/tuple", parts]), do: [:"hosi/tuple", Enum.map(parts, &encode_nested/1)]
+  defp encode_nested([:"hosi/tuple", parts]),
+    do: [:"hosi/tuple", Enum.map(parts, &encode_nested/1)]
+
   defp encode_nested([:"hosi/ref", id]) when is_integer(id), do: [:"hosi/ref", PublicId.wire(id)]
   defp encode_nested(values) when is_list(values), do: Enum.map(values, &encode_nested/1)
 
@@ -376,8 +410,33 @@ defmodule Ecto.Hosi.Backend do
 
   defp decode_place(place), do: decode_value(place)
 
-  defp decode_erase_report(report) do
-    Map.update(report, :owned, [], fn ids -> Enum.map(ids, &PublicId.read!/1) end)
+  defp decode_erase_report(meta, report) do
+    cond do
+      public?(meta) ->
+        Map.update(report, :owned, [], fn ids ->
+          Enum.map(ids, &app_id(meta, PublicId.read!(&1)))
+        end)
+
+      Map.has_key?(report, :owned) ->
+        Map.update!(report, :owned, fn ids -> Enum.map(ids, &app_id(meta, &1)) end)
+
+      true ->
+        report
+    end
+  end
+
+  @doc """
+  An id as the app sees it: UUID text for a Repo with `ids: :uuidv7` (as `Ecto.Hosi.UUIDv7` loads
+  it), the integer otherwise.
+  """
+  def app_id(meta, id) when is_integer(id),
+    do: if(ids(meta) == :uuidv7, do: PublicId.uuid_text(id), else: id)
+
+  def app_id(_meta, id), do: id
+
+  # the public id is not a field of the record: it is read as the id
+  defp decode(meta, entity) do
+    if public?(meta), do: decode_entity(entity), else: Map.delete(entity, PublicId.attr())
   end
 
   defp decode_entity(entity) do
@@ -510,8 +569,11 @@ defmodule Ecto.Hosi.Backend do
   defp sections(form) do
     form
     |> Enum.reduce({nil, %{}}, fn
-      k, {_, acc} when k in [:find, :in, :where, :with, :"order-by", :limit, :offset] -> {k, Map.put(acc, k, [])}
-      x, {k, acc} -> {k, Map.update!(acc, k, &(&1 ++ [x]))}
+      k, {_, acc} when k in [:find, :in, :where, :with, :"order-by", :limit, :offset] ->
+        {k, Map.put(acc, k, [])}
+
+      x, {k, acc} ->
+        {k, Map.update!(acc, k, &(&1 ++ [x]))}
     end)
     |> elem(1)
   end

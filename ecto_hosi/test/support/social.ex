@@ -255,3 +255,71 @@ defmodule Ecto.Hosi.Test.Social do
       [T.Tombstone, T.Upload]
   end
 end
+
+# The same kinds of records for a Repo with `ids: :uuidv7`: the app sees UUID text, as PostgreSQL's
+# `uuid` gives it.
+defmodule Ecto.Hosi.Test.UPerson do
+  use Ecto.Schema
+  use Ecto.Hosi.View
+
+  hosi_where type: "person"
+  hosi_owner :nobody
+  hosi_unique :username
+  hosi_tombstone keep: [:username], set: [type: "tombstone", former_type: "person"], mark: :deleted_at
+
+  @primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+  schema "uperson" do
+    hosi_attributes Ecto.Hosi.Test.AP, type: :type, former_type: :former_type, deleted_at: :deleted
+    field :username, :string
+  end
+end
+
+defmodule Ecto.Hosi.Test.UProfile do
+  use Ecto.Schema
+  use Ecto.Hosi.View
+
+  hosi_where type: "profile"
+  hosi_owner :person_id
+  hosi_ref :person_id, on_delete: :cascade
+
+  @primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+  schema "uprofile" do
+    hosi_attributes Ecto.Hosi.Test.AP, type: :type
+    field :person_id, Ecto.Hosi.UUIDv7
+    field :display_name, :string
+  end
+end
+
+defmodule Ecto.Hosi.Test.UReport do
+  use Ecto.Schema
+  use Ecto.Hosi.View
+
+  hosi_where type: "report"
+  hosi_owner :nobody
+  hosi_ref :about_id, on_delete: :restrict, name: "ureport_about_fk"
+
+  @primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+  schema "ureport" do
+    hosi_attributes Ecto.Hosi.Test.AP, type: :type
+    field :about_id, Ecto.Hosi.UUIDv7
+  end
+end
+
+defmodule Ecto.Hosi.Test.UNote do
+  use Ecto.Schema
+  use Ecto.Hosi.View
+
+  hosi_where type: "note"
+  hosi_owner :author_id
+  hosi_tuple :author_id, :published_at
+
+  @primary_key {:id, Ecto.Hosi.UUIDv7, read_after_writes: true}
+  schema "unote" do
+    hosi_attributes Ecto.Hosi.Test.AP,
+      type: :type,
+      author_id: {:attributed_to, type: Ecto.Hosi.UUIDv7},
+      published_at: :published
+
+    field :content, :string
+  end
+end

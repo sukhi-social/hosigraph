@@ -142,6 +142,8 @@ defmodule Ecto.Hosi.Fake do
 
     owned =
       for [:"owned-by", attrs, owners] <- erasures,
+          # an owner may be given as its UUID text, as the app sees it; the fake keeps integers
+          owners = Enum.map(owners, &owner_id/1),
           %{kind: :create, attr: attr, val: owner, id: id} <- st.events,
           attr in attrs,
           owner in owners,
@@ -188,6 +190,15 @@ defmodule Ecto.Hosi.Fake do
   end
 
   def handle_call(:dump, _from, st), do: {:reply, %{open: st.open, facts: st.facts}, st}
+
+  defp owner_id(text) when is_binary(text) do
+    case Ecto.Hosi.PublicId.read(text) do
+      {:ok, n} -> n
+      :error -> text
+    end
+  end
+
+  defp owner_id(other), do: other
 
   ## ---- what is refused before anything is looked at
 
@@ -302,9 +313,9 @@ defmodule Ecto.Hosi.Fake do
   # The fake still speaks the adapter's integer ids. Query/condition values may carry 0.3's
   # public reference marker, so the marker is taken off at the fake boundary.
   defp canon([:"hosi/ref", id]) when is_binary(id) do
-    case Integer.parse(id) do
-      {n, ""} -> n
-      _ -> [:"hosi/ref", id]
+    case Ecto.Hosi.PublicId.read(id) do
+      {:ok, n} -> n
+      :error -> [:"hosi/ref", id]
     end
   end
 
@@ -317,6 +328,45 @@ defmodule Ecto.Hosi.Fake do
     seq = st.events |> List.last(%{seq: 0}) |> Map.fetch!(:seq)
     acc = %{facts: st.facts, events: [], tmp: %{}, next_id: st.next_id, seq: seq}
 
+    with {:ok, ops, acc} <- claims(ops, acc, st) do
+      apply_each(ops, acc, st)
+    end
+  end
+
+  # `[:create, [:tmp, n], :"ecto-hosi/id", id]`: the new record n is `id` (the adapter chose it, or
+  # the app gave it). The fake speaks the adapter's integer ids, so the id is the entity. The fact
+  # is kept, as hosigraph keeps it: a delete leaves it, so the id stays taken until an erase; an id
+  # some record has already is refused, as hosigraph refuses the unique.
+  defp claims(ops, acc, st) do
+    attr = Ecto.Hosi.PublicId.attr()
+
+    Enum.reduce_while(ops, {:ok, [], acc}, fn
+      [:create, [:tmp, n], ^attr, id], {:ok, kept, acc} when is_integer(id) ->
+        cond do
+          id in st.erased or Enum.any?(acc.facts, fn {{e, _}, _} -> e == id end) or
+              id in Map.values(acc.tmp) ->
+            {:halt, {:error, {:app, :"unique-violation", "unique: :#{attr} #{id} is taken"}}}
+
+          true ->
+            acc = %{
+              acc
+              | tmp: Map.put(acc.tmp, n, id),
+                facts: Map.put(acc.facts, {id, attr}, [id])
+            }
+
+            {:cont, {:ok, kept, acc}}
+        end
+
+      op, {:ok, kept, acc} ->
+        {:cont, {:ok, [op | kept], acc}}
+    end)
+    |> case do
+      {:ok, kept, acc} -> {:ok, Enum.reverse(kept), acc}
+      error -> error
+    end
+  end
+
+  defp apply_each(ops, acc, st) do
     Enum.reduce_while(ops, {:ok, acc}, fn op, {:ok, acc} ->
       case apply_op(op, acc, st.schema) do
         {:ok, acc} -> {:cont, {:ok, acc}}
@@ -649,9 +699,9 @@ defmodule Ecto.Hosi.Fake.Datalog do
   defp value(lit, _b), do: canon(lit)
 
   defp canon([:"hosi/ref", id]) when is_binary(id) do
-    case Integer.parse(id) do
-      {n, ""} -> n
-      _ -> [:"hosi/ref", id]
+    case Ecto.Hosi.PublicId.read(id) do
+      {:ok, n} -> n
+      :error -> [:"hosi/ref", id]
     end
   end
 

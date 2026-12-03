@@ -1,0 +1,235 @@
+defmodule Ecto.Hosi.UuidIdsTest do
+  # A Repo with `ids: :uuidv7`: its records' ids are UUIDv7, the app sees them as UUID text, and an
+  # insert may give its own (one made by PostgreSQL, say).
+  use Ecto.Hosi.Case, async: true
+
+  alias Ecto.Changeset
+  alias Ecto.Hosi.{PublicId, UUIDv7}
+  alias Ecto.Hosi.Test.{UNote, UPerson, UProfile, UReport}
+
+  @uuid ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+
+  setup do
+    start_repo(ids: :uuidv7, schemas: [UPerson, UProfile, UNote, UReport])
+    :ok
+  end
+
+  defp person!(name), do: Repo.insert!(%UPerson{username: name})
+
+  test "a new record's id is a UUIDv7, and they go up in the order they were made" do
+    ids = for name <- ~w(a b c d), do: person!(name).id
+
+    assert Enum.all?(ids, &(&1 =~ @uuid))
+    assert ids == Enum.sort(ids)
+    assert Repo.get(UPerson, hd(ids)).username == "a"
+  end
+
+  test "a reference holds the same UUID, and a query finds by it" do
+    ada = person!("ada")
+    profile = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+
+    note =
+      Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+    assert Repo.get(UProfile, profile.id).person_id == ada.id
+
+    assert Repo.all(from(p in UProfile, where: p.person_id == ^ada.id, select: p.id)) == [
+             profile.id
+           ]
+
+    assert Repo.all(from(n in UNote, where: n.id in ^[note.id], select: n.content)) == ["hi"]
+    assert [%{id: id}] = Repo.highest_in(UNote, {:author_id, :published_at}, [ada.id], 5)
+    assert id == note.id
+  end
+
+  test "an insert keeps the id it was given, and a taken one is refused" do
+    given = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    assert %UPerson{id: ^given} = Repo.insert!(%UPerson{id: given, username: "pg"})
+    assert Repo.get(UPerson, given).username == "pg"
+
+    assert_raise Ecto.Hosi.Error, fn -> Repo.insert(%UPerson{id: given, username: "again"}) end
+    assert Repo.get_by(UPerson, username: "again") == nil
+  end
+
+  test "on_conflict: :nothing does not pass over a taken id" do
+    taken = person!("ada").id
+
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UPerson{id: taken, username: "bo"}, on_conflict: :nothing)
+      end
+
+    assert error.reason == :id_taken
+    assert Repo.get_by(UPerson, username: "bo") == nil
+
+    # also when the username is taken as well, with or without a target
+    for opts <- [[on_conflict: :nothing], [on_conflict: :nothing, conflict_target: :username]] do
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert(%UPerson{id: taken, username: "ada"}, opts)
+        end
+
+      assert error.reason == :id_taken
+    end
+
+    # a conflict on the username is still nothing to do
+    assert {:ok, _} = Repo.insert(%UPerson{username: "ada"}, on_conflict: :nothing)
+  end
+
+  test "a deleted record's id stays taken until an erase" do
+    ada = person!("ada")
+    gone = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+    Repo.delete!(gone)
+    assert Repo.get(UProfile, gone.id) == nil
+
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UProfile{id: gone.id, display_name: "x"})
+      end
+
+    assert error.reason == :id_taken
+
+    # also where a conflict could pass the insert over
+    error =
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert(%UPerson{id: gone.id, username: "ada"}, on_conflict: :nothing)
+      end
+
+    assert error.reason == :id_taken
+
+    assert {:error, _step, {:rejected, _}} =
+             Repo.write_batch(
+               insert:
+                 {:p,
+                  Changeset.change(%UProfile{id: gone.id, person_id: ada.id}, display_name: "y")}
+             )
+  end
+
+  test "upper case is the same id" do
+    ada = person!("ada")
+    assert Repo.get(UPerson, String.upcase(ada.id)).username == "ada"
+  end
+
+  test "write_batch keeps a given id, and a new record can point at it" do
+    given = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    assert {:ok, %{person: person, profile: profile}} =
+             Repo.write_batch(
+               insert: {:person, Changeset.change(%UPerson{id: given}, username: "bo")},
+               insert:
+                 {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
+                  refs: [person_id: :person]}
+             )
+
+    assert person.id == given
+    assert profile.person_id == given
+    assert Repo.get(UProfile, profile.id).person_id == given
+  end
+
+  test "write_batch with a taken id writes nothing" do
+    taken = person!("ada").id
+
+    assert {:error, _step, {:rejected, message}} =
+             Repo.write_batch(
+               insert: {:person, Changeset.change(%UPerson{id: taken}, username: "bo")},
+               insert:
+                 {:profile, Changeset.change(%UProfile{}, display_name: "Bo"),
+                  refs: [person_id: :person]}
+             )
+
+    assert message =~ "ecto-hosi/id"
+    assert Repo.get_by(UPerson, username: "bo") == nil
+    assert Repo.all(UProfile) == []
+  end
+
+  test "erase_account takes what the account made, by its UUID, and keeps its tombstone" do
+    ada = person!("ada")
+    bo = person!("bo")
+    mine = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+    theirs = Repo.insert!(%UProfile{person_id: bo.id, display_name: "Bo"})
+
+    assert {:ok, %{erased: erased}} = Repo.erase_account(ada)
+    assert erased == [mine.id]
+    assert Repo.get(UProfile, mine.id) == nil
+    assert Repo.get(UProfile, theirs.id).display_name == "Bo"
+    assert Repo.get(UPerson, ada.id) == nil
+  end
+
+  test "erase_account names what a restrict reference left by its UUID" do
+    ada = person!("ada")
+
+    note =
+      Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+    report = Repo.insert!(%UReport{about_id: note.id})
+
+    assert {:ok, %{erased: [erased], left: [{left, "ureport_about_fk"}]}} =
+             Repo.erase_account(ada)
+
+    assert erased == note.id
+    assert left == report.id
+  end
+
+  test "erase names what it took by its UUID" do
+    bo = person!("bo")
+    profile = Repo.insert!(%UProfile{person_id: bo.id, display_name: "Bo"})
+    assert %{owned: owned} = Repo.erase([[:"owned-by", [Ecto.Hosi.Model.owner()], [bo.id]]])
+    assert owned == [profile.id]
+  end
+
+  test "an integer Repo still refuses a given id" do
+    start_repo(schemas: [UPerson, UProfile, UNote])
+    given = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    assert_raise ArgumentError, ~r/cannot insert or change an id/, fn ->
+      Repo.insert(%UPerson{id: given, username: "x"})
+    end
+  end
+
+  describe "PublicId" do
+    test "a UUIDv7 is held as its integer, and written as UUID text" do
+      id = PublicId.new(:uuidv7)
+      text = PublicId.wire(id)
+
+      assert text =~ @uuid
+      assert PublicId.read!(text) == id
+      assert PublicId.read!(String.upcase(text)) == id
+    end
+
+    test "the first kind of id is still a decimal string" do
+      id = PublicId.new()
+      assert PublicId.wire(id) == Integer.to_string(id)
+      assert PublicId.read!(Integer.to_string(id)) == id
+    end
+
+    test "UUIDv7s made one after another go up, also within a millisecond" do
+      ids = for _ <- 1..2_000, do: PublicId.new(:uuidv7)
+      assert ids == Enum.sort(ids)
+      assert ids == Enum.uniq(ids)
+    end
+
+    test "what is not an id is refused" do
+      assert PublicId.read("1") == :error
+      assert PublicId.read("0190a1b2-0000-7000-8000-00000000000g") == :error
+      assert PublicId.read("+190a1b2-0000-7000-8000-000000000000") == :error
+      assert UUIDv7.cast("nope") == :error
+    end
+
+    test "the type takes only a UUIDv7" do
+      v7 = "0190a1b2-0000-7000-8000-000000000000"
+      assert {:ok, ^v7} = UUIDv7.cast(v7)
+      assert {:ok, _} = UUIDv7.dump(v7)
+
+      # a v4, a wrong variant, and a small number written as a UUID
+      for text <- [
+            "0190a1b2-0000-4000-8000-000000000000",
+            "0190a1b2-0000-7000-c000-000000000000",
+            "00000000-0000-0000-0000-000000000001"
+          ] do
+        assert UUIDv7.cast(text) == :error
+        assert UUIDv7.dump(text) == :error
+      end
+    end
+  end
+end

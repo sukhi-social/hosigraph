@@ -132,6 +132,8 @@ defmodule Ecto.Hosi.Batch do
 
     record = %{
       facts: facts,
+      # with `ids: :uuidv7`, the id the app gave (`Backend.claim/2`)
+      given: given_id(env, schema, struct.id),
       # which step each attribute comes from
       by: Map.new(facts, fn {attr, _} -> {attr, step.n} end),
       steps: %{step.n => %{name: step.name, view: view, changeset: cs}}
@@ -279,7 +281,8 @@ defmodule Ecto.Hosi.Batch do
                 throw({:batch_error, step.name, constraint_error(step.changeset, cname)})
             end
 
-            Map.put(acc, step_n, Change.create_ops(meta, [:tmp, n], own))
+            claim = if step_n == n, do: Backend.claim([:tmp, n], record.given), else: []
+            Map.put(acc, step_n, claim ++ Change.create_ops(meta, [:tmp, n], own))
         end
       end)
 
@@ -394,6 +397,13 @@ defmodule Ecto.Hosi.Batch do
 
     id
   end
+
+  defp given_id(_env, _schema, nil), do: nil
+
+  defp given_id(%{meta: %{ids: :uuidv7}} = env, schema, app_id),
+    do: dump(env.adapter, schema, :id, app_id)
+
+  defp given_id(_env, _schema, _app_id), do: nil
 
   defp dump(adapter, schema, field, value) do
     type = schema.__schema__(:type, field)
