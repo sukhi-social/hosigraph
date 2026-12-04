@@ -1,19 +1,19 @@
 # Takka
 
-[hosigraph](../README.md) と [Datalevin](https://github.com/datalevin/datalevin) が、おたがいに話すときの**ことば**です。
-Haskell だけで書いてあって、C も、データベースも、入っていません。
+The **words** that [hosigraph](../README.md) and [Datalevin](https://github.com/datalevin/datalevin) use when they talk to each other.
+It is written in Haskell alone: no C, and no database inside.
+日本語: [README.ja.md](README.ja.md)
 
-名前の takka は、パーリ語で「推論・論理」(サンスクリットの tarka と同じ根)。Datalog の logic から取りました。
-もとの名前は Hevin でした。
+The name, takka, is Pali for "reasoning, logic" (the same root as Sanskrit tarka). It comes from the logic of Datalog.
 
-| モジュール | なか |
+| Module | Inside |
 |---|---|
-| `Takka.Types` | 値(`Value`)、キーワード、スキーマ(`Schema`)、datom |
-| `Takka.Edn` | EDN の読み書き |
-| `Takka.Syntax` | Datalog のクエリと pull パターンの形(`Query`, `Input`, `Cell`, `Pulled`, …)と、EDN からの読みとり |
+| `Takka.Types` | values (`Value`), keywords, the schema (`Schema`), datoms |
+| `Takka.Edn` | reading and writing EDN |
+| `Takka.Syntax` | the shapes of Datalog queries and pull patterns (`Query`, `Input`, `Cell`, `Pulled`, …), and reading them from EDN |
 
-## むかし、ここに居たもの
+## What used to live here
 
-はじめ、takka は dlmdb(Datalevin の LMDB フォーク)の上に Haskell で組んだ小さな Datalog データベースでした。
-hosigraph の khana を、プロセスの中に持つために使っていました。
-いまは外して、Datalevin だけにしています。コードとテスト(76 個)は git の履歴に残っています(commit `2aee1d7`)。
+At first, takka was a small Datalog database built in Haskell on dlmdb (Datalevin's fork of LMDB).
+It was how hosigraph kept its khana inside the process.
+It has been taken out, and the khana is Datalevin only. The code and its tests (76 of them) are in the git history (commit `2aee1d7`).

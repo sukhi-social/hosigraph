@@ -102,8 +102,8 @@ The repository holds more than one package. Most people need only a few of them.
 What each directory is:
 
 * `src/`, `test/`, `app/`: hosigraph itself, its tests, and a small demo (`hosigraph-demo`).
-* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md), in Japanese).
-* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md), in Japanese).
+* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md)).
+* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md)).
 * `setu/`: writes the C door from one description of an API; made to move to a repository of its own ([README](setu/README.md)).
 * `hosigraph-abi/`: that door for hosigraph: the shared library `libhosi`, and the `hosigraph` program (`hosigraph stdio`).
 * `hosigraph-ex/`: `hosi`, hosigraph from Elixir through libhosi ([README](hosigraph-ex/README.md)).
@@ -133,7 +133,7 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 
 - [x] Phase 1: events, chunks, the khana, restart-safe
 - [x] Phase 2, first half: the filter, and reading a chunk by ranges
-- [x] A C interface, `libhosi`, written by [setu](docs/guide.md#from-other-languages-setu-hosigraph-abi) (seen working on macOS only)
+- [x] A C interface, `libhosi`, written by [setu](docs/guide.md#from-other-languages-setu-hosigraph-abi) (seen working on macOS and Linux; not yet on Windows)
 - [x] `hosigraph stdio`: the same operations over stdin and stdout, one line each, EDN or (`--json`) JSON ([guide](docs/guide.md#hosigraph-stdio))
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir

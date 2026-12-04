@@ -93,6 +93,14 @@ facts and views, from Ecto to Datalog, create / update / delete / erase, transac
 
 Ecto still sees positive integer `:id` values, but they are **host public ids chosen by ecto_hosi**, not hosigraph's internal numeric ids. The adapter writes them to the reserved unique `ecto-hosi/id` attribute and converts references at the ABI edge. hosigraph's internal id never appears in Ecto, Datalog answers, history, or erase reports.
 
+## Recovering a world with legacy values
+
+Back up the closed world and work on a copy with the original schema. Add `open: %{config: %{:"legacy-replay" => true}}` to the Repo options (merge it into any existing `open:` settings). When opening through `Hosi.start_link` directly, put the same key in `open.config`; the EDN ABI spelling is `:config {:legacy-replay true}`. Haskell uses `hcLegacyReplay = True`.
+
+This allows older logged integers in double attributes, floats in long attributes, and strings in keyword attributes to replay. Run `verify` on the copy after recovery. The option preserves old coercions, including unreliable indexing of legacy keyword strings, and leaves history intact. Use it again when rebuilding that history, or export normalized facts to a new world. It does not relax type checks on new writes.
+
+This is separate from the public ID migration. It does not convert old Ecto tables into views.
+
 ## Different from SQL
 
 * A record shows up in a view because of its facts; an update through any view changes facts.
@@ -109,14 +117,6 @@ built with khana-rkt in it and a bundle of khana-rkt/scripts/bundle-racket.sh, s
 `:open` (extra open options of hosigraph), `:timeout` (how long a write waits, default 15000),
 `:precheck_unique` (default `true`), `:join` (a second Repo over the same database), `:hosi` (the module
 that talks to hosigraph, default `Hosi`).
-
-### Recovering a world with legacy values
-
-Back up the closed world and work on a copy with the original schema. Add `open: %{config: %{:"legacy-replay" => true}}` to the Repo options (merge it into any existing `open:` settings). When opening through `Hosi.start_link` directly, put the same key in `open.config`; the EDN ABI spelling is `:config {:legacy-replay true}`. Haskell uses `hcLegacyReplay = True`.
-
-This allows older logged integers in double attributes, floats in long attributes, and strings in keyword attributes to replay. Run `verify` on the copy after recovery. The option preserves old coercions, including unreliable indexing of legacy keyword strings, and leaves history intact. Use it again when rebuilding that history, or export normalized facts to a new world. It does not relax type checks on new writes.
-
-This is separate from the public ID migration. It does not convert old Ecto tables into views.
 
 ## Testing your app
 

@@ -8,43 +8,25 @@ S3 waits for 0.4, as the README and the guide say; the S3 part alone is twelve s
 
 This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0 (the candidate suffix is in the tag and changelog), `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0-rc.3. See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
 
-## Compare cases in PostgreSQL and in hosigraph, and write down how to design the query and the data
+## Contents
 
-**Why.** The queries of 0.2 came from one question, "how would sukhi's timeline be done here?", and each answer was found by measuring (a `:limit` that does not make a query cheaper; a walk that is 0.7 ms or 900 ms depending on who is followed; a tuple that is not unique).
-A reader who knows SQL has no map from "I would make this table, this index, this join" to "I would write this schema, this tuple, this call", and nobody has written down where hosigraph is the *worse* choice.
-
-**What it would be.** A set of cases. For each, on both sides:
-
-1. the data: tables and indexes in PostgreSQL; attributes, tuples and identity in hosigraph;
-2. the question: the SQL; the query or the call;
-3. what it costs, on the same made-up data (sizes, the machine, the versions and the settings written down; medians, with the input changed each time, since both sides keep answers);
-4. what it cannot do, or what to watch (the cost of a write, memory, ties and paging, how it grows);
-5. **the rule it shows**, in one sentence.
-
-**Cases to start from** (all met already; the list may change):
-
-* The timeline of the people one follows, the newest 20, a page after a page (PostgreSQL: an index on `(author, created_at desc, id desc)` and `author = any(...)`; hosigraph: `highestIn` on a tuple, against `:order-by :limit`).
-* "Does A follow B?" (a unique index; an `identity` tuple), and following without looking first.
-* A search box, in English and in Japanese (`tsvector` and GIN, `pg_trgm`; `fulltext`, the JVM khana, or any khana with a tokenizer).
-* The counts on a profile (`count(*)`, or a counter kept by hand; what hosigraph has instead is not known yet: that is part of the finding).
-* Erasing an account (`delete`, vacuum, and the backups; `erase` and `clean`, and what is left, and where).
-* The history of one entity (an audit table, or a temporal table; `history`).
-* **A report that PostgreSQL does better** (group by across all rows, a window function, a join over big tables). At least one case of this kind has to be in, with the number, or the document is an advertisement.
-* A write that must be on the disk before it is answered (`commit` and `write` with `fsync`), one at a time and many at once.
-
-**Fairness.** PostgreSQL is set up the way someone who knows it would (the indexes it wants, `analyze`, a note on `shared_buffers`), not as hosigraph's way copied into SQL. Warm and cold are both given. The JVM's start is given, not hidden. The data is made up, not a copy of a real server.
-
-**Open (for nyanrus):** where it lives (`docs/`, a new file, beside `design-notes.md`?); the PostgreSQL version; the scripts go in `scripts/` like `bench.hs` and not in the cabal package (a guess); whether someone who knows PostgreSQL better reads the SQL side; whether the cases come from sukhi's real queries (by name only, not its data).
-
-**Done when:** each case has both sides with numbers and its rule; a case where hosigraph is the worse choice is in; and the document says what was not measured.
+* [Open for nyanrus](#open-for-nyanrus)
+* [Would help](#would-help)
+* [What the questions of 0.2 leave](#what-the-questions-of-02-leave)
+* [What sukhi's use of `ecto_hosi` asks of hosigraph](#what-sukhis-use-of-ecto_hosi-asks-of-hosigraph)
+* [Backfill: live serving](#backfill-live-serving)
+* [Compare cases in PostgreSQL and in hosigraph, and write down how to design the query and the data](#compare-cases-in-postgresql-and-in-hosigraph-and-write-down-how-to-design-the-query-and-the-data)
+* [S3, against RustFS](#s3-against-rustfs)
+* [Not built, no plan](#not-built-no-plan)
 
 ## Open for nyanrus
 
 * **How strongly to say "embedded".** The khana needs a program outside the process. The README and the guide say it plainly: embedded, and it brings Datalevin along **(a)**.
   The other way **(b)** is a khana inside the process. That work has started: khana-rkt (`KhanaRacket`, and inside libhosi with `:khana [:racket DIR]`) holds the whole database in the host's process, with no other program. It is experimental, and has no `fulltext` yet. The README now names it as a third way, beside (a).
   Still to decide: whether 0.3 promises (a) only and calls khana-rkt experimental, or waits until (b) can be promised too. If the first users are sukhi and tacchaka-matrix, (a) probably promises enough; that is a guess, not something asked.
-* **The C door.** `libhosi` was seen working on macOS only, and has its own version. Does the library's promise cover it, or not yet?
+* **The C door.** `libhosi` has been seen working on macOS and Linux (in CI: the conformance, and ecto_hosi on a real libhosi), not on Windows, and has its own version. Does the library's promise cover it, or not yet?
 * **Which attributes mean "owned by" in sukhi.** They are an argument of each `EraseOwnedBy`, so hosigraph needs no setting; a separate S3 object for each owner, and a dictionary for the cold data, are proposed in the S3 plan and not built.
+* **Asked in their own place:** where the comparison with PostgreSQL lives, and the rest of its setup ([Compare cases](#compare-cases-in-postgresql-and-in-hosigraph-and-write-down-how-to-design-the-query-and-the-data)); whether a chunk stays on the local disk after a verified upload ([S3, item 5](#5-upload)).
 
 ## Would help
 
@@ -107,10 +89,49 @@ Both ride on what hosigraph has today, so **nothing here blocks them**. Each ite
   *(A guess:)* it would do little here. The events are the truth, and a cascade done by the khana is not an event, so a khana and one folded again from the events would differ. `ecto_hosi` does the cascade itself and writes the deletes. What it could still give is a `pull` that goes into components. Do nothing until a host asks.
 * **A world written before its schema changed.** Partly answered: rebuilding under `TKeyword` refuses an old string fact with `SchemaRefused` (because accepting it corrupts Datalevin keyword indexing), and an old text fact written where a composite tuple now stands also makes open fail with `SchemaRefused`; the old schema still opens the world. Still not tried: what a fold does with facts of an attribute that the schema no longer names. There is no controlled rewrite in 0.3; migration must be explicit.
 
-## Not built, no plan
+## Backfill: live serving
 
-Distribution and sync, metrics and capacity forecasts, anonymous metrics, JSON-LD import, thaw and compression of cold chunks, merging of cold chunks, a timer inside hosigraph, compression of chunk values (a general compressor on top of chunk version 2 did not make it smaller),
-a dictionary for IRIs from outside the ID space, pruning horizons. Windows, and a directory on a network file system.
+Built: `startLiveBackfill` (see [the guide](docs/guide.md#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place)) reads a step at a time with the lock held for that step only, folds the writes that arrive meanwhile
+(forward, and settled in `Back` so an older event cannot override them), and swaps a whole backfill in (`swapInBackfill`). A partial one (from a later month) is a separate thing you ask by name, never the world's khana.
+What is left:
+
+* **Chunks that go away.** While a live backfill runs, `erase`, `clean` and `freeze` are refused. Letting them run needs chunks that stay readable after a retire until the reading is done (or a reading that skips
+  a chunk that was rewritten, and reads its replacement).
+* **A restart.** A live backfill does not outlive its `Hosi`; the next open removes it. Taking it up again would need its `Back` and its plan kept on disk.
+* **The order.** The reading is by write order (newest first). Reading by month (the newest month first, all its chunks) also works and makes each month whole as soon as it is read; see note 10, item 1, of
+  `docs/design-notes.md`. Only `backPlan` would change (`eventsBackEach` and the live backfill both read what it plans).
+* **Speed.** The time was nearly all `dtlv`, one process for each transaction of 2,000 facts (the program's own CPU time was 2.8 s of 107 s on the real world). `KhanaDtlv` (`dtlv exec`) is gone, so a transaction no longer
+  pays for a start: 200,000 facts in 1.8 s through the repl against 4.1 s through `exec` (2,000 a transaction; a larger one was slower through the repl: 2.1 s at 20,000). Not measured on the real world (528,000 events).
+
+## Compare cases in PostgreSQL and in hosigraph, and write down how to design the query and the data
+
+**Why.** The queries of 0.2 came from one question, "how would sukhi's timeline be done here?", and each answer was found by measuring (a `:limit` that does not make a query cheaper; a walk that is 0.7 ms or 900 ms depending on who is followed; a tuple that is not unique).
+A reader who knows SQL has no map from "I would make this table, this index, this join" to "I would write this schema, this tuple, this call", and nobody has written down where hosigraph is the *worse* choice.
+
+**What it would be.** A set of cases. For each, on both sides:
+
+1. the data: tables and indexes in PostgreSQL; attributes, tuples and identity in hosigraph;
+2. the question: the SQL; the query or the call;
+3. what it costs, on the same made-up data (sizes, the machine, the versions and the settings written down; medians, with the input changed each time, since both sides keep answers);
+4. what it cannot do, or what to watch (the cost of a write, memory, ties and paging, how it grows);
+5. **the rule it shows**, in one sentence.
+
+**Cases to start from** (all met already; the list may change):
+
+* The timeline of the people one follows, the newest 20, a page after a page (PostgreSQL: an index on `(author, created_at desc, id desc)` and `author = any(...)`; hosigraph: `highestIn` on a tuple, against `:order-by :limit`).
+* "Does A follow B?" (a unique index; an `identity` tuple), and following without looking first.
+* A search box, in English and in Japanese (`tsvector` and GIN, `pg_trgm`; `fulltext`, the JVM khana, or any khana with a tokenizer).
+* The counts on a profile (`count(*)`, or a counter kept by hand; what hosigraph has instead is not known yet: that is part of the finding).
+* Erasing an account (`delete`, vacuum, and the backups; `erase` and `clean`, and what is left, and where).
+* The history of one entity (an audit table, or a temporal table; `history`).
+* **A report that PostgreSQL does better** (group by across all rows, a window function, a join over big tables). At least one case of this kind has to be in, with the number, or the document is an advertisement.
+* A write that must be on the disk before it is answered (`commit` and `write` with `fsync`), one at a time and many at once.
+
+**Fairness.** PostgreSQL is set up the way someone who knows it would (the indexes it wants, `analyze`, a note on `shared_buffers`), not as hosigraph's way copied into SQL. Warm and cold are both given. The JVM's start is given, not hidden. The data is made up, not a copy of a real server.
+
+**Open (for nyanrus):** where it lives (`docs/`, a new file, beside `design-notes.md`?); the PostgreSQL version; the scripts go in `scripts/` like `bench.hs` and not in the cabal package (a guess); whether someone who knows PostgreSQL better reads the SQL side; whether the cases come from sukhi's real queries (by name only, not its data).
+
+**Done when:** each case has both sides with numbers and its rule; a case where hosigraph is the worse choice is in; and the document says what was not measured.
 
 ## S3, against RustFS
 
@@ -219,17 +240,7 @@ README: how to configure the store; how to start RustFS for the tests. `docs/des
 * Freezing / cold chunks, garbage collection of remote chunks, lifecycle rules.
 * Expanding RustFS: a single-node single-drive deployment cannot be grown in place (its docs say so). Not our problem for tests; it matters for a real deployment.
 
-## Backfill: live serving
+## Not built, no plan
 
-Built: `startLiveBackfill` (see [the guide](docs/guide.md#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place)) reads a step at a time with the lock held for that step only, folds the writes that arrive meanwhile
-(forward, and settled in `Back` so an older event cannot override them), and swaps a whole backfill in (`swapInBackfill`). A partial one (from a later month) is a separate thing you ask by name, never the world's khana.
-What is left:
-
-* **Chunks that go away.** While a live backfill runs, `erase`, `clean` and `freeze` are refused. Letting them run needs chunks that stay readable after a retire until the reading is done (or a reading that skips
-  a chunk that was rewritten, and reads its replacement).
-* **A restart.** A live backfill does not outlive its `Hosi`; the next open removes it. Taking it up again would need its `Back` and its plan kept on disk.
-* **The order.** The reading is by write order (newest first). Reading by month (the newest month first, all its chunks) also works and makes each month whole as soon as it is read; see note 10, item 1, of
-  `docs/design-notes.md`. Only `backPlan` would change (`eventsBackEach` and the live backfill both read what it plans).
-* **Speed.** The time was nearly all `dtlv`, one process for each transaction of 2,000 facts (the program's own CPU time was 2.8 s of 107 s on the real world). `KhanaDtlv` (`dtlv exec`) is gone, so a transaction no longer
-  pays for a start: 200,000 facts in 1.8 s through the repl against 4.1 s through `exec` (2,000 a transaction; a larger one was slower through the repl: 2.1 s at 20,000). Not measured on the real world (528,000 events).
-
+Distribution and sync, metrics and capacity forecasts, anonymous metrics, JSON-LD import, thaw and compression of cold chunks, merging of cold chunks, a timer inside hosigraph, compression of chunk values (a general compressor on top of chunk version 2 did not make it smaller),
+a dictionary for IRIs from outside the ID space, pruning horizons. Windows, and a directory on a network file system.

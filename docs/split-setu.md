@@ -9,9 +9,9 @@ and what is still for the owner to decide.
 
 | In `setu/` | What it is for |
 |---|---|
-| `setu.cabal` | has its own description, `tested-with`, `extra-doc-files`; `takka >=0.1.0.1 && <0.2`; no hosigraph in it |
+| `setu.cabal` | has its own description, `tested-with`, `extra-doc-files`; `takka >=0.2 && <0.3`; no hosigraph in it |
 | `README.md`, `CHANGELOG.md` | what it is, what has and has not been seen working |
-| `cabal.project.standalone` | how it builds on its own (takka from git); renamed `cabal.project` at the split. Its `branch: setu` works once this work is pushed: the branch on the server still has takka 0.1.0.0, and setu asks for 0.1.0.1 |
+| `cabal.project.standalone` | how it builds on its own (takka from git); renamed `cabal.project` at the split. Its `branch: setu` no longer fits: that branch on the server has takka 0.1.0.1, and setu on `main` asks for takka 0.2 or later. Pin a commit of `main` instead (step 4) |
 | `.github/workflows/ci.yml` | the test job of the new repository (GitHub reads it only after the split, where it is at the top) |
 | `.gitignore` | `dist-newstyle/`; without it `git add -A` in the new repository picks up the build directory |
 
@@ -45,7 +45,7 @@ Do these in order. Nothing before step 3 leaves your machine.
    ```
 4. **In the new repository**, one commit:
    * `git mv cabal.project.standalone cabal.project`
-   * in it, replace `branch: setu` with `tag: <hash>`: a commit of hosigraph's **main** that holds takka 0.1.0.1 or later.
+   * in it, replace `branch: setu` with `tag: <hash>`: a commit of hosigraph's **main** that holds takka 0.2 or later.
      A branch moves, and a hash that lived only on a branch that was squash-merged is gone.
      So merge the takka change into main first, and pin that.
    * in `setu.cabal`: `license` and a `LICENSE` file, `maintainer`, `homepage`, `bug-reports`, and
@@ -66,8 +66,8 @@ Do these in order. Nothing before step 3 leaves your machine.
        location: <url-of-the-new-repository>
        tag: <hash of its main>
      ```
-   * `.github/workflows/test.yml`: line 75 drops `setu` from `cabal build`; line 79 drops `setu:spec` (it is not a local package any more);
-     lines 53 and 105 drop `'setu/setu.cabal'` from `hashFiles`; the comment at line 8 changes.
+   * `.github/workflows/test.yml`: the `cabal build` that lists `setu` drops it; the run of `setu:spec` goes (it is not a local package any more);
+     every `hashFiles(...)` drops `'setu/setu.cabal'`; the comment at the top that names `setu/` changes.
    * `README.md`, "From other languages": `setu/` becomes a link.
    * `hosigraph-abi/hosigraph-abi.cabal`: give `setu` a bound (`setu ^>=0.0.1`), now that it is released apart.
 6. **Check** in that pull request: `cabal run hosigraph-abi:exe:hosigraph-abi-gen -- --check hosigraph-abi/gen`,
