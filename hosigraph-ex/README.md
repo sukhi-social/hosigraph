@@ -49,18 +49,6 @@ Use `Hosi.get_entities` for known IDs, `Hosi.query` for one Datalog query, and
 `HOSI_BUILD=source|precompiled|none` says which (none: use `priv/` as it is);
 `HOSI_PRECOMPILED_URL` points at a mirror of the release's files.
 
-## Releasing (the prebuilt bundles)
-
-1. Set `@version` in `mix.exs`; tag `hosi-ex-vX.Y.Z`; push the tag.
-2. Workflow `precompile-hosi-ex` builds a bundle on each machine, runs the Elixir tests on it with the
-   source tree out of reach, and puts the tarballs and `checksum.txt` on the release.
-3. Commit that `checksum.txt` into `hosigraph-ex/` and use that commit (or publish to Hex).
-   A tag cannot hold its own checksums, so the commit that is used comes after the tag.
-
-The tests use a connection with no database (`open: %{}`): ping, abi, the error kinds, many callers
-at once, stop and kill. **Not tried here:** a real database (`:dir`), which needs `dtlv` or the
-Datalevin jar.
-
 ## Things to know
 
 * The runtime starts once per process and is never shut down from Elixir (`hosi_runtime_shutdown`
@@ -74,3 +62,17 @@ Datalevin jar.
   x86_64-musl have not yet; the workflow is their first run.
 * musl's `ldd` loads a library alone, so it prints `Error relocating ... symbol not found` for every RTS (or `enif_*`) symbol
   that only the host provides. It is noise; the scripts hide it.
+
+## Tests
+
+The tests use a connection with no database (`open: %{}`): ping, abi, the error kinds, many callers
+at once, stop and kill. **Not tried here:** a real database (`:dir`), which needs `dtlv` or the
+Datalevin jar.
+
+## Releasing (the prebuilt bundles)
+
+1. Set `@version` in `mix.exs`; tag `hosi-ex-vX.Y.Z`; push the tag.
+2. Workflow `precompile-hosi-ex` builds a bundle on each machine, runs the Elixir tests on it with the
+   source tree out of reach, and puts the tarballs and `checksum.txt` on the release.
+3. Commit that `checksum.txt` into `hosigraph-ex/` and use that commit (or publish to Hex).
+   A tag cannot hold its own checksums, so the commit that is used comes after the tag.
