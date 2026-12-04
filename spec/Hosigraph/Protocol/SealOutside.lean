@@ -23,7 +23,11 @@ and install only if the generation has not moved (no erase since the copy); othe
 * `SealNoGenCheck`: installing without looking at the generation, an erase between the copy and the install
   puts erased records back into the chunks (`stale_chunk_after_erase`).
 
-With refusals checked before the log (Design/Check), nothing is ever cut back, and the first condition goes.
+With refusals checked before the log (Design/Check), nothing is ever cut back, and that reason for the first
+condition goes.  Another stays, which this model does not have (it has no fsync): `folded` is also at most what is
+fsynced (Protocol/Crash, `kh_le_dur`), so a copy up to `folded` holds only durable records.  A copy past it could
+install a record in a chunk that a crash then takes from the log.  So the bound stays (or becomes "up to what is
+fsynced", a choice of its own), even with refusals checked first.
 -/
 
 veil module SealOutside
