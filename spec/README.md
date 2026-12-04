@@ -67,3 +67,15 @@ the caught-up khana under the events lock, and the cut-back paths go; the backen
 only as an assertion.  (2) `ensureKhanaLocked` becomes the constructor of a `Ready` handle that every write takes.
 (3) a registry table in the khana, filled by the same fold, and history resolving through it; public ids are
 never reused.  (4) the public `Op` types and `Raw`'s become one type over the id.
+
+## The holes (`Hosigraph/Hole`)
+
+Read again, the proofs show shapes the architecture leaves open on purpose: not gaps in the logic, but places
+where anything with the right shape fits, and the contracts hold for it with no new proof.  Some are already
+filled in the code, each on its own; one is waiting.
+
+| hole | its shape | what holds for any filler | filled by | waiting |
+|---|---|---|---|---|
+| `Fold` (1) | a state, a start, a step | the `folded` invariant, the uncertain write, `catchUp_truth`, the reader's `cut_consistent`, once; two fillers are one (`prod_run`) | the khana, the registry | a words/full-text index, counts: anything kept ready beside the khana, in its transaction |
+| `Summary` (2) | each event to a monoid, multiplied | cut the events anywhere and multiply the pieces (`run_flatten`: what sealing is); every summary is a fold; commutative: any order (`run_perm`, `run_reverse`) | which entities a chunk speaks of (`seen`, what the chunk filter approximates); Backfill.hs's newest-first fold relies on this shape without saying so | **the khana itself**, as last-writer-wins by seq (a semilattice): then rebuilt in parallel, chunk by chunk, region by region, and two worlds merged |
+| `Mask` (3) | the world as two things that only grow: the log, and the erased ids (Erase.hs's `EraseSet`) | no step shrinks it; a reader's cut is (F, the erase set it read), and is consistent with no generation (`cut_consistent`); a newer erase set only takes away (`later_sublist`) | Erase.hs (the set), readers asking it first | the generation, then needed only for files rewritten in the clean-up, not for the logic |

@@ -1,2 +1,3 @@
 import Hosigraph.Spec
 import Hosigraph.Design
+import Hosigraph.Hole
