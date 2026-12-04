@@ -1,0 +1,8 @@
+veil b1128cc5e0df337443b268e3c78dd2aaabf2706e https://github.com/verse-lab/veil.git
+smt b8633e75c15b51134b4e6d6d3d15668d959e519f https://github.com/verse-lab/lean-smt.git
+cvc5 d19a134c237ec7f0cb86c2027062eedeb577a9a9 https://github.com/abdoo8080/lean-cvc5.git
+auto 1b07c5c089785e5811165f2c67d11ec3ffb3e58c https://github.com/leanprover-community/lean-auto.git
+Loom dc269f28f868233c64c96ccdf3b680558fc54186 https://github.com/verse-lab/loom.git
+VerifiedHAMT 244601f8deb02c0d6d8f855bebc4bbe368ad0c98 https://github.com/verse-lab/VerifiedHAMT.git
+Lasso 74515461312c16e466a0fbd1f0debc1acae564ad https://github.com/verse-lab/Lasso.git
+lentil 61e533f322b95c58ba27822d365383122efec0c7 https://github.com/verse-lab/Lentil.git

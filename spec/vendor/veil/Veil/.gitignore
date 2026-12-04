@@ -1,0 +1,24 @@
+.lake
+.vscode
+# Docker temp files
+veil.zip
+.veil.tmp/
+# MacOS temp files
+.DS_Store
+*.out
+states/
+
+# Widget build artifacts
+widget/dist/
+widget/node_modules/
+widget/*.hash
+widget/*.trace
+
+# Profiler output
+*.json
+profiles/
+
+__pycache__/
+
+# Output of Benchmarks/TLA/scripts/run_tlc.py
+benchmark-results/
