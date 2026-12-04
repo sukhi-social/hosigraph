@@ -95,3 +95,29 @@ and, for a one-valued attribute, its last create is the newest of (e, a).
 What the store would keep: per (e, a, v) the stamp of the last event, and per (e, a) of a one-valued attribute
 the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Not
 proved here: merging two *different* worlds, which needs seqs unique across them (a seq with the world's name).
+
+## Fewer principles (`Hosigraph/Few.lean`)
+
+Read as mathematics, everything above comes from two principles:
+
+    P1  The history is a list of events, and it only grows: a write appends.  (Erasing is an event too.)
+    P2  Every view is a summary: each event gives an element of a monoid; the view is their product.
+
+Growing is then being a prefix, which in a list is being a factor (`w <+: w'` is `∃ z, w' = w ++ z`), and the one
+fact used everywhere is that a summary turns `++` into `*` (`Summary.run_append`).
+
+| was | now |
+|---|---|
+| `Fold`, the khana, the registry, a backend's state | one summary each, into the monoid of changes of the state (`foldl_eq`, `khana_summary`, `registry_summary`); `Fold.run_append` is `fold_append` |
+| `Backend`'s law and `view_fold` | a map of folds (`map_run`, `backend_answers`) |
+| `Fold.prod` | `Summary.pair`, the product monoid |
+| Hosi's invariant, `catchUp_truth`, the uncertain write | `catchUp_truth`: the folded part times the rest is the whole; `uncertain_keeps` |
+| Reader's `Grows`, the generation, `cut_consistent` | a reader holds a factor (`reader_factor`); a cut reads the same after any growth (`cut_consistent`); nothing shrinks, so no generation |
+| Mask's two-part world, `later_sublist` | erase is an event; the erased set is a commutative summary (`erasedS`, `erased_grows`); a view under erasure is a summary again (`mask_run`, `seeAt_eq`); `later_sublist` |
+| Design 1's `Lawful`, Refusal's cut-back | a rule is a fold (`lawfulF`, `lawful_iff`); the log never shrinks, so there is nothing to cut back |
+| Lww | already a commutative summary (Hole 2) |
+
+Not consequences, and not meant to be: what the khana says (`step`, the cardinalities), the sharing table, the rule
+`idOnce`.  Those are choices; P1 and P2 say how any such choice is kept, read and rebuilt.  The counterexamples
+(`write_needs_caughtUp`, `erase_does_not_grow`, `khana_forgets`) stay: they show what breaks when a view is kept
+apart from P1 (a khana not caught up, a world that shrinks, a view asked for history it does not keep).
