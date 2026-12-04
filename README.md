@@ -102,8 +102,8 @@ The repository holds more than one package. Most people need only a few of them.
 What each directory is:
 
 * `src/`, `test/`, `app/`: hosigraph itself, its tests, and a small demo (`hosigraph-demo`).
-* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md), in Japanese).
-* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md), in Japanese).
+* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md)).
+* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md)).
 * `setu/`: writes the C door from one description of an API; made to move to a repository of its own ([README](setu/README.md)).
 * `hosigraph-abi/`: that door for hosigraph: the shared library `libhosi`, and the `hosigraph` program (`hosigraph stdio`).
 * `hosigraph-ex/`: `hosi`, hosigraph from Elixir through libhosi ([README](hosigraph-ex/README.md)).

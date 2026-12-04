@@ -2,6 +2,7 @@
 
 [hosigraph](../README.md) と [Datalevin](https://github.com/datalevin/datalevin) が、おたがいに話すときの**ことば**です。
 Haskell だけで書いてあって、C も、データベースも、入っていません。
+English: [README.md](README.md)
 
 名前の takka は、パーリ語で「推論・論理」(サンスクリットの tarka と同じ根)。Datalog の logic から取りました。
 もとの名前は Hevin でした。

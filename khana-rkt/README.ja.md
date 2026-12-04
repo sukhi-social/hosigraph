@@ -2,6 +2,7 @@
 
 hosigraph の「いま」(khana)のための Datalog エンジンです。Racket で書いてあり、プロセスの中に埋め込めます。
 ねらいは SNS の毎日の仕事です。ActivityPub と Matrix で毎回くりかえされる、決まった形の問い(タイムライン、次のページ、IRI での参照、スレッド、部屋のいまの状態)を、数ミリ秒で返します。
+English: [README.md](README.md)
 
 クエリは Datomic 系の書き方(`:find` `:in` `:where`、ルール、`pull`、集約)です。
 
