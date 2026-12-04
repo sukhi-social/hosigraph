@@ -5,12 +5,14 @@ CSLib, joined to the core (the other libraries load together in `Hosigraph/Libs.
 read as CSLib's labelled transition system (`historyLTS`).  The writer's runs are exactly the appends (`mtr_iff`),
 so CSLib's simulations, bisimulations and trace equivalences apply to hosigraph's history.  The second
 (`Lib/Refine`): the implementation is weakly bisimilar to the truth.  The third (`Lib/Consistency`): the
-reader's promise placed in CSLib's consistency hierarchy.
+reader's promise placed in CSLib's consistency hierarchy.  The fourth (`Lib/Divergence`): a long read
+under a busy writer, on CSLib's infinite executions: without a pin it may never finish, with one it does.
 -/
 import Hosigraph.Core
 import Cslib.Foundations.Semantics.LTS.Bisimulation
 import Hosigraph.Lib.Refine
 import Hosigraph.Lib.Consistency
+import Hosigraph.Lib.Divergence
 
 namespace Core
 open Cslib
