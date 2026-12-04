@@ -47,6 +47,7 @@ is proved against, and the path that led here.
 | `Impl/Lattice` | the khana, the registry and the erased ids are each "take the larger": `hosiS` is idempotent (`Lww.mul_eq_sup`: Mathlib's `⊔`) | `recover_from_start`: recovery needs no `folded`; `rebuild_cover`: overlapping chunks |
 | `Impl/Hosi` | the assembly: `hosiS` = khana × registry × erased, one commutative summary; a `Store` of it is the parameter | `write_ready`, `uncertain_inv`, `recover_ready`, `answers`, `resolves`, `snapshot`, `rebuild` |
 | `Lib/Refine` | the truth (a log; a write appends or is refused) and the implementation (accept, uncertain, refuse, and recovery as τ) as CSLib transition systems | `impl_weakBisim`: weakly bisimilar (CSLib's `IsWeakBisimulation`): an uncertain write then a recovery is a write, recovery is invisible; `observe`: a caught-up store reads the truth's views |
+| `Lib/Consistency` | hosigraph as a replicated data type (`hosiDT`: a read answers the views of the writes it sees; well defined because the views commute and are idempotent), and runs of calls with an interval and a moment of effect | `linearizable`: calls that take effect inside their intervals (khana-rkt-main's in-process readers, and shared mode) give linearizable histories (CSLib's `Linearizability`), so sequentially consistent; `weak_not_sequential`: the tail and the khana fsynced side by side is not even sequentially consistent (a reader sees a write, the writer dies before the tail's fsync, the reader reads again and does not see it) |
 
 What an implementation is, read off `Impl/Hosi`:
 
