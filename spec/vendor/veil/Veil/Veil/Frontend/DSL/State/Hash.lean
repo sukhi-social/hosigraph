@@ -1,0 +1,85 @@
+module
+
+public meta import Veil.Util.Tactics
+public import Veil.Frontend.DSL.State.Concrete
+
+@[expose] public section
+
+namespace Veil
+
+class HashAsAddCommGroup (α : Type u) (ι : Type w) where
+  op : α → ι
+
+instance [Hashable α] : HashAsAddCommGroup α UInt64 where
+  op := hash
+
+-- "lifting" a data structure to store its hash alongside;
+-- if the hash value can be efficiently updated upon insert/erase,
+-- then we can maintain the hash value *incrementally*
+
+-- CAVEAT: `β × UInt64` is not enough; it does not carry any invariant
+-- that is required for proving the `LawfulHashable` of the whole thing;
+-- to maintain this invariant, need `LawfulFinsetLike`
+-- CAVEAT: the update of `hashval` depends on the membership, so need to
+-- do something about this
+structure HashCompanioned (β : Type v) (ι : Type w)
+  -- [DecidableEq α] [Membership α β]
+  -- [FinsetLike β] [LawfulFinsetLike β]
+  (op : β → ι) where
+  inner : β
+  hashval : ι
+  invariant : hashval = op inner
+
+namespace HashCompanioned
+
+variable {β : Type v} {ι : Type w} (op : β → ι)
+
+instance [Membership α β] : Membership α (HashCompanioned β ι op) where
+  mem b a := a ∈ b.inner
+
+instance [BEq β] [BEq ι] : BEq (HashCompanioned β ι op) where
+  beq b1 b2 := b1.inner == b2.inner && b1.hashval == b2.hashval
+
+instance [Lean.ToJson β] [Lean.ToJson ι] : Lean.ToJson (HashCompanioned β ι op) where
+  toJson b := Lean.toJson b.inner
+
+instance [Inhabited β] : Inhabited (HashCompanioned β ι op) where
+  default := { inner := default, hashval := op default, invariant := rfl }
+
+def instEquiv : β ≃ HashCompanioned β ι op where
+  toFun b := { inner := b, hashval := op b, invariant := rfl }
+  invFun b := b.inner
+  left_inv b := rfl
+  right_inv b := by dsimp ; rcases b with ⟨i, h, inv⟩ ; subst h ; congr
+
+namespace Simple
+
+omit ι β op
+variable {β ι : Type} (op : β → ι) {FieldDomain : List Type} {FieldCodomain : Type}
+
+omit op in
+scoped instance [Hashable β] : Hashable (HashCompanioned β UInt64 hash) where
+  hash := HashCompanioned.hashval
+
+@[instance_reducible]
+def toFieldRepresentation (inst : FieldRepresentation FieldDomain FieldCodomain β)
+  : FieldRepresentation FieldDomain FieldCodomain (HashCompanioned β ι op) where
+  get cf := inst.get cf.inner
+  setSingle fa v cf :=
+    let res := inst.setSingle fa v cf.inner
+    { inner := res, hashval := op res, invariant := rfl }
+
+theorem toLawfulFieldRepresentation
+  (inst : FieldRepresentation FieldDomain FieldCodomain β)
+  (instl : LawfulFieldRepresentation FieldDomain FieldCodomain β inst)
+  : LawfulFieldRepresentation FieldDomain FieldCodomain (HashCompanioned β ι op)
+    (toFieldRepresentation _ inst) where
+  get_setSingle := by intro dec fa v fc ; cases fc ; simp +instances [toFieldRepresentation] ; apply instl.get_setSingle
+
+end Simple
+
+
+
+end HashCompanioned
+
+end Veil

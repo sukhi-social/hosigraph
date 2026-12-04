@@ -210,6 +210,45 @@ static void run(call_t *c) {
   c->code = 0;
 }
 
+/* (An experiment, KHANA_SERVE_IN_RACKET=1.)  The loop below, turned round: Racket runs it (khana-serve in
+ * khana/embed.rkt), and comes to C only to wait for the next call (serve_wait, a blocking callout: the thread is
+ * deactivated while it waits) and to hand an answer back (serve_done).  So between calls the thread is in Racket, in
+ * a call it made, not out of Racket altogether, and the place's scheduler is what Racket expects it to be: Racket 9's
+ * parallel threads need that (seen: readers as parallel threads stop for good while the thread is out of Racket). */
+static call_t *serve_wait(void) {
+  spin_until(queued, NULL);
+  mutex_lock(&lock);
+  while (first == NULL) {
+    racket_waiting = 1;
+    cond_wait(&has_call, &lock);
+    racket_waiting = 0;
+  }
+  call_t *c = first;
+  __atomic_store_n(&first, c->next, __ATOMIC_RELEASE);
+  if (!c->next) last = NULL;
+  mutex_unlock(&lock);
+  return c;
+}
+static const char *serve_fn(call_t *c) { return c->fn; }
+static int serve_nargs(call_t *c) { return c->nargs; }
+static int serve_arg_is_int(call_t *c, int i) { return c->args[i].kind == KHR_ARG_INT; }
+static int64_t serve_arg_int(call_t *c, int i) { return c->args[i].i; }
+static const void *serve_arg_ptr(call_t *c, int i) { return c->args[i].p; }
+static size_t serve_arg_len(call_t *c, int i) { return c->args[i].len; }
+/* code 0 and the answer's bytes, or code -2 (no such function, or not an answer) */
+static void serve_done(call_t *c, const uint8_t *bytes, size_t n, int code) {
+  c->code = code;
+  if (code == 0) {
+    c->out = malloc(n ? n : 1);
+    if (n) memcpy(c->out, bytes, n);
+    c->out_len = n;
+  }
+  mutex_lock(&lock);
+  __atomic_store_n(&c->done, 1, __ATOMIC_RELEASE);
+  cond_signal(&c->c);
+  mutex_unlock(&lock);
+}
+
 static void *racket_thread(void *unused) {
   (void)unused;
   char boot1[4096], boot2[4096], boot3[4096];
@@ -234,6 +273,18 @@ static void *racket_thread(void *unused) {
   state = 2;
   cond_broadcast(&changed);
   mutex_unlock(&lock);
+
+  const char *serve_env = getenv("KHANA_SERVE_IN_RACKET");
+  if (serve_env && *serve_env && strcmp(serve_env, "0") != 0) {
+    ptr serve = Scar(racket_apply(door, Scons(Sstring_to_symbol("khana-serve"), Snil)));
+    if (Sprocedurep(serve)) {
+      ptr addrs = Snil;
+      void *fs[] = { (void *)serve_wait, (void *)serve_fn, (void *)serve_nargs, (void *)serve_arg_is_int,
+                     (void *)serve_arg_int, (void *)serve_arg_ptr, (void *)serve_arg_len, (void *)serve_done };
+      for (int i = (int)(sizeof fs / sizeof fs[0]) - 1; i >= 0; i--) addrs = Scons(Sinteger64((intptr_t)fs[i]), addrs);
+      racket_apply(serve, addrs);     /* does not return */
+    }
+  }
 
   for (;;) {
     /* waiting is done deactivated, so the reader places can collect meanwhile */
@@ -318,6 +369,8 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
 }
 
 int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
+  /* checked here, not only in run: with KHANA_SERVE_IN_RACKET=1 the Racket loop reads the arguments first */
+  if (nargs < 0 || nargs > MAX_ARGS || (nargs > 0 && args == NULL)) return -2;
   call_t c = { .fn = fn, .args = args, .nargs = nargs, .code = -2 };
   mutex_lock(&lock);
   if (state != 2) { mutex_unlock(&lock); return -1; }

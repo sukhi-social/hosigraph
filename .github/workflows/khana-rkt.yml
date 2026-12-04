@@ -77,6 +77,9 @@ jobs:
             khana-store-${{ runner.os }}-${{ runner.arch }}-
       - name: Build the store (redb, through a small Rust layer)
         run: cargo build --release --manifest-path store/Cargo.toml
+      # its own tests: the checksums, and sharing the file (a reader beside its writer, in this process and in another)
+      - name: The store's tests
+        run: cargo test --release --manifest-path store/Cargo.toml
       # one test file to a core (the runner has four)
       - name: Unit tests
         run: raco test -j 4 tests/

@@ -44,7 +44,7 @@
 ;; deactivated (Sdeactivate_thread(), and Sactivate_thread() before the next
 ;; call; see embed/embed-demo.c and embed/khana_host.c).  An active thread that
 ;; is not running Racket stops every other place at its next collection.
-(require racket/place racket/fixnum racket/runtime-path ffi/unsafe/vm
+(require racket/place racket/fixnum racket/runtime-path ffi/unsafe ffi/unsafe/vm
          "main.rkt" "embed-wire.rkt" "hosi.rkt")
 
 (provide khana-door khana-open khana-open-file khana-transact khana-query khana-query-async khana-op-async khana-close khana-op
@@ -52,6 +52,17 @@
          khana-query-async/channel)
 
 (define-runtime-path reader-module "embed-reader.rkt")
+(define-runtime-path threads-module "embed-threads.rkt")
+
+;; An experiment (issue #58): KHANA_READERS=threads makes the readers parallel threads of this place (Racket 9),
+;; sharing its heap, instead of reader places (khana/embed-threads.rkt).  Loaded only then.
+(define reader-threads? (equal? (getenv "KHANA_READERS") "threads"))
+(define-values (start-thread-readers! thread-readers-send! thread-readers-close!)
+  (if reader-threads?
+      (values (dynamic-require threads-module 'start-thread-readers!)
+              (dynamic-require threads-module 'thread-readers-send!)
+              (dynamic-require threads-module 'thread-readers-close!))
+      (values #f #f #f)))
 
 ;; db: a box holding the newest db value; write: one transact at a time;
 ;; wanted: how many readers this khana wants (0 for a khana in memory); head:
@@ -148,7 +159,7 @@
    (define head (make-shared-fxvector 2 0))
    (fxvector-set! head 0 (db-max-tx d))
    (answer (add-handle! (lambda (h) (handle (box d) (make-semaphore 1) readers head
-                                            (vector h (db-store-address d) (text path) head) #f))))))
+                                            (vector h (db-store-address d) (text path) head (box 0)) #f))))))
 
 (define (khana-transact h tx)
   (guarded
@@ -193,9 +204,14 @@
    (unless (positive? (handle-wanted hd))
      (error who "khana ~a has no readers: open it with khana-open-file and a count of readers" h))
    (unless (exact-integer? tag) (raise-argument-error who "an integer tag" tag))
-   (grow-pool! (handle-wanted hd))
    (set-handle-read-async?! hd #t)
-   (place-channel-put pool-requests (vector (handle-where hd) job reply tag))
+   (cond
+     [reader-threads?
+      (start-thread-readers! (handle-wanted hd))
+      (thread-readers-send! (handle-where hd) job reply tag)]
+     [else
+      (grow-pool! (handle-wanted hd))
+      (place-channel-put pool-requests (vector (handle-where hd) job reply tag))])
    (answer tag)))
 
 ;; reply: the address of a C function (see the top)
@@ -234,6 +250,9 @@
    (define hd (the-handle h))
    (call-with-semaphore table-lock (lambda () (hash-remove! handles h)))
    (cond
+     [(and reader-threads? (handle-read-async? hd))
+      (define where (handle-where hd))
+      (thread-readers-close! h (handle-head hd) (vector-ref where 4))]
      [(handle-read-async? hd)
       (call-with-semaphore pool-lock
         (lambda ()
@@ -248,10 +267,35 @@
    (call-with-semaphore (handle-write hd) (lambda () (close-db (unbox (handle-db hd)))))
    (answer #t)))
 
+;; (An experiment: khana_host.c with KHANA_SERVE_IN_RACKET=1.)  The host's loop, run by Racket: wait in C for the
+;; next call (a blocking callout: this thread is deactivated meanwhile, so the readers can collect), run it here,
+;; hand the answer back.  The arguments are the addresses of khana_host.c's serve_* functions.  Never returns.
+(define (khana-serve wait fn nargs arg-int? arg-int arg-ptr arg-len done)
+  (define c-wait (cast wait _intptr (_fun #:blocking? #t -> _pointer)))
+  (define c-fn (cast fn _intptr (_fun _pointer -> _bytes)))
+  (define c-nargs (cast nargs _intptr (_fun _pointer -> _int)))
+  (define c-arg-int? (cast arg-int? _intptr (_fun _pointer _int -> _bool)))
+  (define c-arg-int (cast arg-int _intptr (_fun _pointer _int -> _int64)))
+  (define c-arg-ptr (cast arg-ptr _intptr (_fun _pointer _int -> _pointer)))
+  (define c-arg-len (cast arg-len _intptr (_fun _pointer _int -> _size)))
+  (define c-done (cast done _intptr (_fun _pointer _bytes _size _int -> _void)))
+  (let loop ()
+    (define c (c-wait))
+    (define proc (khana-door (string->symbol (bytes->string/utf-8 (c-fn c) #\?))))
+    (define args (for/list ([i (in-range (c-nargs c))])
+                   (if (c-arg-int? c i)
+                       (c-arg-int c i)
+                       (let* ([n (c-arg-len c i)] [b (make-bytes n)])
+                         (when (> n 0) (memcpy b (c-arg-ptr c i) n))
+                         b))))
+    (define out (and proc (with-handlers ([(lambda (_) #t) (lambda (e) #f)]) (apply proc args))))
+    (if (bytes? out) (c-done c out (bytes-length out) 0) (c-done c #"" 0 -2))
+    (loop)))
+
 ;; a door function by its name, or #f: how a C host (embed/khana_host.c) finds
 ;; them without raising for a name that is not there
 (define (khana-door name)
   (hash-ref (hasheq 'khana-open khana-open 'khana-open-file khana-open-file 'khana-transact khana-transact
                     'khana-query khana-query 'khana-query-async khana-query-async 'khana-op khana-op
-                    'khana-op-async khana-op-async 'khana-close khana-close)
+                    'khana-op-async khana-op-async 'khana-close khana-close 'khana-serve khana-serve)
             name #f))

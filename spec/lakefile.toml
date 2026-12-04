@@ -1,0 +1,64 @@
+name = "hosigraph-spec"
+defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphGhost", "HosigraphPrivacy", "HosigraphLibs"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.36.0"
+
+# The Lean computer science library: transition systems, bisimulation, CCS, Kleene algebra, a cost monad.
+[[require]]
+name = "cslib"
+git = "https://github.com/leanprover/cslib"
+rev = "v4.36.0"
+
+# Iris: higher-order concurrent separation logic.
+[[require]]
+name = "iris"
+git = "https://github.com/leanprover-community/iris-lean"
+rev = "b0640393044eb6e77c99993c96a6f3b341c9f6a0"
+subDir = "Iris"
+
+# SampCert (AWS, Apache-2.0), ported to Lean 4.36.0: vendor/SampCert.
+[[require]]
+name = "sampcert"
+path = "vendor/SampCert"
+
+# DBSP's theory (VMware, BSD-2-Clause), ported from Lean 3 to Lean 4.36.0: vendor/DBSP.
+[[require]]
+name = "dbsp"
+path = "vendor/DBSP"
+
+# Veil (verse-lab, Apache-2.0) and its dependencies, ported to Lean 4.36.0: vendor/veil.
+[[require]]
+name = "veil"
+path = "vendor/veil/Veil"
+
+# The model: Core, Impl, Spec, Design, Hole and Lib.  Mathlib and CSLib only.
+[[lean_lib]]
+name = "Hosigraph"
+
+# Views kept as DBSP streams of Z-sets (Hosigraph/Views).
+[[lean_lib]]
+name = "HosigraphViews"
+roots = ["Hosigraph.Views"]
+
+# Protocols checked with Veil (Hosigraph/Protocol): model checking, and invariants proved through SMT.
+[[lean_lib]]
+name = "HosigraphProtocol"
+roots = ["Hosigraph.Protocol"]
+
+# Iris: P1 as a resource, and the published view read without a lock (Hosigraph/Ghost).
+[[lean_lib]]
+name = "HosigraphGhost"
+roots = ["Hosigraph.Ghost"]
+
+# SampCert: counts published with differential privacy (Hosigraph/Privacy).
+[[lean_lib]]
+name = "HosigraphPrivacy"
+roots = ["Hosigraph.Privacy"]
+
+# Every library loaded together with the model (Hosigraph/Libs.lean).
+[[lean_lib]]
+name = "HosigraphLibs"
+roots = ["Hosigraph.Libs"]
