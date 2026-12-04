@@ -46,6 +46,7 @@ is proved against, and the path that led here.
 | `Impl/Registry` | public ids: first binding by seq wins | `registry_correct`: what Design 3's fold says |
 | `Impl/Lattice` | the khana, the registry and the erased ids are each "take the larger": `hosiS` is idempotent (`Lww.mul_eq_sup`: Mathlib's `⊔`) | `recover_from_start`: recovery needs no `folded`; `rebuild_cover`: overlapping chunks |
 | `Impl/Hosi` | the assembly: `hosiS` = khana × registry × erased, one commutative summary; a `Store` of it is the parameter | `write_ready`, `uncertain_inv`, `recover_ready`, `answers`, `resolves`, `snapshot`, `rebuild` |
+| `Lib/Refine` | the truth (a log; a write appends or is refused) and the implementation (accept, uncertain, refuse, and recovery as τ) as CSLib transition systems | `impl_weakBisim`: weakly bisimilar (CSLib's `IsWeakBisimulation`): an uncertain write then a recovery is a write, recovery is invisible; `observe`: a caught-up store reads the truth's views |
 
 What an implementation is, read off `Impl/Hosi`:
 
