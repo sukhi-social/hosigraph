@@ -275,12 +275,28 @@ impl Store {
             Sharing::Exclusive => ConcurrencyMode::ExclusiveWriter,
             Sharing::SharedWriter | Sharing::Reader => ConcurrencyMode::SingleWriter,
         });
-        let db = match sharing {
-            Sharing::Reader => Db::Reader(b.open_read_only(path).map_err(from_redb)?),
-            _ => Db::Writer(b.create(path).map_err(from_redb)?),
+        // The identity kept must be that of the file opened.  It is read before and after the open: if another
+        // file was put at the path in between, which of the two was opened is not known, so open again.
+        let mut tries = 0;
+        let (db, identity) = loop {
+            let before = identity_of(path);
+            let db = match sharing {
+                Sharing::Reader => Db::Reader(b.open_read_only(path).map_err(from_redb)?),
+                _ => Db::Writer(b.create(path).map_err(from_redb)?),
+            };
+            let after = identity_of(path);
+            // before is None when the open made the file (a writer): nothing could be put there in between
+            if before == after || before.is_none() {
+                break (db, after);
+            }
+            tries += 1;
+            if tries >= 8 {
+                return Err(Fail::Busy(format!("{path} keeps being replaced while it is opened")));
+            }
+            drop(db);
         };
         Ok(Store { db, sharing, repaired: repaired.load(Ordering::SeqCst), path: path.to_string(),
-                   identity: identity_of(path), last_error: Mutex::new(CString::default()) })
+                   identity, last_error: Mutex::new(CString::default()) })
     }
 
     pub fn repaired(&self) -> bool {
