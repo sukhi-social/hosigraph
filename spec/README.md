@@ -6,6 +6,9 @@ checked.  Every theorem proved, no `sorry` (only Lean's standard axioms).
 
     lake build            # Lean 4.36.0, Mathlib v4.36.0, CSLib v4.36.0, Iris (lake fetches them; `lake exe cache get`)
 
+CI (`.github/workflows/spec.yml`) runs the same `lake build` on every change under `spec/`: the proofs, and the
+Veil model checks, traces and invariants, which run as part of the build (a ❌ in the log fails the job).
+
 Libraries.  Lean 4 keeps no compatibility between versions: every library must be on the same Lean and the same
 Mathlib.  On 4.36.0 these are required: Mathlib, CSLib (transition systems, bisimulation, CCS, Kleene algebra, a cost
 monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in `vendor/`:

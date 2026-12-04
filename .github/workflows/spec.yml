@@ -1,0 +1,76 @@
+# spec/: the Lean model of hosigraph and its theories (Mathlib, CSLib, Iris, SampCert, DBSP, Veil).
+#
+# `lake build` of the default targets: every proof is checked, and every Veil protocol model is model-checked, its
+# `sat trace`s searched and its invariants proved through SMT (cvc5, which lean-cvc5 downloads), as part of the
+# build.  A Veil result is also printed (✅ / ❌); a ❌ in the log fails the job even if the build went through.
+#
+# Mathlib comes from its own cache (`lake exe cache get`, Mathlib v4.36.0); the rest (CSLib, Iris and the vendored
+# ports in spec/vendor) is built here, and its build kept in the Actions cache, keyed on the toolchain, the
+# manifest and the vendored sources.
+name: spec
+
+on:
+  pull_request:
+    paths:
+      - "spec/**"
+      - ".github/workflows/spec.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "spec/**"
+      - ".github/workflows/spec.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: spec
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # lean-cvc5 downloads the cvc5 release (unzip) and compiles its FFI with clang and libc++
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y clang libc++-dev libc++abi-dev unzip
+
+      - name: elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: The build of the dependencies (not Mathlib's)
+        uses: actions/cache@v4
+        with:
+          path: |
+            spec/.lake/packages/*/.lake
+            !spec/.lake/packages/mathlib/.lake
+            spec/vendor/**/.lake
+          key: spec-deps-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-${{ hashFiles('spec/vendor/**') }}
+          restore-keys: |
+            spec-deps-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-
+
+      - name: Mathlib's cache
+        run: lake exe cache get
+
+      - name: Build
+        run: |
+          set -o pipefail
+          lake build 2>&1 | tee build.log
+
+      - name: No Veil check failed
+        run: |
+          if grep -n "❌" build.log; then
+            echo "a Veil check failed (above)"
+            exit 1
+          fi
