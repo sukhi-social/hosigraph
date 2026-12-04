@@ -19,7 +19,9 @@ monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in 
   Building it downloads the cvc5 1.3.2 release and compiles a C++ binding with `clang -stdlib=libc++`, so the
   libc++ headers must be installed (`libc++-dev` on Debian and Ubuntu).
 
-`Hosigraph/Lib.lean` loads them together and reads P1 as a CSLib transition system (`mtr_iff`).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
+Three libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
+CSLib transition system, `mtr_iff`), `HosigraphViews` (views as DBSP streams, `Hosigraph/Views`), and
+`HosigraphLibs` (`Hosigraph/Libs.lean`: every library loaded together with the model).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
 
@@ -37,10 +39,12 @@ is proved against, and the path that led here.
 | `Core/Summary` | P2: `Summary`, `run` | `run_append`, `run_flatten` (sealing), `run_perm` (any order, for a commutative monoid), `pair_run` (two views are one), `foldl_eq` (every fold is a summary) |
 | `Core/Store` | a store keeping a view: `absorb`, and `read` (what it means, never computed); one law | `read_build`; with `Merge`, chunks built alone and merged in any order (`Merge.chunks`) |
 | `Core/Kept` | the log, a store, and `folded` between them | the invariant kept by a write, an uncertain write, a catch-up; a reader's snapshot is one moment |
+| `Core/Lattice` | an idempotent commutative view is a join-semilattice (Mathlib's `SemilatticeSup`) | only which events count, not how often (`run_eq_of_mem_iff`); chunks may overlap (`Merge.cover`); catching up may start at or before `folded` (`catchUpFrom_inv`) |
 | `Impl/Event` | `Ev` = an operation or an erasure; the log stamps seqs from `next` | seqs only increase (`Seqs`) |
 | `Impl/Khana` | the khana: a cell per fact, joined by max; one key per write | `lww_correct`: what Spec's fold says, for any increasing seqs; `khana_chunks` |
 | `Impl/Erase` | the erased ids, a set under union; the khana is not touched | a query (erased set, then khana) is exact (`query_correct`); dropping erased records from files changes no answer (`cleanup_invisible`) |
 | `Impl/Registry` | public ids: first binding by seq wins | `registry_correct`: what Design 3's fold says |
+| `Impl/Lattice` | the khana, the registry and the erased ids are each "take the larger": `hosiS` is idempotent (`Lww.mul_eq_sup`: Mathlib's `⊔`) | `recover_from_start`: recovery needs no `folded`; `rebuild_cover`: overlapping chunks |
 | `Impl/Hosi` | the assembly: `hosiS` = khana × registry × erased, one commutative summary; a `Store` of it is the parameter | `write_ready`, `uncertain_inv`, `recover_ready`, `answers`, `resolves`, `snapshot`, `rebuild` |
 
 What an implementation is, read off `Impl/Hosi`:
@@ -57,6 +61,12 @@ What an implementation is, read off `Impl/Hosi`:
 
 A backend (khana-rkt, Datalevin) is right exactly when it is a `Store` of `hosiS`: when `read (absorb st r) =
 read st * hosiS.of r`.  That is the one law to test it against; every theorem of `Impl/Hosi` then holds for it.
+
+## Views as streams (`Hosigraph/Views`, DBSP)
+
+| module | what it is | what it proves |
+|---|---|---|
+| `Views/Delta` | the khana as a Z-set (weight 1 on each fact that holds), and a write's change to it (`delta`: +1, −1; a one-valued create can change two facts, a create of a fact that holds changes none) | `zfold_rep`, `zfold_is_set`: it is Spec's fold; `khana_integral`: the khana over time is DBSP's integral of its changes; `delta_local`, `deltas_abs_le_one`: a change touches one (entity, attribute), by at most 1; `maintained`: a linear, time-invariant view is kept by applying it to each change; `attr_count_maintained`: a count, kept write by write; `lww_zset`: Impl's khana agrees |
 
 ## The model it came from
 
