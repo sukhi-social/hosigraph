@@ -29,5 +29,10 @@ path = "vendor/SampCert"
 name = "dbsp"
 path = "vendor/DBSP"
 
+# Veil (verse-lab, Apache-2.0) and its dependencies, ported to Lean 4.36.0: vendor/veil.
+[[require]]
+name = "veil"
+path = "vendor/veil/Veil"
+
 [[lean_lib]]
 name = "Hosigraph"

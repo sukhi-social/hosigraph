@@ -8,15 +8,18 @@ checked.  Every theorem proved, no `sorry` (only Lean's standard axioms).
 
 Libraries.  Lean 4 keeps no compatibility between versions: every library must be on the same Lean and the same
 Mathlib.  On 4.36.0 these are required: Mathlib, CSLib (transition systems, bisimulation, CCS, Kleene algebra, a cost
-monad `TimeM`), Iris (concurrent separation logic), and two vendored ports in `vendor/`:
+monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in `vendor/`:
 
 - `vendor/SampCert`: SampCert (verified differential privacy and samplers, Apache-2.0), moved from Lean 4.34.1 to
   4.36.0 with proof-only repairs (`vendor/SampCert/VENDORED.md`).
 - `vendor/DBSP`: the DBSP theory (streams, incrementalisation, Z-sets, relational and recursive queries, BSD-2),
   ported from Lean 3 by hand, every file, examples included (`vendor/DBSP/VENDORED.md`).
+- `vendor/veil`: Veil (transition-system specifications checked by SMT through cvc5, by model checking and by
+  proof, Apache-2.0) and the seven packages it needs, moved from Lean 4.35.0 to 4.36.0 (`vendor/veil/VENDORED.md`).
+  Building it downloads the cvc5 1.3.2 release and compiles a C++ binding with `clang -stdlib=libc++`, so the
+  libc++ headers must be installed (`libc++-dev` on Debian and Ubuntu).
 
-`Hosigraph/Lib.lean` loads them together and reads P1 as a CSLib transition system (`mtr_iff`).  Not joined: Veil
-(4.35.0 only).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
+`Hosigraph/Lib.lean` loads them together and reads P1 as a CSLib transition system (`mtr_iff`).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
 

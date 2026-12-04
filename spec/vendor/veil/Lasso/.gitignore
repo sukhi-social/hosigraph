@@ -1,0 +1,15 @@
+/.lake
+.DS_Store
+
+# TLC scratch, recreated on every run
+Lasso/Examples/states/
+
+**/tmp/**
+*.md
+*.json
+**/benchmarks/**
+**/Benchmark/**
+*.cfg
+*.tla
+# scratch copies kept while a migration is in flight
+scratchpad/

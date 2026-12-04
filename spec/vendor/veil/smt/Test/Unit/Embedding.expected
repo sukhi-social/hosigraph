@@ -1,0 +1,95 @@
+Test/Unit/Embedding.lean:32:22: warning: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+Test/Unit/Embedding.lean:32:35: warning: Variable name `h2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+Try this:
+  [apply] smt [h2, h4, h5]
+Test/Unit/Embedding.lean:309:2: error: [poly_norm] expected a rational number, got x.7407
+Map: []
+Map: []
+goal: ∃ x, (∃ a b, x = ↑a / ↑b) ∧ ((∃ a b, x = ↑a / ↑b) → x = 0)
+
+query:
+(set-logic ALL)
+(assert (not (exists ((x Real)) (and (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (=> (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (= x 0.0))))))
+(check-sat)
+Test/Unit/Embedding.lean:317:30: error: unsolved goals
+⊢ ∃ x, (∃ a b, x = ↑a / ↑b) ∧ ((∃ a b, x = ↑a / ↑b) → x = 0)
+goal: ∃ n, f n ≥ n
+
+query:
+(set-logic ALL)
+(declare-fun f (Real) Real)
+(assert (forall ((x Real)) (=> (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (exists ((a Int)) (exists ((b Int)) (= (f x) (/ (to_real a) (to_real b))))))))
+(assert (not (exists ((x Real)) (and (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (=> (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (<= x (f x)))))))
+(check-sat)
+Test/Unit/Embedding.lean:333:42: error: unsolved goals
+f : ℚ → ℚ
+⊢ ∃ n, f n ≥ n
+goal: ∃ x n, f x n ≥ n
+
+query:
+(set-logic ALL)
+(declare-fun f (Int Real) Real)
+(assert (forall ((|a₁| Int)) (forall ((|a₂| Real)) (exists ((a Int)) (exists ((b Int)) (= (f |a₁| |a₂|) (/ (to_real a) (to_real b))))))))
+(assert (not (exists ((x Int)) (exists ((x_1 Real)) (and (exists ((a Int)) (exists ((b Int)) (= x_1 (/ (to_real a) (to_real b))))) (=> (exists ((a Int)) (exists ((b Int)) (= x_1 (/ (to_real a) (to_real b))))) (<= x_1 (f x x_1))))))))
+(check-sat)
+Test/Unit/Embedding.lean:336:52: error: unsolved goals
+f : ℤ → ℚ → ℚ
+⊢ ∃ x n, f x n ≥ n
+Test/Unit/Embedding.lean:343:2: error: [poly_norm] expected a rational number, got x.7405
+Test/Unit/Embedding.lean:349:2: error: [poly_norm] expected a rational number, got x.7393
+goal: ∃ x ≥ 0, p x
+
+query:
+(set-logic ALL)
+(declare-const x Real)
+(assert (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))))
+(declare-fun f (Real) Bool)
+(assert (f x))
+(assert (not (exists ((x Real)) (and (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (=> (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (and (<= 0.0 x) (f x)))))))
+(check-sat)
+Test/Unit/Embedding.lean:351:67: error: unsolved goals
+p : ℚ → Prop
+w : ℚ
+h : p w
+⊢ ∃ x ≥ 0, p x
+Test/Unit/Embedding.lean:355:2: error: [poly_norm] expected a rational number, got x.7380
+goal: False
+
+query:
+(set-logic ALL)
+(declare-fun f (Real Int) Real)
+(assert (forall ((x Real)) (=> (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))) (forall ((|a₂| Int)) (exists ((a Int)) (exists ((b Int)) (= (f x |a₂|) (/ (to_real a) (to_real b)))))))))
+(declare-const x Real)
+(assert (exists ((a Int)) (exists ((b Int)) (= x (/ (to_real a) (to_real b))))))
+(declare-const y Int)
+(assert (distinct (f x y) (ite (exists ((a Int)) (exists ((b Int)) (= (f (to_real y) (to_int x)) (/ (to_real a) (to_real b))))) (f (to_real y) (to_int x)) 0.0)))
+(check-sat)
+Test/Unit/Embedding.lean:357:83: error: unsolved goals
+f : ℚ → ℤ → ℚ
+x : ℚ
+y : ℤ
+h : ↑y = x
+h' : f x y ≠ f ↑y ⌊x⌋
+⊢ False
+Test/Unit/Embedding.lean:372:108: warning: Variable name `next` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _next
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+Test/Unit/Embedding.lean:373:3: warning: Variable name `st_leader` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _st_leader
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
