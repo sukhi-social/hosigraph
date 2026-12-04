@@ -9,14 +9,21 @@ the last one that passes: nothing when the keys are busy, the whole attribute wh
 Both, counted with CSLib's `TimeM` (one unit: a seek, or a step of a cursor to the next fact).  A fact is its
 place in the order (a number; the order value and the id in one); each key's facts are a run, newest first.
 
-* `highestIn_time`: `highestIn` costs at most (number of keys) + n, whatever the runs hold.
-* `highestIn_top`: and it gives the newest n: newest first, and every fact of the keys it does not give is older
-  than every one it gives.
+A key given twice is one run (Datalevin's `highestIn` takes the keys `distinct` too).
+
+* `highestIn_time`: `highestIn` costs at most (number of keys) + n, whatever the runs hold.  This is the cost in
+  this model: one seek per distinct key, and one cursor step per fact given.  It does not bound what a backend does
+  beyond that; Datalevin's `keyedSeekBody`, for one, seeks again with a larger batch when rows tied on the order
+  value are all left behind by the cursor, so it can make more seeks than this.
+* `highestIn_top`: and it gives the newest n: newest first, as many as there are up to n (`min n` of the keys'
+  facts: a short page only when the keys have fewer), and every fact of the keys it does not give is older than
+  every one it gives.
 * `walk_quiet`: walking the attribute and filtering costs at least the number of the other keys' facts newer than
   the keys' newest: with quiet keys, the whole attribute.
 -/
 import Cslib.Algorithms.Lean.TimeM
 import Mathlib.Data.List.Sort
+import Mathlib.Data.List.Dedup
 
 namespace Lib.Cost
 open Cslib.Algorithms.Lean
@@ -37,11 +44,11 @@ def merge : Nat → List (List Nat) → TimeM ℕ (List Nat)
     | none => ⟨[], 0⟩
     | some m => let r := merge n (popMax rs m); ⟨m :: r.ret, r.time + 1⟩
 
-/-- One seek for each key. -/
-def seekAll {K : Type} (idx : K → List Nat) (keys : List K) : TimeM ℕ (List (List Nat)) :=
-  ⟨keys.map idx, keys.length⟩
+/-- One seek for each key, a key given twice taken once. -/
+def seekAll {K : Type} [DecidableEq K] (idx : K → List Nat) (keys : List K) : TimeM ℕ (List (List Nat)) :=
+  ⟨keys.dedup.map idx, keys.dedup.length⟩
 
-def highestIn {K : Type} (idx : K → List Nat) (keys : List K) (n : Nat) : TimeM ℕ (List Nat) :=
+def highestIn {K : Type} [DecidableEq K] (idx : K → List Nat) (keys : List K) (n : Nat) : TimeM ℕ (List Nat) :=
   seekAll idx keys >>= merge n
 
 /-! ## The cost -/
@@ -64,14 +71,14 @@ theorem merge_length (n : Nat) (rs : List (List Nat)) : (merge n rs).ret.length 
     · simp
     · simpa using ih _
 
-/-- `highestIn` costs one seek per key and one step per fact given: at most keys + n. -/
-theorem highestIn_time {K : Type} (idx : K → List Nat) (keys : List K) (n : Nat) :
-    (highestIn idx keys n).time = keys.length + (highestIn idx keys n).ret.length ∧
+/-- `highestIn` costs one seek per distinct key and one step per fact given: at most keys + n. -/
+theorem highestIn_time {K : Type} [DecidableEq K] (idx : K → List Nat) (keys : List K) (n : Nat) :
+    (highestIn idx keys n).time = keys.dedup.length + (highestIn idx keys n).ret.length ∧
       (highestIn idx keys n).time ≤ keys.length + n := by
-  have h1 : (highestIn idx keys n).time = keys.length + (merge n (keys.map idx)).time := rfl
-  have h2 : (highestIn idx keys n).ret = (merge n (keys.map idx)).ret := rfl
+  have h1 : (highestIn idx keys n).time = keys.dedup.length + (merge n (keys.dedup.map idx)).time := rfl
+  have h2 : (highestIn idx keys n).ret = (merge n (keys.dedup.map idx)).ret := rfl
   rw [h1, h2, merge_time]
-  exact ⟨rfl, Nat.add_le_add_left (merge_length _ _) _⟩
+  exact ⟨rfl, Nat.add_le_add (List.dedup_sublist keys).length_le (merge_length _ _)⟩
 
 /-! ## What it gives -/
 
@@ -170,14 +177,31 @@ theorem merge_top (n : Nat) {rs : List (List Nat)} (hr : Runs rs) :
       · exact hle y (hperm.symm.subset (List.mem_append_right _ hy))
       · exact hrest y hy x hx
 
-/-- `highestIn` gives the newest n facts of the keys. -/
-theorem highestIn_top {K : Type} (idx : K → List Nat) (keys : List K) (n : Nat)
+/-- The merge fills the page: `n` facts, or all there are if fewer. -/
+theorem merge_length_eq (n : Nat) (rs : List (List Nat)) :
+    (merge n rs).ret.length = min n rs.flatten.length := by
+  induction n generalizing rs with
+  | zero => simp [merge]
+  | succ n ih =>
+    simp only [merge]
+    split
+    · rename_i hnone
+      rw [flatten_nil_of_heads (List.max?_eq_none_iff.1 hnone)]; simp
+    · rename_i m hm
+      have hl := (popMax_perm (List.max?_eq_some_iff.1 hm).1).length_eq
+      simp only [List.length_cons] at hl ⊢
+      rw [ih, hl]; omega
+
+/-- `highestIn` gives the newest n facts of the (distinct) keys: as many as there are up to n, newest first, and
+every fact it leaves is older than every fact it gives. -/
+theorem highestIn_top {K : Type} [DecidableEq K] (idx : K → List Nat) (keys : List K) (n : Nat)
     (hr : ∀ k ∈ keys, (idx k).Pairwise (· ≥ ·)) :
+    (highestIn idx keys n).ret.length = min n (keys.dedup.map idx).flatten.length ∧
     (highestIn idx keys n).ret.Pairwise (· ≥ ·) ∧
-      ∃ rest, (keys.map idx).flatten.Perm ((highestIn idx keys n).ret ++ rest) ∧
+      ∃ rest, (keys.dedup.map idx).flatten.Perm ((highestIn idx keys n).ret ++ rest) ∧
         ∀ y ∈ rest, ∀ x ∈ (highestIn idx keys n).ret, y ≤ x :=
-  merge_top n (rs := keys.map idx) fun r h => by
-    obtain ⟨k, hk, rfl⟩ := List.mem_map.1 h; exact hr k hk
+  ⟨merge_length_eq n _, merge_top n (rs := keys.dedup.map idx) fun r h => by
+    obtain ⟨k, hk, rfl⟩ := List.mem_map.1 h; exact hr k (List.mem_dedup.1 hk)⟩
 
 /-! ## Walking the attribute and filtering -/
 
