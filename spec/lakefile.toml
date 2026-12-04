@@ -1,5 +1,5 @@
 name = "hosigraph-spec"
-defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphGhost", "HosigraphLibs"]
+defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphGhost", "HosigraphPrivacy", "HosigraphLibs"]
 
 [[require]]
 name = "mathlib"
@@ -52,6 +52,11 @@ roots = ["Hosigraph.Protocol"]
 [[lean_lib]]
 name = "HosigraphGhost"
 roots = ["Hosigraph.Ghost"]
+
+# SampCert: counts published with differential privacy (Hosigraph/Privacy).
+[[lean_lib]]
+name = "HosigraphPrivacy"
+roots = ["Hosigraph.Privacy"]
 
 # Every library loaded together with the model (Hosigraph/Libs.lean).
 [[lean_lib]]

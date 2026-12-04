@@ -19,10 +19,10 @@ monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in 
   Building it downloads the cvc5 1.3.2 release and compiles a C++ binding with `clang -stdlib=libc++`, so the
   libc++ headers must be installed (`libc++-dev` on Debian and Ubuntu).
 
-Five libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
+Six libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
 CSLib transition system, `mtr_iff`), `HosigraphViews` (views as DBSP streams, `Hosigraph/Views`),
 `HosigraphProtocol` (protocols checked with Veil, `Hosigraph/Protocol`), `HosigraphGhost` (Iris,
-`Hosigraph/Ghost`), and `HosigraphLibs`
+`Hosigraph/Ghost`), `HosigraphPrivacy` (SampCert, `Hosigraph/Privacy`), and `HosigraphLibs`
 (`Hosigraph/Libs.lean`: every library loaded together with the model).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
@@ -100,6 +100,15 @@ the same protocol with one step taken out, and a trace that breaks it.
 | `Ghost/Prefix` | P1 as Iris's `MaxPrefixList` resource: the history, and a reader's snapshot as a piece of it | `seen_included`: a snapshot is included exactly when it is a prefix; `snapshots_agree`: two snapshots are valid together exactly when one is a prefix of the other (one past, never two); `history_absorbs`; `write_update`: an append is a local update, and every snapshot survives it (`seen_stays`); `cut_consistent`: Hole 1's reader cut, from the resource's side |
 | `Ghost/Publish` | khana-rkt-main's published view, read without the lock: in HeapLang, one location holding how many events the view has folded; the writer publishes with a CAS (`Counter.incr`), a reader loads it (`Counter.read`) | `readTwice_spec` (Iris, with the monotone counter's invariant): a reader that reads twice, with writers beside it, never sees the view go back; `publish_spec`; `view_extends`: so the two views it folds are cuts of one history, the second at or after the first |
 | `Ghost/PublishView` | the location holds the view itself (`view n`); one writer, owning the whole of a fractional counter (so it knows the published count exactly), publishes `writeMany` of `k` events with one store; readers load without a lock | `publish_spec`, `readView_spec` (Iris): a reader gets `view n` for a commit point `n`, at or after any it knew: never part of a `writeMany`, never back; `read_is_batch_cut`: with the batches' ends as commit points, a reader's view is the history cut at the end of a whole batch |
+
+## Counts published (`Hosigraph/Privacy`, SampCert)
+
+SampCert's neighbouring databases (one element added or taken away) are "this account is there" and "this account
+was erased" (`EraseOwnedBy`).
+
+| module | what | what is proved |
+|---|---|---|
+| `Privacy/Count` | counts sukhi might publish, noised with SampCert's Laplace mechanism | `accountCount_dp`: how many accounts satisfy a property (sensitivity 1) is `ε`-DP; `total_unbounded`: how many facts (posts) has no sensitivity as it is; `clippedTotal_dp`: counting at most `B` from each account, it is `ε`-DP with `Δ = B` |
 
 ## The model it came from
 
