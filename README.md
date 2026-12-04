@@ -133,7 +133,7 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 
 - [x] Phase 1: events, chunks, the khana, restart-safe
 - [x] Phase 2, first half: the filter, and reading a chunk by ranges
-- [x] A C interface, `libhosi`, written by [setu](docs/guide.md#from-other-languages-setu-hosigraph-abi) (seen working on macOS only)
+- [x] A C interface, `libhosi`, written by [setu](docs/guide.md#from-other-languages-setu-hosigraph-abi) (seen working on macOS and Linux; not yet on Windows)
 - [x] `hosigraph stdio`: the same operations over stdin and stdout, one line each, EDN or (`--json`) JSON ([guide](docs/guide.md#hosigraph-stdio))
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir

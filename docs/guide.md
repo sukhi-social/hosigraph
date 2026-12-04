@@ -426,7 +426,7 @@ What hosigraph does with it:
 
 ## Where "now" lives
 
-The khana is a Datalevin database. There are two ways to reach it. (A third, `KhanaDtlv`, which ran `dtlv exec` and started a process for each operation, was removed; the numbers measured with it are kept in "Measurements", marked `dtlv exec` (removed). Use `KhanaDtlvRepl` with the same `dtlv` file; the files are the same, so nothing has to be migrated.)
+Most often the khana is a Datalevin database, and there are two ways to reach it. A third khana, khana-rkt, lives inside the process: [below](#khana-rkt-inside-the-process-khanaracket-experimental). (A third, `KhanaDtlv`, which ran `dtlv exec` and started a process for each operation, was removed; the numbers measured with it are kept in "Measurements", marked `dtlv exec` (removed). Use `KhanaDtlvRepl` with the same `dtlv` file; the files are the same, so nothing has to be migrated.)
 
 | | `KhanaDatalevinJvm java jar` (default) | `KhanaDtlvRepl path` |
 |---|---|---|
@@ -982,14 +982,14 @@ cabal test setu:spec hosigraph-abi:spec
 `erase`, `clean` and `freeze` are in the description, so the door has them (see "Erase, clean and freeze").
 The ctypes conformance does not call them (it uses a fake database); the Haskell tests do, through the dispatcher, over a real hosigraph.
 
-What has been seen working: the Haskell tests above, and the ctypes conformance on macOS (arm64; the Haskell tests also pass on GHC 9.10.3). What has not:
+What has been seen working: the Haskell tests above, and the ctypes conformance, on macOS (arm64) and in CI on Linux (job `abi`; and `libhosi.yml`, on the bundles for x86_64-linux, aarch64-linux and aarch64-darwin).
+`hosigraph-abi:spec` runs the operations against a real database when `HOSIGRAPH_DTLV` (or `HOSIGRAPH_DATALEVIN_JAR` and `HOSIGRAPH_JAVA`) is set, as CI does with the JVM; without one they are skipped, with a line saying so.
+A host that is not Python has run too: Elixir, in ecto_hosi's tests on a real libhosi (job `ecto`; with khana-rkt inside libhosi, job `rkt-abi`). What has not, or what to know:
 
-* The operations against a real database. `hosigraph-abi:spec` runs them when `HOSIGRAPH_DTLV` (or `HOSIGRAPH_DATALEVIN_JAR` and `HOSIGRAPH_JAVA`) is set,
-  as in CI; without one they are skipped, with a line saying so.
-* Linux. CI has a separate job for it (`abi`), allowed to fail until it has passed once.
-* A host that is not Python. The runtime cannot be started again after `hosi_runtime_shutdown` (GHC's RTS refuses), and signal handlers are never installed
+* Windows. `libhosi.yml` has a leg for it, allowed to fail; it has not passed yet.
+* The runtime cannot be started again after `hosi_runtime_shutdown` (GHC's RTS refuses), and signal handlers are never installed
   (`--install-signal-handlers=no`), so Ctrl-C stays with the host.
-* Shipping. The dylib names GHC's libraries by absolute path; a copy for someone else's machine needs them gathered with it.
+* Shipping. The library names GHC's libraries by absolute path, so a copy for someone else's machine needs them gathered with it: `hosigraph-ex/scripts/bundle-libhosi.sh` does that, and `libhosi.yml` makes and tries such bundles.
 
 ## Errors
 
@@ -1018,7 +1018,7 @@ On writes, a khana backend that dies, cannot start, or stays silent is now `Khan
 * The query parser refuses aggregates such as `distinct` or `(max 2 ?x)` before they reach Datalevin, so no backend can send them.
 * NaN and ±Infinity have no EDN form, so hosigraph refuses to write them.
 * The order of rows is not guaranteed (a Datalevin answer is a set), **unless the query has `:order-by`** (see "Order and cut"). Sort the rows before you compare them otherwise.
-* Tested only with Datalevin 1.2.10 on macOS arm64 (JVM: Temurin 21). Its numbers (calls, opens, memory) are in "Measurements", for one machine.
+* Tested with Datalevin 1.2.10 in a JVM (Temurin 21) on macOS arm64 and, in CI, on Linux x86_64; and with the native `dtlv` 1.2.11 on Linux x86_64 (job `dtlv`). The numbers (calls, opens, memory) in "Measurements" are from one machine.
 * **One opener at a time.** A world (a directory) is open in one place at a time: the first `openHosi` takes a lock (`events/lock`, `flock(2)`) and keeps it until `closeHosi`;
   a second one, in this process or in another, stops with `WorldBusy` before it touches anything.
   The lock is let go when the process dies, however it dies; a `lock` file left behind means nothing.
@@ -1074,7 +1074,7 @@ One exception: `Hosigraph.Internal.Events` **used alone** (no khana) is promised
 The rest of that module (erase, freeze, rewrite, access stamps, the pieces the khana folds from) is the inside of `Hosigraph`.
 Whoever uses the events alone owns "now": there is no khana to keep in step with them.
 
-The C door (`hosigraph-abi`, `libhosi`) is not covered here. It was seen working on macOS only, and it has its own documents.
+The C door (`hosigraph-abi`, `libhosi`) is not covered here. It has been seen working on macOS and Linux (see "From other languages"), and it has its own documents.
 
 ### Not in 0.3
 
@@ -1202,7 +1202,7 @@ an ID past the last block takes none. The MPHF way and the block way give the sa
   The choice between PtrHash, PTHash, and RecSplit is open.
 * `takka/` exports the types (`Value`, `Schema`, …), EDN, and the Datalog and pull syntax (`Takka.Types`, `Takka.Edn`, `Takka.Syntax`).
   hosigraph needs these to write to Datalevin and to read its answers back.
-* **There is no in-process khana.** The khana is Datalevin, through `dtlv` (a process for each operation, or one `dtlv repl`) or a JVM.
+* **The in-process khana is experimental.** The khana is Datalevin, through one `dtlv repl` or a JVM, or khana-rkt inside the process (`KhanaRacket`, experimental; no `fulltext` yet).
   If Datalevin gets a native core of its own, it would be a new backend next to the ones above.
 * The license is the Blue Oak Model License 1.0.0 (see [`LICENSE`](../LICENSE) and [`dependency-licenses.md`](dependency-licenses.md)).
 

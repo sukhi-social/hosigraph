@@ -2,7 +2,7 @@
 
 | What you need | Haskell | Elixir |
 | --- | --- | --- |
-| Entities whose IDs you know | `getEntities` for internal IDs, `getEntitiesByPrimaryId` for configured public IDs | `Hosi.get_entities` with IDs or `[:lookup, attr, value]` references |
+| Entities whose IDs you know | `getEntities` with public IDs (`getEntitiesByPrimaryId` in `Hosigraph.Internal.Raw` for numeric ones and migration) | `Hosi.get_entities` with IDs or `[:lookup, attr, value]` references |
 | A join, filter, aggregation, or custom projection | `query` or `queryCells` for pull results | `Hosi.query` or `Hosi.query_cells` for pull results |
 | The largest values of an attribute, a page at a time | `indexPage` with `ByAttribute` | `Hosi.index_page` with `{:attribute, attr}` |
 | The largest values across a set of keys | `indexPage` with `ByKeys` | `Hosi.index_page` with `{:keys, tuple_attr, keys}` |

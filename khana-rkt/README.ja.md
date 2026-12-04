@@ -277,10 +277,10 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 
 ## まだないもの
 
-* **hosigraph とのつなぎ**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。
+* **hosigraph とのつなぎのまわり**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。まだないのは、次のところです。
   * `fulltext` はまだ受けません。
   * 問いとスキャンは読み手が読みます。書き込みと、一点の読み(エンティティ、lookup など)は、Racket のスレッドで一つずつです(`docs/guide.md` の「How it runs」と「Speed」)。
-  * libhosi(C ABI)には、`-fPIC` で作った Racket となら入ります(`:khana [:racket DIR]`。下の「持ち運べる形」)。Ubuntu の `libracketcs.a` は位置独立でないので入りません。Linux(x86_64)でしか試していません。
+  * libhosi(C ABI)には、`-fPIC` で作った Racket となら入ります(`:khana [:racket DIR]`。上の「持ち運べる形」)。Ubuntu の `libracketcs.a` は位置独立でないので入りません。Linux(x86_64)でしか試していません。
 * **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません。GC を測ると、C のホストからの読みでは時間の 2% ほどで、主な原因ではありませんでした。短い読みでは、頼みと答えの受け渡し(place の間の写しと、眠っているスレッドを起こす待ち)がほとんどです。
 * **Matrix の state resolution**:上に書いたとおり、時刻での近似です。

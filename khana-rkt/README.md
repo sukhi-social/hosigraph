@@ -277,7 +277,7 @@ There is one place where it differs on purpose: `_` in a rule call means "anythi
 
 ## Not yet
 
-* **The link to hosigraph**: it runs as a khana inside the process, as hosigraph's `KhanaRacket` (the 67 tests that every backend runs pass).
+* **Around the link to hosigraph**: it runs as a khana inside the process, as hosigraph's `KhanaRacket` (the 67 tests that every backend runs pass). What is not there yet:
   * `fulltext` is not taken yet.
   * Questions and scans are read by the readers. Writes, and point reads (an entity, a lookup, …), are one at a time on Racket's thread (`docs/guide.md`, "How it runs" and "Speed").
   * It goes into libhosi (the C ABI) with a Racket built with `-fPIC` (`:khana [:racket DIR]`; "A form you can carry", above). Ubuntu's `libracketcs.a` is not position-independent, so it does not go in. Tried on Linux (x86_64) only.

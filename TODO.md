@@ -24,7 +24,7 @@ This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi
 * **How strongly to say "embedded".** The khana needs a program outside the process. The README and the guide say it plainly: embedded, and it brings Datalevin along **(a)**.
   The other way **(b)** is a khana inside the process. That work has started: khana-rkt (`KhanaRacket`, and inside libhosi with `:khana [:racket DIR]`) holds the whole database in the host's process, with no other program. It is experimental, and has no `fulltext` yet. The README now names it as a third way, beside (a).
   Still to decide: whether 0.3 promises (a) only and calls khana-rkt experimental, or waits until (b) can be promised too. If the first users are sukhi and tacchaka-matrix, (a) probably promises enough; that is a guess, not something asked.
-* **The C door.** `libhosi` was seen working on macOS only, and has its own version. Does the library's promise cover it, or not yet?
+* **The C door.** `libhosi` has been seen working on macOS and Linux (in CI: the conformance, and ecto_hosi on a real libhosi), not on Windows, and has its own version. Does the library's promise cover it, or not yet?
 * **Which attributes mean "owned by" in sukhi.** They are an argument of each `EraseOwnedBy`, so hosigraph needs no setting; a separate S3 object for each owner, and a dictionary for the cold data, are proposed in the S3 plan and not built.
 * **Asked in their own place:** where the comparison with PostgreSQL lives, and the rest of its setup ([Compare cases](#compare-cases-in-postgresql-and-in-hosigraph-and-write-down-how-to-design-the-query-and-the-data)); whether a chunk stays on the local disk after a verified upload ([S3, item 5](#5-upload)).
 
