@@ -60,4 +60,4 @@ The C++ interop in jank is the interesting part for hosigraph: a khana in the sa
 It is in Racket, which embeds in a C (so a Haskell) process through `libracketcs`; `khana-rkt/embed/` does that from C, 56 to 74 µs a query (two runs).
 It speaks the Datomic-style query language hosigraph's hosts already write, gives new entities UUIDv7 ids, and carries vocabularies for ActivityPub and Matrix (schema, rules, JSON in).
 It is tuned for the fixed shapes an SNS asks all day (a timeline, the next page, a lookup by IRI).
-It is not wired into hosigraph yet: the fold of events into it, reading the tail log over it, and the Haskell FFI are still to come.
+It is wired into hosigraph as `KhanaRacket` (see "khana-rkt inside the process" in [the guide](guide.md)), and the plan to make it the main khana is [khana-rkt-main.md](khana-rkt-main.md).
