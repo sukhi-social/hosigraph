@@ -10,3 +10,5 @@ import DBSP.Aggregation
 import DBSP.StreamElim
 import DBSP.Ordering
 import DBSP.Recursive
+import DBSP.RelationalExample
+import DBSP.RecursiveExample

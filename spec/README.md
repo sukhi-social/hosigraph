@@ -7,11 +7,16 @@ checked.  Every theorem proved, no `sorry` (only Lean's standard axioms).
     lake build            # Lean 4.36.0, Mathlib v4.36.0, CSLib v4.36.0, Iris (lake fetches them; `lake exe cache get`)
 
 Libraries.  Lean 4 keeps no compatibility between versions: every library must be on the same Lean and the same
-Mathlib.  On 4.36.0 these agree and are required: Mathlib, CSLib (transition systems, bisimulation, CCS, Kleene
-algebra, a cost monad `TimeM`) and Iris (concurrent separation logic).  `Hosigraph/Lib.lean` loads them together
-and reads P1 as a CSLib transition system (`mtr_iff`).  Not joined, for want of a matching version: Veil (4.35.0
-only), SampCert (4.34.1), the DBSP formalization (Lean 3).  VCVio is on 4.36.0 and would join, but is large and
-about cryptography; it is left out.
+Mathlib.  On 4.36.0 these are required: Mathlib, CSLib (transition systems, bisimulation, CCS, Kleene algebra, a cost
+monad `TimeM`), Iris (concurrent separation logic), and two vendored ports in `vendor/`:
+
+- `vendor/SampCert`: SampCert (verified differential privacy and samplers, Apache-2.0), moved from Lean 4.34.1 to
+  4.36.0 with proof-only repairs (`vendor/SampCert/VENDORED.md`).
+- `vendor/DBSP`: the DBSP theory (streams, incrementalisation, Z-sets, relational and recursive queries, BSD-2),
+  ported from Lean 3 by hand, every file, examples included (`vendor/DBSP/VENDORED.md`).
+
+`Hosigraph/Lib.lean` loads them together and reads P1 as a CSLib transition system (`mtr_iff`).  Not joined: Veil
+(4.35.0 only).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
 
