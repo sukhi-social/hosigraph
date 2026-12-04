@@ -23,20 +23,45 @@
 ;; one queue for every reader: a list in a box (pushed and taken with box-cas!, no lock), and a semaphore that
 ;; counts what is in it.  Taken newest first; under load that is unfair, and a reader takes the oldest when it
 ;; can (reverse a short list): see take!.
+;;
+;; The semaphore is the system's (POSIX), not Racket's.  A parallel thread that waits in Racket's sync is woken by
+;; the scheduler of its place, which runs on the place's main thread; in a C host that thread sleeps in C between
+;; calls, so a reader waiting on a Racket semaphore is never woken (seen: every reader parked, the caller waiting
+;; for an answer for ever).  A wait on the system's semaphore is woken by the system.  It is a #:blocking? call,
+;; so the thread is deactivated while it waits, and does not hold up a collection.
 (define queue (box '()))
-(define items (make-semaphore 0))
+
+(define libc (ffi-lib #f))
+(define-cstruct _timespec ([sec _long] [nsec _long]))
+(define sem-init (get-ffi-obj "sem_init" libc (_fun _pointer _int _uint -> _int)))
+(define sem-post (get-ffi-obj "sem_post" libc (_fun _pointer -> _int)))
+(define sem-timedwait (get-ffi-obj "sem_timedwait" libc (_fun #:blocking? #t _pointer _timespec-pointer -> _int)))
+(define clock-gettime (get-ffi-obj "clock_gettime" libc (_fun _int _timespec-pointer -> _int)))
+(define items (let ([p (malloc 64 'raw)]) (sem-init p 0 0) p))   ; sem_t is 32 bytes on Linux x86_64 and arm64
+
+;; wait for an item for at most `seconds` (#f: a long while): #t when one was taken from the count
+(define (wait-item seconds)
+  (define ts (make-timespec 0 0))
+  (clock-gettime 0 ts)                                ; CLOCK_REALTIME, as sem_timedwait wants
+  (define ns (+ (* (timespec-sec ts) 1000000000) (timespec-nsec ts)
+                (inexact->exact (round (* 1e9 (or seconds 1.0))))))
+  (set-timespec-sec! ts (quotient ns 1000000000))
+  (set-timespec-nsec! ts (remainder ns 1000000000))
+  (zero? (sem-timedwait items ts)))
 
 (define (push! m)
   (let loop ()
     (define q (unbox queue))
     (unless (box-cas! queue q (cons m q)) (loop)))
-  (semaphore-post items))
+  (sem-post items))
 
-;; called after a successful semaphore-wait: there is at least one item
+;; the oldest request, or #f when another reader took the last one first (the count has more posts than
+;; requests: a close wakes every reader)
 (define (take!)
   (let loop ()
     (define q (unbox queue))
     (cond
+      [(null? q) #f]
       [(null? (cdr q)) (if (box-cas! queue q '()) (car q) (loop))]
       [else
        ;; the oldest: the last of the list
@@ -68,34 +93,41 @@
 (define readers-lock (make-semaphore 1))
 (define (thread-reader-count) (length readers))
 
-(define (reader)
-  ;; views: handle -> (cons view head); this thread's own
-  (define (drop-view! views h)
-    (define vh (hash-ref views h #f))
-    (when vh (with-handlers ([exn:fail? void]) (close-db (car vh))))
-    (hash-remove views h))
-  (define (drop-stale views)
-    (for/fold ([views views]) ([(h vh) (in-hash views)])
-      (define head (cdr vh))
-      (if (or (fx= (fxvector-ref head 1) 1) (not (fx= (fxvector-ref head 0) (db-max-tx (car vh)))))
-          (drop-view! views h)
-          views)))
-  (define (drop-all views)
-    (for ([vh (in-hash-values views)]) (with-handlers ([exn:fail? void]) (close-db (car vh))))
-    (hasheqv))
-  (define mail (thread-receive-evt))
+;; views: handle -> (cons view head), each reader's own
+(define (drop-view! views h)
+  (define vh (hash-ref views h #f))
+  (when vh (with-handlers ([exn:fail? void]) (close-db (car vh))))
+  (hash-remove views h))
+(define (drop-stale views)
+  (for/fold ([views views]) ([(h vh) (in-hash views)])
+    (define head (cdr vh))
+    (if (or (fx= (fxvector-ref head 1) 1) (not (fx= (fxvector-ref head 0) (db-max-tx (car vh)))))
+        (drop-view! views h)
+        views)))
+(define (drop-all views)
+  (for ([vh (in-hash-values views)]) (with-handlers ([exn:fail? void]) (close-db (car vh))))
+  (hasheqv))
+
+(define (reader started)
+  ;; running on an OS thread of the pool: from here on, this thread waits only in the system's waits (see the
+  ;; queue), and does not need the scheduler of the place
+  (semaphore-post started)
   (let loop ([views (hasheqv)] [idle 0])
-    (define e (if (zero? (hash-count views)) (sync items mail) (sync/timeout tick items mail)))
+    ;; mail first: (vector 'drop h ack) asks to let the view of khana h go (a close; it also posts the system
+    ;; semaphore once for each reader, to wake them)
+    (define mail (thread-try-receive))
+    (define got? (and (not mail) (wait-item (if (zero? (hash-count views)) #f tick))))
     (cond
-      [(not e) (if (>= (add1 idle) idle-ticks) (loop (drop-all views) 0) (loop (drop-stale views) (add1 idle)))]
-      [(eq? e mail)
-       ;; (vector 'drop h ack): let the view of khana h go
-       (define m (thread-receive))
-       (define views2 (drop-view! views (vector-ref m 1)))
-       (semaphore-post (vector-ref m 2))
+      [mail
+       (define views2 (drop-view! views (vector-ref mail 1)))
+       (semaphore-post (vector-ref mail 2))
        (loop views2 idle)]
-      [else
-       (define m (take!))
+      [(not got?) (if (>= (add1 idle) idle-ticks) (loop (drop-all views) 0) (loop (drop-stale views) (add1 idle)))]
+      [(take!) => (lambda (m) (loop (answer-one! views m) 0))]
+      [else (loop views idle)])))   ; a wake-up from a close, or another reader was first
+
+(define (answer-one! views m)
+  (let ()
        (define where (vector-ref m 0))
        (define h (vector-ref where 0))
        (define head (vector-ref where 3))
@@ -120,14 +152,38 @@
        (deliver/always (vector-ref m 2) (vector-ref m 3) bytes)
        ;; answered: the close may go on when this was the last
        (let dec () (define n (unbox inflight)) (unless (box-cas! inflight n (sub1 n)) (dec)))
-       (loop (drop-stale views2) 0)])))
+       (drop-stale views2)))
+
+;; (experiment) KHANA_TRIP=bytes: how much is allocated between collections, and KHANA_GC_LOG=1: count them
+(require ffi/unsafe/vm)
+(let ([t (string->number (or (getenv "KHANA_TRIP") ""))]) (when t (vm-eval `(collect-trip-bytes ,(string->number t)))))
+(when (getenv "KHANA_GC_LOG")
+  (define r (make-log-receiver (current-logger) 'debug 'GC))
+  (define n (box 0)) (define ms (box 0.0)) (define worst (box 0.0))
+  (void (thread (lambda () (let loop ()
+                             (define v (sync r))
+                             (define d (vector-ref v 2))
+                             (when (gc-info? d)
+                               (define t (- (gc-info-end-time d) (gc-info-start-time d)))
+                               (set-box! n (add1 (unbox n))) (set-box! ms (+ (unbox ms) t)) (set-box! worst (max (unbox worst) t)))
+                             (loop)))))
+  (void (plumber-add-flush! (current-plumber)
+                            (lambda (_) (eprintf "GC: ~a collections, ~a ms, the longest ~a ms\n" (unbox n) (unbox ms) (unbox worst))))))
+(struct gc-info (mode pre-amount pre-admin-amount code-amount post-amount post-admin-amount
+                      start-process-time end-process-time start-time end-time) #:prefab)
 
 (define (start-thread-readers! n)
   (call-with-semaphore readers-lock
     (lambda ()
       (unless pool (set! pool (make-parallel-thread-pool n)))
-      (for ([_ (in-range (- n (length readers)))])
-        (set! readers (cons (thread reader #:pool pool) readers))))))
+      ;; A new parallel thread is put on an OS thread of the pool by the place's scheduler, which runs only while
+      ;; the main thread runs Racket.  In a C host that is during a call, not between calls: so wait here, in the
+      ;; call, until every new reader runs (seen otherwise: the readers never start, and nothing is answered).
+      (define started (make-semaphore 0))
+      (define k (- n (length readers)))
+      (for ([_ (in-range k)])
+        (set! readers (cons (thread (lambda () (reader started)) #:pool pool) readers)))
+      (for ([_ (in-range k)]) (semaphore-wait started)))))
 
 ;; where: (vector handle store-address path head inflight); inflight: a box counting what is not answered yet
 (define (thread-readers-send! where job reply tag)
@@ -142,5 +198,5 @@
   (fxvector-set! head 1 1)
   (define ack (make-semaphore 0))
   (define rs (call-with-semaphore readers-lock (lambda () readers)))
-  (for ([r (in-list rs)]) (thread-send r (vector 'drop h ack)))
+  (for ([r (in-list rs)]) (thread-send r (vector 'drop h ack)) (sem-post items))
   (for ([_ (in-list rs)]) (semaphore-wait ack)))
