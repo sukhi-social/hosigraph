@@ -19,9 +19,10 @@ monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in 
   Building it downloads the cvc5 1.3.2 release and compiles a C++ binding with `clang -stdlib=libc++`, so the
   libc++ headers must be installed (`libc++-dev` on Debian and Ubuntu).
 
-Three libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
-CSLib transition system, `mtr_iff`), `HosigraphViews` (views as DBSP streams, `Hosigraph/Views`), and
-`HosigraphLibs` (`Hosigraph/Libs.lean`: every library loaded together with the model).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
+Four libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
+CSLib transition system, `mtr_iff`), `HosigraphViews` (views as DBSP streams, `Hosigraph/Views`),
+`HosigraphProtocol` (protocols checked with Veil, `Hosigraph/Protocol`), and `HosigraphLibs`
+(`Hosigraph/Libs.lean`: every library loaded together with the model).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
 
@@ -69,6 +70,16 @@ read st * hosiS.of r`.  That is the one law to test it against; every theorem of
 | module | what it is | what it proves |
 |---|---|---|
 | `Views/Delta` | the khana as a Z-set (weight 1 on each fact that holds), and a write's change to it (`delta`: +1, −1; a one-valued create can change two facts, a create of a fact that holds changes none) | `zfold_rep`, `zfold_is_set`: it is Spec's fold; `khana_integral`: the khana over time is DBSP's integral of its changes; `delta_local`, `deltas_abs_le_one`: a change touches one (entity, attribute), by at most 1; `maintained`: a linear, time-invariant view is kept by applying it to each change; `attr_count_maintained`: a count, kept write by write; `lww_zset`: Impl's khana agrees |
+
+## Protocols (`Hosigraph/Protocol`, Veil)
+
+Each is a transition system in Veil: model-checked on a small instance, its invariants proved for every instance
+through SMT with the proofs reconstructed in Lean (`veil.smt.trust false`), and, to show the check is not empty,
+the same protocol with one step taken out, and a trace that breaks it.
+
+| module | the protocol | what is checked |
+|---|---|---|
+| `Protocol/ReadView` | khana-rkt-main's read of the past from another process (manifest, khana snapshot, tail with a restart after a seal, chunks), beside a writer that appends, folds, cuts back a refused record and seals | `one_cut`: a finished read holds exactly 1..F, the cut of the khana it took (model check: 4,512 states; invariants proved); `ReadViewNoRetry.gap_without_restart`: without the restart, a seal between the manifest and the tail leaves a record out |
 
 ## The model it came from
 

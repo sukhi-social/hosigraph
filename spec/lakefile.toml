@@ -1,5 +1,5 @@
 name = "hosigraph-spec"
-defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphLibs"]
+defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphLibs"]
 
 [[require]]
 name = "mathlib"
@@ -42,6 +42,11 @@ name = "Hosigraph"
 [[lean_lib]]
 name = "HosigraphViews"
 roots = ["Hosigraph.Views"]
+
+# Protocols checked with Veil (Hosigraph/Protocol): model checking, and invariants proved through SMT.
+[[lean_lib]]
+name = "HosigraphProtocol"
+roots = ["Hosigraph.Protocol"]
 
 # Every library loaded together with the model (Hosigraph/Libs.lean).
 [[lean_lib]]
