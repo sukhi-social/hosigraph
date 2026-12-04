@@ -17,6 +17,7 @@ This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi
 * [Backfill: live serving](#backfill-live-serving)
 * [Compare cases in PostgreSQL and in hosigraph, and write down how to design the query and the data](#compare-cases-in-postgresql-and-in-hosigraph-and-write-down-how-to-design-the-query-and-the-data)
 * [S3, against RustFS](#s3-against-rustfs)
+* [Erase after the cold archive](#erase-after-the-cold-archive)
 * [Not built, no plan](#not-built-no-plan)
 
 ## Open for nyanrus
@@ -240,6 +241,35 @@ README: how to configure the store; how to start RustFS for the tests. `docs/des
 * Erase and bucket versioning: the design document says an Erase is complete only after the old versions are deleted too (line 123 of the design document). Check what RustFS does with versioning then.
 * Freezing / cold chunks, garbage collection of remote chunks, lifecycle rules.
 * Expanding RustFS: a single-node single-drive deployment cannot be grown in place (its docs say so). Not our problem for tests; it matters for a real deployment.
+
+## Erase after the cold archive
+
+**Why.** Erase is planned for local chunks (an erase record at once, the rewrite in `clean`). Nothing yet says how a part of a chunk is erased once the chunk is cold, or in S3: the rewrite of a remote chunk, its old versions, an upload that runs while the erase does, a reader in the middle of a range read, a thawed copy, and the dictionary proposed for cold data.
+
+**Two promises, not one.**
+
+* **A small erase** (a post, a few IDs): gone from every answer at once (the erase record, as now); gone from the files within a time *T* (30 days, say), not at once. Lazy, like the compaction of tombstones in an LSM tree: each chunk counts its erased share and the age of its oldest erase not yet applied, and is rewritten when the share is worth it, or when *T* is near. One rewrite pays for many erases. `clean` reports what is still waiting, and by when. Without *T*, "lazy" has no bound, and the promise is empty.
+* **An account** (`EraseOwnedBy`): done properly, as a job of its own that a crash does not lose (its progress in the manifest): the erase record; the account's IDs, from an index from owner to IDs (scanning the Create chunks, as now, would fetch every cold chunk from S3); every chunk that holds them rewritten, local and remote; the dictionary, if there is one; thawed copies and the khana (Datalevin keeps retracted bytes: a compacted copy); old objects and their versions deleted, after the pins; then a check, and a report of what is gone and what is left (IDs as traces, other people's pointers, backups).
+
+**What the rewrite of a remote chunk needs** (found while modelling S3 in `spec/Hosigraph/Protocol/S3.lean`; not yet modelled with erase):
+
+* A new key for each rewrite (the sha256 in the key, say). Overwriting one key lets a reader that reads in several range GETs get pieces of two objects; `If-Match` on the ETag is the other way.
+* An upload of the content from before the erase must not commit after it: the commit checks the erase generation, as the seal outside the lock does (`spec/Hosigraph/Protocol/SealOutside.lean`).
+* The upload's intent in the manifest before the put, so the orphan cleaner does not take an uploaded, not yet committed object (`S3NoIntent` in the same file).
+* Old objects deleted only when no pin holds them, as for local files.
+
+**Crypto-shredding: a complement, not the main way.** Each account's *content* (the text of posts, a profile; not IDs, times or who-points-at-whom) encrypted with a key of its own; erasing the account destroys the key. Where hosigraph can rewrite, it still deletes for real; the key covers what it cannot rewrite: S3's old versions, backups, a frozen archive ("put beyond use"). The promise says three things apart: what is gone from the files, what is unreadable because the key is gone, and what stays (IDs as traces, pointers).
+Its legal standing, read on 2026-12-04, not advice: no regulator was found to approve it in so many words. Under the GDPR, encrypted data is personal data while the key exists; the CJEU's EDPS v SRB (C-413/23 P, 2025-09-04) leaves room to argue that ciphertext nobody can decrypt is not, and the EDPB is revising its guidance after it. The UK ICO accepts "beyond use" for backups. Japan's guideline (通則編) is remembered to count "making the data unusable, including no longer identifying the person" as 消去; check the text of the current edition.
+
+**Later (for nyanrus):**
+
+* **Where the keys live**: a local file beside the world, a KMS, the operating system's store; and how they are backed up without the backup defeating the shredding (a key copied into a backup, a KMS replica, a log).
+* Keys per account, not derived from a master key (destroying a derived key destroys nothing); rotation; what happens when a key is lost (the content is lost too).
+* Exactly what is encrypted, and what that costs: a dictionary shared across accounts and compression do not work on ciphertext.
+* *T* for small erases, and whether it is the caller's setting.
+* The owner index, or a separate S3 object for each owner (proposed in the S3 plan): the second makes an account's erase a delete of a few objects, and makes a month's scan many small reads.
+* Which law applies to sukhi (Japan only, or users in the EU too), and a lawyer's or DPO's reading before the promise is written for users.
+* In the spec: *T* as a deadline (a Veil model with a clock), the account job (never reports "done" while a copy is left, survives a crash anywhere), and the rewrite of a remote chunk with the points above, each shown needed by a broken variant.
 
 ## Not built, no plan
 
