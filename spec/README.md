@@ -77,5 +77,21 @@ filled in the code, each on its own; one is waiting.
 | hole | its shape | what holds for any filler | filled by | waiting |
 |---|---|---|---|---|
 | `Fold` (1) | a state, a start, a step | the `folded` invariant, the uncertain write, `catchUp_truth`, the reader's `cut_consistent`, once; two fillers are one (`prod_run`) | the khana, the registry | a words/full-text index, counts: anything kept ready beside the khana, in its transaction |
-| `Summary` (2) | each event to a monoid, multiplied | cut the events anywhere and multiply the pieces (`run_flatten`: what sealing is); every summary is a fold; commutative: any order (`run_perm`, `run_reverse`) | which entities a chunk speaks of (`seen`, what the chunk filter approximates); Backfill.hs's newest-first fold relies on this shape without saying so | **the khana itself**, as last-writer-wins by seq (a semilattice): then rebuilt in parallel, chunk by chunk, region by region, and two worlds merged |
+| `Summary` (2) | each event to a monoid, multiplied | cut the events anywhere and multiply the pieces (`run_flatten`: what sealing is); every summary is a fold; commutative: any order (`run_perm`, `run_reverse`) | which entities a chunk speaks of (`seen`, what the chunk filter approximates); Backfill.hs's newest-first fold relies on this shape without saying so | filled since: **the khana itself** (`Lww`, below) |
 | `Mask` (3) | the world as two things that only grow: the log, and the erased ids (Erase.hs's `EraseSet`) | no step shrinks it; a reader's cut is (F, the erase set it read), and is consistent with no generation (`cut_consistent`); a newer erase set only takes away (`later_sublist`) | Erase.hs (the set), readers asking it first | the generation, then needed only for files rewritten in the clean-up, not for the logic |
+
+### The khana, filling Hole 2 (`Hosigraph/Hole/Lww.lean`)
+
+The khana as last-writer-wins.  Per fact (e, a, v) it keeps two numbers, each only ever raised: the stamp of its
+last event (2·seq + 1 for a create, 2·seq for a delete) and the seq of its last create.  Two such khanas join by
+the larger of each: a commutative monoid, each event one element.  A fact holds when its last event is a create
+and, for a one-valued attribute, its last create is the newest of (e, a).
+
+* `lww_correct`: for every log, this khana says exactly what Spec.Khana's fold says.
+* from Hole 2, with no further proof: `khana_any_order` (the stamped events in any order), `khana_chunks` (chunks
+  folded alone, grouped and ordered any way, joined), `khana_backfill` (newest first), `khana_halves` (two halves
+  side by side, joined: a parallel rebuild).
+
+What the store would keep: per (e, a, v) the stamp of the last event, and per (e, a) of a one-valued attribute
+the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Not
+proved here: merging two *different* worlds, which needs seqs unique across them (a seq with the world's name).
