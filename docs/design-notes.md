@@ -116,7 +116,7 @@ They make it easy to put another khana on top.
 
 ## 9. Phase 3 (the local part): where the prototype differs from the design document
 
-What `erase`, `clean` and `freeze` do is in [the guide](guide.md#phase-3-so-far). These are the places where the prototype chose differently from the design document,
+What `erase`, `clean` and `freeze` do is in [the guide](guide.md#erase-clean-and-freeze). These are the places where the prototype chose differently from the design document,
 or where the document says nothing. Each one asks the design document to take the choice, or to say why not.
 
 1. **The erase record is asked right after the zone map, not last.** The design's read order is "filter → MPHF → key → invalidation". Here it is "zone map → record → filter → MPHF → key".
