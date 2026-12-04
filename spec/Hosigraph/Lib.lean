@@ -6,13 +6,14 @@ read as CSLib's labelled transition system (`historyLTS`).  The writer's runs ar
 so CSLib's simulations, bisimulations and trace equivalences apply to hosigraph's history.  The second
 (`Lib/Refine`): the implementation is weakly bisimilar to the truth.  The third (`Lib/Consistency`): the
 reader's promise placed in CSLib's consistency hierarchy.  The fourth (`Lib/Divergence`): a long read
-under a busy writer, on CSLib's infinite executions: without a pin it may never finish, with one it does.
+under a busy writer, on CSLib's infinite executions: without a pin it may never finish, with one it does.  The fifth (`Lib/Cost`): what `highestIn` costs, counted with CSLib's `TimeM`.
 -/
 import Hosigraph.Core
 import Cslib.Foundations.Semantics.LTS.Bisimulation
 import Hosigraph.Lib.Refine
 import Hosigraph.Lib.Consistency
 import Hosigraph.Lib.Divergence
+import Hosigraph.Lib.Cost
 
 namespace Core
 open Cslib
