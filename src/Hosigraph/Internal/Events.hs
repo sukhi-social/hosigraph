@@ -432,6 +432,12 @@ seal k = withEventsLock k (sealNow k)
 -- 2. write the new manifest and swap it in (before this line: old world; after: new world);
 -- 3. empty the tail (if we die before this, the tail still holds records the manifest
 --    already sealed; 'openEvents' ignores those by seq).
+--
+-- What it copies must be folded (and so fsynced: a record is folded only after its fsync).  The tail state holds
+-- only committed batches, and those are folded, except a batch whose fold was uncertain: a caller seals only once
+-- the khana is caught up ('Raw' skips the seal while an uncertain write waits, and 'Raw.seal' and erase repair the
+-- khana first).  spec/Hosigraph/Protocol/SealOutside.lean shows what a copy past the folded point does when a
+-- record is then cut back (@SealPastFolded@), and why the bound stays with refusals checked first.
 sealNow :: Events -> IO (Maybe SealReport)
 sealNow k = do
   ts <- readIORef (xTailSt k)

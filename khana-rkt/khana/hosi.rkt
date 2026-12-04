@@ -107,7 +107,6 @@
 
 ;; a two-part tuple [key order]: from the high end of order, only for these keys
 (define (highest-in d a keys cur n)
-  (define want (for/hash ([k (in-list keys)]) (values k #t)))
   (define-values (cv ce) (if cur (values (vector-ref cur 0) (vector-ref cur 1)) (values #f #f)))
   ;; each key's run, from its top, merged: the head of each key, one at a time
   (define (head k hi skip-e)
