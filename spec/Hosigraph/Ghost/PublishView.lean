@@ -10,8 +10,8 @@ writer's counter and the readers' monotone counter.
 * `publish_spec`: `writeMany` of `k` events is one store of `view (n + k)`; the count jumps by `k`.
 * `readView_spec`: a reader gets `view n` for a commit point `n` at or after any it knew.  So a reader never sees
   part of a `writeMany` (only commit points are ever stored), and never goes back.
-* `batchCommit`, `read_is_batch_cut`: with the commit points the ends of the `writeMany` batches, what a reader
-  gets is the view of the history cut at the end of a whole batch.
+* `batchCommit`, `read_is_batch_cut`: with the commit points the ends of the `writeMany` batches that wrote the
+  history, what a reader gets is the view of the history cut at the end of a whole batch.
 -/
 import Iris.HeapLang.Lib.Counter
 import Hosigraph.Hole.Fold
@@ -85,9 +85,16 @@ theorem batchCommit_next (ks : List Nat) (i : Nat) (hi : i < ks.length) :
   ⟨i + 1, hi, by rw [List.take_add_one, List.getElem?_eq_getElem hi, Option.toList_some, List.sum_append,
     List.sum_singleton]⟩
 
-/-- The view a reader gets is the view of the history cut at the end of a whole batch. -/
-theorem read_is_batch_cut {E : Type} (F : Spec.Hole.Fold E) (H : List E) (ks : List Nat) {n : Nat}
-    (hc : batchCommit ks n) : ∃ i ≤ ks.length, F.run (H.take n) = F.run (H.take (ks.take i).sum) := by
-  obtain ⟨i, hi, rfl⟩ := hc; exact ⟨i, hi, rfl⟩
+/-- The view a reader gets is the view of the history cut at the end of a whole batch: with `H` the history the
+batches `ks` wrote (`ks.sum = H.length`), a commit point `n` is the end of the first `i` batches, it lies within
+`H`, and `H.take n` holds exactly those batches' `n` events. -/
+theorem read_is_batch_cut {E : Type} (F : Spec.Hole.Fold E) (H : List E) (ks : List Nat)
+    (hH : ks.sum = H.length) {n : Nat} (hc : batchCommit ks n) :
+    ∃ i ≤ ks.length, n = (ks.take i).sum ∧ n ≤ H.length ∧ (H.take n).length = n ∧
+      F.run (H.take n) = F.run (H.take (ks.take i).sum) := by
+  obtain ⟨i, hi, rfl⟩ := hc
+  have hle : (ks.take i).sum ≤ H.length := by
+    rw [← hH, ← List.take_append_drop i ks, List.sum_append]; simp
+  exact ⟨i, hi, rfl, hle, by simp [hle], rfl⟩
 
 end Ghost.PublishView

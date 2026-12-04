@@ -21,7 +21,8 @@ in between, and nothing here bounds how often that happens under a busy writer. 
 * `PinIgnored`: a sweep that does not look at the pins deletes the files under a pinned reader
   (`gone_under_pin`).
 
-Not modelled: the `flock` on the pin file (a dead reader's pin is removed), and `clean`'s wait for readers.
+Not modelled here: the `flock` on the pin file (a dead reader's pin is removed), and `clean`'s wait for readers;
+Protocol/PinClean has both.
 -/
 
 veil module Pin

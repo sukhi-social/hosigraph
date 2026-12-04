@@ -27,6 +27,11 @@ is the chunk), and no answer is short (`never_short`) (model check; invariants p
   is listed, the upload is tried again and committed, and the cleaner deletes it (`lost_to_cleaner`).
 * `S3ShortRead`: "cannot reach" taken as "not there": an answer that looks complete and is not
   (`short_answer`).
+
+`reachable` is the bucket as a reader of the past finds it; only `readPast` looks at it.  The uploader's and the
+cleaner's requests are not guarded by it: in an outage they would fail, which is the same as not taking the step,
+and the model lets them succeed as well.  That only adds runs, so what is proved holds with them guarded too.  An
+outage cancels nothing already done.
 -/
 
 veil module S3
@@ -36,7 +41,7 @@ individual obj : Nat           -- its object in the bucket: 0 none, 1 torn or wr
 individual pending : Bool      -- the manifest says "being uploaded" (the intent, written before the put)
 individual verified : Bool     -- the uploader compared size and sha256 with the manifest (in memory)
 individual remote : Bool       -- the manifest says "remote"
-individual reachable : Bool    -- the bucket can be reached
+individual reachable : Bool    -- a reader can reach the bucket (see above)
 individual cand : Bool         -- the orphan cleaner listed the object as one to delete
 individual answer : Nat        -- a reader of the past: 0 none, 1 complete, 2 failed, 3 short (looks complete, is not)
 
@@ -147,13 +152,17 @@ set_option veil.smt.trust false
 #model_check { } { }
 
 sat trace [read_from_bucket] {
-  any 6 actions
-  assert (remote ∧ ¬ onDisk ∧ answer = 1)
+  any 5 actions
+  assert (remote ∧ ¬ onDisk ∧ reachable)
+  readPast
+  assert (answer = 1)
 }
 
 sat trace [fails_when_unreachable] {
-  any 7 actions
-  assert (remote ∧ ¬ onDisk ∧ answer = 2)
+  any 6 actions
+  assert (remote ∧ ¬ onDisk ∧ ¬ reachable)
+  readPast
+  assert (answer = 2)
 }
 
 #check_invariants
@@ -167,7 +176,7 @@ individual obj : Nat           -- its object in the bucket: 0 none, 1 torn or wr
 individual pending : Bool      -- the manifest says "being uploaded" (the intent, written before the put)
 individual verified : Bool     -- the uploader compared size and sha256 with the manifest (in memory)
 individual remote : Bool       -- the manifest says "remote"
-individual reachable : Bool    -- the bucket can be reached
+individual reachable : Bool    -- a reader can reach the bucket (see above)
 individual cand : Bool         -- the orphan cleaner listed the object as one to delete
 individual answer : Nat        -- a reader of the past: 0 none, 1 complete, 2 failed, 3 short (looks complete, is not)
 
@@ -279,7 +288,7 @@ individual obj : Nat           -- its object in the bucket: 0 none, 1 torn or wr
 individual pending : Bool      -- the manifest says "being uploaded" (the intent, written before the put)
 individual verified : Bool     -- the uploader compared size and sha256 with the manifest (in memory)
 individual remote : Bool       -- the manifest says "remote"
-individual reachable : Bool    -- the bucket can be reached
+individual reachable : Bool    -- a reader can reach the bucket (see above)
 individual cand : Bool         -- the orphan cleaner listed the object as one to delete
 individual answer : Nat        -- a reader of the past: 0 none, 1 complete, 2 failed, 3 short (looks complete, is not)
 
@@ -393,7 +402,7 @@ individual obj : Nat           -- its object in the bucket: 0 none, 1 torn or wr
 individual pending : Bool      -- the manifest says "being uploaded" (the intent, written before the put)
 individual verified : Bool     -- the uploader compared size and sha256 with the manifest (in memory)
 individual remote : Bool       -- the manifest says "remote"
-individual reachable : Bool    -- the bucket can be reached
+individual reachable : Bool    -- a reader can reach the bucket (see above)
 individual cand : Bool         -- the orphan cleaner listed the object as one to delete
 individual answer : Nat        -- a reader of the past: 0 none, 1 complete, 2 failed, 3 short (looks complete, is not)
 
@@ -492,8 +501,19 @@ action readPast {
 
 #gen_spec
 
+-- An upload crashes and leaves an orphan; the cleaner lists it; the retry commits; then the cleaner deletes.
 sat trace [lost_to_cleaner] {
-  any 10 actions
+  startUpload
+  putOk
+  crash
+  cleanList
+  startUpload
+  putOk
+  verify
+  commit
+  assert (remote ∧ cand)
+  cleanDelete
+  dropLocal
   assert (remote ∧ ¬ onDisk ∧ obj ≠ 2)
 }
 
@@ -506,7 +526,7 @@ individual obj : Nat           -- its object in the bucket: 0 none, 1 torn or wr
 individual pending : Bool      -- the manifest says "being uploaded" (the intent, written before the put)
 individual verified : Bool     -- the uploader compared size and sha256 with the manifest (in memory)
 individual remote : Bool       -- the manifest says "remote"
-individual reachable : Bool    -- the bucket can be reached
+individual reachable : Bool    -- a reader can reach the bucket (see above)
 individual cand : Bool         -- the orphan cleaner listed the object as one to delete
 individual answer : Nat        -- a reader of the past: 0 none, 1 complete, 2 failed, 3 short (looks complete, is not)
 
