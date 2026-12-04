@@ -52,6 +52,17 @@
          khana-query-async/channel)
 
 (define-runtime-path reader-module "embed-reader.rkt")
+(define-runtime-path threads-module "embed-threads.rkt")
+
+;; An experiment (issue #58): KHANA_READERS=threads makes the readers parallel threads of this place (Racket 9),
+;; sharing its heap, instead of reader places (khana/embed-threads.rkt).  Loaded only then.
+(define reader-threads? (equal? (getenv "KHANA_READERS") "threads"))
+(define-values (start-thread-readers! thread-readers-send! thread-readers-close!)
+  (if reader-threads?
+      (values (dynamic-require threads-module 'start-thread-readers!)
+              (dynamic-require threads-module 'thread-readers-send!)
+              (dynamic-require threads-module 'thread-readers-close!))
+      (values #f #f #f)))
 
 ;; db: a box holding the newest db value; write: one transact at a time;
 ;; wanted: how many readers this khana wants (0 for a khana in memory); head:
@@ -148,7 +159,7 @@
    (define head (make-shared-fxvector 2 0))
    (fxvector-set! head 0 (db-max-tx d))
    (answer (add-handle! (lambda (h) (handle (box d) (make-semaphore 1) readers head
-                                            (vector h (db-store-address d) (text path) head) #f))))))
+                                            (vector h (db-store-address d) (text path) head (box 0)) #f))))))
 
 (define (khana-transact h tx)
   (guarded
@@ -193,9 +204,14 @@
    (unless (positive? (handle-wanted hd))
      (error who "khana ~a has no readers: open it with khana-open-file and a count of readers" h))
    (unless (exact-integer? tag) (raise-argument-error who "an integer tag" tag))
-   (grow-pool! (handle-wanted hd))
    (set-handle-read-async?! hd #t)
-   (place-channel-put pool-requests (vector (handle-where hd) job reply tag))
+   (cond
+     [reader-threads?
+      (start-thread-readers! (handle-wanted hd))
+      (thread-readers-send! (handle-where hd) job reply tag)]
+     [else
+      (grow-pool! (handle-wanted hd))
+      (place-channel-put pool-requests (vector (handle-where hd) job reply tag))])
    (answer tag)))
 
 ;; reply: the address of a C function (see the top)
@@ -234,6 +250,9 @@
    (define hd (the-handle h))
    (call-with-semaphore table-lock (lambda () (hash-remove! handles h)))
    (cond
+     [(and reader-threads? (handle-read-async? hd))
+      (define where (handle-where hd))
+      (thread-readers-close! h (handle-head hd) (vector-ref where 4))]
      [(handle-read-async? hd)
       (call-with-semaphore pool-lock
         (lambda ()
