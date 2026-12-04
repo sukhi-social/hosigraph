@@ -1,5 +1,5 @@
 name = "hosigraph-spec"
-defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphLibs"]
+defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphProtocol", "HosigraphGhost", "HosigraphLibs"]
 
 [[require]]
 name = "mathlib"
@@ -47,6 +47,11 @@ roots = ["Hosigraph.Views"]
 [[lean_lib]]
 name = "HosigraphProtocol"
 roots = ["Hosigraph.Protocol"]
+
+# Iris: P1 as a resource, and the published view read without a lock (Hosigraph/Ghost).
+[[lean_lib]]
+name = "HosigraphGhost"
+roots = ["Hosigraph.Ghost"]
 
 # Every library loaded together with the model (Hosigraph/Libs.lean).
 [[lean_lib]]

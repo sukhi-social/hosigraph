@@ -19,9 +19,10 @@ monad `TimeM`), Iris (concurrent separation logic), and three vendored ports in 
   Building it downloads the cvc5 1.3.2 release and compiles a C++ binding with `clang -stdlib=libc++`, so the
   libc++ headers must be installed (`libc++-dev` on Debian and Ubuntu).
 
-Four libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
+Five libraries are built: `Hosigraph` (the model, on Mathlib and CSLib only; `Hosigraph/Lib.lean` reads P1 as a
 CSLib transition system, `mtr_iff`), `HosigraphViews` (views as DBSP streams, `Hosigraph/Views`),
-`HosigraphProtocol` (protocols checked with Veil, `Hosigraph/Protocol`), and `HosigraphLibs`
+`HosigraphProtocol` (protocols checked with Veil, `Hosigraph/Protocol`), `HosigraphGhost` (Iris,
+`Hosigraph/Ghost`), and `HosigraphLibs`
 (`Hosigraph/Libs.lean`: every library loaded together with the model).  VCVio is on 4.36.0 and would join, but is large and about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
@@ -89,6 +90,13 @@ the same protocol with one step taken out, and a trace that breaks it.
 | `Protocol/Crash` | a crash and reopen: the fsynced tail and the khana as last flushed survive; reopen rebuilds a khana ahead of the log, otherwise folds to catch up | `never_lost`: absorbing and acknowledging only fsynced records, a crash never takes a write a client was told about or a reader saw, and the khana is never ahead of the log (`kh_le_log`, so no rebuild is needed) (model check: 535 states; invariants proved). `CrashParallel.seen_then_lost`: absorbing in parallel with the fsync, a reader sees a write that a crash then takes (the read Lib/Consistency's `weak_not_sequential` rules out); `CrashAckEarly.acked_then_lost`: acknowledging before the fsync loses an acknowledged write |
 | `Protocol/Pin` | a long reader's pin (write G, read the manifest again, pin the new one if it moved), and a writer that deletes retired files only if no live pin is ≤ their generation | `never_broken`: the reader never reads a chunk whose files were deleted (model check: 120 states; invariants proved); that it then finishes is `Lib/Divergence`. `PinNoRecheck.gone_before_pinned`: without the second look, the files go between the first look and the pin; `PinIgnored.gone_under_pin`: a sweep that ignores pins deletes under a pinned reader. Not modelled: the `flock` on a dead reader's pin, `clean`'s wait |
 | (V5, shared mode's weaker promise) | the tail and the khana fsynced side by side | no model of its own: `Protocol/Crash`'s `CrashParallel.seen_then_lost` is the trace, and `Lib/Consistency`'s `weak_not_sequential` places it (not sequentially consistent) |
+
+## Resources and programs (`Hosigraph/Ghost`, Iris)
+
+| module | what | what is proved |
+|---|---|---|
+| `Ghost/Prefix` | P1 as Iris's `MaxPrefixList` resource: the history, and a reader's snapshot as a piece of it | `seen_included`: a snapshot is included exactly when it is a prefix; `snapshots_agree`: two snapshots are valid together exactly when one is a prefix of the other (one past, never two); `history_absorbs`; `write_update`: an append is a local update, and every snapshot survives it (`seen_stays`); `cut_consistent`: Hole 1's reader cut, from the resource's side |
+| `Ghost/Publish` | khana-rkt-main's published view, read without the lock: in HeapLang, one location holding how many events the view has folded; the writer publishes with a CAS (`Counter.incr`), a reader loads it (`Counter.read`) | `readTwice_spec` (Iris, with the monotone counter's invariant): a reader that reads twice, with writers beside it, never sees the view go back; `publish_spec`; `view_extends`: so the two views it folds are cuts of one history, the second at or after the first |
 
 ## The model it came from
 
