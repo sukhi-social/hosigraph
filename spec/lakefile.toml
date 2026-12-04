@@ -19,5 +19,15 @@ git = "https://github.com/leanprover-community/iris-lean"
 rev = "b0640393044eb6e77c99993c96a6f3b341c9f6a0"
 subDir = "Iris"
 
+# SampCert (AWS, Apache-2.0), ported to Lean 4.36.0: vendor/SampCert.
+[[require]]
+name = "sampcert"
+path = "vendor/SampCert"
+
+# DBSP's theory (VMware, BSD-2-Clause), ported from Lean 3 to Lean 4.36.0: vendor/DBSP.
+[[require]]
+name = "dbsp"
+path = "vendor/DBSP"
+
 [[lean_lib]]
 name = "Hosigraph"
