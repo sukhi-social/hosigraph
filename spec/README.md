@@ -4,7 +4,14 @@ A small model of hosigraph's architecture (events, the khana, sealing, erase, re
 ids), with its contracts as theorems.  It is not the code: it is what the code means, written down where it can be
 checked.  Every theorem proved, no `sorry` (only Lean's standard axioms).
 
-    lake build            # Lean 4.35.0 and Mathlib v4.35.0 (lake fetches it; `lake exe cache get` for its build)
+    lake build            # Lean 4.36.0, Mathlib v4.36.0, CSLib v4.36.0, Iris (lake fetches them; `lake exe cache get`)
+
+Libraries.  Lean 4 keeps no compatibility between versions: every library must be on the same Lean and the same
+Mathlib.  On 4.36.0 these agree and are required: Mathlib, CSLib (transition systems, bisimulation, CCS, Kleene
+algebra, a cost monad `TimeM`) and Iris (concurrent separation logic).  `Hosigraph/Lib.lean` loads them together
+and reads P1 as a CSLib transition system (`mtr_iff`).  Not joined, for want of a matching version: Veil (4.35.0
+only), SampCert (4.34.1), the DBSP formalization (Lean 3).  VCVio is on 4.36.0 and would join, but is large and
+about cryptography; it is left out.
 
 ## Start here: `Core` and `Impl`
 
