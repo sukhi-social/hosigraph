@@ -3,10 +3,12 @@
 
 CSLib, joined to the core (the other libraries load together in `Hosigraph/Libs.lean`).  The first joint: P1
 read as CSLib's labelled transition system (`historyLTS`).  The writer's runs are exactly the appends (`mtr_iff`),
-so CSLib's simulations, bisimulations and trace equivalences apply to hosigraph's history.
+so CSLib's simulations, bisimulations and trace equivalences apply to hosigraph's history.  The second
+(`Lib/Refine`): the implementation is weakly bisimilar to the truth.
 -/
 import Hosigraph.Core
 import Cslib.Foundations.Semantics.LTS.Bisimulation
+import Hosigraph.Lib.Refine
 
 namespace Core
 open Cslib
