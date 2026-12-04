@@ -103,8 +103,9 @@ A read of the past takes a view in this order:
 
 1. read the manifest (its generation G, `sealedSeq` S, the chunks, the erase records);
 2. take a khana snapshot, and read F from it;
-3. read the tail, keeping the records with S < seq ≤ F. If the tail's first record is past S + 1, a seal happened
-   between 1 and 3: start again at 1;
+3. read the tail, keeping the records with S < seq ≤ F. Every record S + 1 … F must be there: if F > S and the
+   tail is empty, starts past S + 1, or ends before F, a seal happened between 1 and 3 (it moved those records into
+   a chunk that the manifest of step 1 does not list): start again at 1;
 4. events from the chunks are kept only up to seq ≤ F as well (the khana can be behind a seal, after an uncertain
    write).
 
@@ -117,10 +118,11 @@ takes a new view and tries again (`historyTraceAfter`). A point read in a reader
 That is not enough for a **long read** (`eventsAfter` for a backfill, a backup, a verify): it may never finish
 under a busy writer. Long reads **pin** a generation:
 
-* A reader process holds a file `events/readers/<random id>` for as long as it is open, with a shared `flock` on it
-  (a writer that can take the lock exclusively knows that the reader is dead, and removes the file).
-* Before a long read it writes G into the file, then reads the manifest again and checks that it is still G (if not,
-  it writes the new one and checks again). When the read is done it writes 0 (no pin).
+* Each long read holds a pin file of its own, `events/readers/<random id>`, with a shared `flock` on it for as long
+  as the read runs (a writer that can take the lock exclusively knows that the reader is dead, and removes the
+  file). Two long reads in one process have two files, so neither can overwrite or clear the other's pin.
+* Before the read it writes G into its file, then reads the manifest again and checks that it is still G (if not,
+  it writes the new one and checks again). When the read is done it removes its file.
 * The writer, when it retires files of generation G or older, deletes them only if no live pin is ≤ G. Otherwise it
   lists them in `events/retired`, and sweeps that list at the next seal, `clean` and open.
 * `clean` promises that what was erased is gone from the disk. A pin holds that up. So `clean` reports what is still

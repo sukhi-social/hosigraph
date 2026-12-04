@@ -5,13 +5,16 @@ public import Veil
 /-!
 # V2, continued: a dead reader's pin, and `clean` (Veil)
 
-khana-rkt-main: a reader process holds its pin file with a shared `flock`; a writer that can take the lock
+khana-rkt-main: a long read holds its pin file with a shared `flock`; a writer that can take the lock
 exclusively knows the reader is dead and removes the file.  `clean` promises that what was erased is gone from
 the disk; a pin holds that up, so `clean` reports what is still held.
 
 `PinClean`: the reader still never reads deleted files (`never_broken`), and `clean` says "gone" only when the
 erased data's files are deleted (`clean_true`) (model check; invariants proved).  A reader that dies holding a pin
-does not hold `clean` up for ever: its pin is removed and `clean` then succeeds (`dead_reader_released`).
+need not hold `clean` up for ever: its pin can be removed, and `clean` then succeeds (`dead_reader_released`, a
+trace: that this can happen, not that it will).  That it will needs fairness, which is not checked here: the
+model lets `clean` run again and again while no writer reaps the dead reader's pin.  A `clean` that tries the pin
+files' locks itself, before it sweeps, would give it.
 
 * `PinNoFlock`: removing a pin file without taking its lock removes a live reader's pin, and its files are
   deleted under it (`live_pin_removed`).

@@ -10,8 +10,9 @@ steps, while the writer goes on.
 
 1. read the manifest: its `sealedSeq` S (the chunks hold seqs 1..S);
 2. take a khana snapshot, and read its `folded` F;
-3. read the tail, keeping the records with S < seq ≤ F.  If the tail no longer starts at S + 1, a seal
-   happened since step 1: start again;
+3. read the tail, keeping the records with S < seq ≤ F.  If it does not hold every record S + 1 .. F (it is
+   empty, starts past S + 1, or ends before F), a seal happened since step 1: start again (the model looks at the
+   seal itself: `sealed = rS`);
 4. read the chunks of that manifest, keeping seq ≤ F.
 
 The writer meanwhile appends (a record in the tail, not yet folded), folds (the khana commits one more record:
