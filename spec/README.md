@@ -70,6 +70,7 @@ read st * hosiS.of r`.  That is the one law to test it against; every theorem of
 | module | what it is | what it proves |
 |---|---|---|
 | `Views/Delta` | the khana as a Z-set (weight 1 on each fact that holds), and a write's change to it (`delta`: +1, −1; a one-valued create can change two facts, a create of a fact that holds changes none) | `zfold_rep`, `zfold_is_set`: it is Spec's fold; `khana_integral`: the khana over time is DBSP's integral of its changes; `delta_local`, `deltas_abs_le_one`: a change touches one (entity, attribute), by at most 1; `maintained`: a linear, time-invariant view is kept by applying it to each change; `attr_count_maintained`: a count, kept write by write; `lww_zset`: Impl's khana agrees |
+| `Views/Incremental` | a view kept beside the khana from its changes (`viewFold Q U`: add `U K d` at each write), a filler of Hole 1 | `viewFold_run`: it holds `Q` of the khana, never recounted; `viewFold_cut`: Hole 1's reader cut, for nothing. A linear view needs only the change (`attrCountFold`: the count of an attribute); the timeline (a follow joined with a post's author, DBSP's `equi_join`) is bilinear and needs the change joined with the khana on each side and with itself (`timeline_step`), a lookup on the one key the change touches; over a stream, DBSP's incremental join (`timeline_incremental`) |
 
 ## Protocols (`Hosigraph/Protocol`, Veil)
 
@@ -155,7 +156,7 @@ filled in the code, each on its own; one is waiting.
 
 | hole | its shape | what holds for any filler | filled by | waiting |
 |---|---|---|---|---|
-| `Fold` (1) | a state, a start, a step | the `folded` invariant, the uncertain write, `catchUp_truth`, the reader's `cut_consistent`, once; two fillers are one (`prod_run`) | the khana, the registry | a words/full-text index, counts: anything kept ready beside the khana, in its transaction |
+| `Fold` (1) | a state, a start, a step | the `folded` invariant, the uncertain write, `catchUp_truth`, the reader's `cut_consistent`, once; two fillers are one (`prod_run`) | the khana, the registry; since: counts and the timeline (`Views/Incremental`, from the khana's changes) | a words/full-text index (linear in the facts, so `viewFold` with `U K d = Q d` fits it) |
 | `Summary` (2) | each event to a monoid, multiplied | cut the events anywhere and multiply the pieces (`run_flatten`: what sealing is); every summary is a fold; commutative: any order (`run_perm`, `run_reverse`) | which entities a chunk speaks of (`seen`, what the chunk filter approximates); Backfill.hs's newest-first fold relies on this shape without saying so | filled since: **the khana itself** (`Lww`, below) |
 | `Mask` (3) | the world as two things that only grow: the log, and the erased ids (Erase.hs's `EraseSet`) | no step shrinks it; a reader's cut is (F, the erase set it read), and is consistent with no generation (`cut_consistent`); a newer erase set only takes away (`later_sublist`) | Erase.hs (the set), readers asking it first | the generation, then needed only for files rewritten in the clean-up, not for the logic |
 
