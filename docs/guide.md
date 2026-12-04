@@ -338,13 +338,8 @@ What hosigraph does with it:
 * **The events and the text are as written.** A `fulltext` attribute `note/body` is kept by the khana as an ordinary string attribute, and beside it `note/body.words` holds the words of that text, joined by a space; that one is the fulltext attribute, with Datalevin's default analyzer (which cuts at the space). A schema that has an attribute with that name is refused (`BadArgument`). The words follow every write (`Create`, `Delete`, `erase`), and `rebuildKhana` makes them again from the events.
 * **A search text is cut the same way**, in the query: a string written in it, or a scalar `:in` input (`[(fulltext $ :note/body "猫") …]`, `:in $ ?q`). Any other form of the text is refused. Both forms of the call (with an attribute, and `(fulltext $ ?q)`) work, with `{:top 5}` too.
 * **`clean` makes the khana again**, as it does for the JVM (see above).
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:aead26afbb2a7188aa82e2df2db57e283252da1e831c5c4c997502bbd71d8562 -->
-
 * **Several words are AND.** Datalevin searches for the full tokenized text. Each candidate must contain every requested whole word, in any order (so `dog` does not match `dogma`). Without a cutoff, the number of indexed word facts bounds the candidate search. An explicit `:top` or `:limit` cuts ranked candidates before the whole-word checks and can return fewer matches than requested.
 
-<!-- /coderabbit-ai-generated:v1 -->
   A word that Datalevin's analyzer drops from a search (an English stop word, `at`) is still asked for, since it is a word of the tokenizer. The call must be a clause of the query itself (inside `or`, `not` or any other form it is refused, not searched as if it were one word), and its rows `[[?e ?a ?v]]` (any of the three may be `_`, and a shorter row is fine; the checks add the variables `?fulltext-v1`, `?fulltext-p1`, ... to the query).
 * **What the call gives back:** `?a` is `note/body.words` and `?v` is the words (`"猫 動画"`), not the text; ask for the text with `[?e :note/body ?t]`. An `:in` input used by a `fulltext` call is the words in the whole query, not only there. `note/body.words` is also seen in `entity`, `datoms` and the counts.
 * **The default analyzer still works on the words:** it seems to drop English stop words (a search for `on` found nothing in a text that had it, `and onward`). The list was not looked at. (With several words, a stop word is still asked for: see above.)
@@ -395,7 +390,6 @@ cfg = defaultConfig { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datale
   If the process dies, the khana may lose its last few writes; the folded seq is in the same transaction as the facts, so the next open sees that the khana is behind the tail log and folds the rest in.
 * The schema maps to the Datalevin schema (`:db/valueType`, `:db/cardinality`, `:db/unique`). `TAny` has no type. A typed attribute takes a value of that type exactly; in particular a bare string is not accepted for `TKeyword`, because Datalevin accepts it but indexes it incorrectly.
 * Your EDN Datalog goes to Datalevin as it is, and `pull` works in `queryCells`.
-
 
 ### khana-rkt inside the process: `KhanaRacket` (experimental)
 
@@ -843,15 +837,9 @@ r <- erase h [ EraseIds [post]                                       -- a post t
 ```
 
 One call is one new manifest, however many erasures it holds. The report (`EraseReport`) says the new erase generation, the chunks that were dropped whole,
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:05c1d2a745762f2117d8c16a62f36ebfe1014eff5ecaef23885b50f4adc59eb9 -->
-
 the chunks that got a record, how many facts left "now", and the ids that `EraseOwnedBy` found.
 
 When a public ID is erased, it can no longer name an owner in a separate call. To erase several levels together, use `EraseOwnedThrough [["post/author"], ["media/post"]] [account]` (ABI: `[:owned-through [[:post/author] [:media/post]] [account]]`). Each level scans the historical Create events for the IDs found at the previous level. The scan collects every level before the erase commits. Add `EraseIds [account]` if the account itself should also be removed.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 * **By date.** An ID has its creation time in it, so a span of time is one range of IDs. "Date" is the time the *entity* was created, not the time of an event:
   an edit made today to an old post is in the old month, so erasing that month takes the whole post. Boundaries are UTC; the caller converts.
