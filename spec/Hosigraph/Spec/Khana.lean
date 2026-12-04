@@ -9,7 +9,7 @@ import Hosigraph.Spec.Basic
 namespace Spec
 
 /-- Which facts hold. -/
-def Facts := EId → Attr → Val → Bool
+abbrev Facts := EId → Attr → Val → Bool
 
 def Facts.empty : Facts := fun _ _ _ => false
 
