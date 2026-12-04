@@ -130,10 +130,10 @@ runTests = do
   let java = maybe "java" id mjava
       tag t = map (\(n, a) -> (t ++ " " ++ n, a))
       replRun = case mexe of
-        Just exe -> tag "[dtlv-repl]" (hosiTests (KhanaDtlvRepl exe) ++ uuidHosiTests (KhanaDtlvRepl exe) ++ formatHosiTests (KhanaDtlvRepl exe) ++ dtlvTests (KhanaDtlvRepl exe) ++ wordsTests (KhanaDtlvRepl exe) ++ nativeTests exe ++ replTests exe)
+        Just exe -> tag "[dtlv-repl]" (hosiTests (KhanaDtlvRepl exe) ++ uuidHosiTests (KhanaDtlvRepl exe) ++ formatHosiTests (KhanaDtlvRepl exe) ++ dtlvTests (KhanaDtlvRepl exe) ++ keyedTests (KhanaDtlvRepl exe) ++ wordsTests (KhanaDtlvRepl exe) ++ nativeTests exe ++ replTests exe)
         Nothing  -> []
       jvmRun = case mjar of
-        Just jar -> tag "[jvm]" (hosiTests (KhanaDatalevinJvm java jar) ++ uuidHosiTests (KhanaDatalevinJvm java jar) ++ formatHosiTests (KhanaDatalevinJvm java jar) ++ dtlvTests (KhanaDatalevinJvm java jar) ++ wordsTests (KhanaDatalevinJvm java jar) ++ jvmTests java jar)
+        Just jar -> tag "[jvm]" (hosiTests (KhanaDatalevinJvm java jar) ++ uuidHosiTests (KhanaDatalevinJvm java jar) ++ formatHosiTests (KhanaDatalevinJvm java jar) ++ dtlvTests (KhanaDatalevinJvm java jar) ++ keyedTests (KhanaDatalevinJvm java jar) ++ wordsTests (KhanaDatalevinJvm java jar) ++ jvmTests java jar)
         Nothing  -> []
       mixedRun = case (mexe, mjar) of
         (Just exe, Just jar) -> tag "[dtlv-repl+jvm]" (mixedTests exe java jar)
@@ -147,7 +147,7 @@ runTests = do
                           (_, Just p)  -> racketPathsIn p dir
                           _            -> racketPathsUnder dir
                         be = KhanaRacket paths
-                    in tag "[rkt]" (hosiTests be ++ uuidHosiTests be ++ formatHosiTests be ++ rktTests be)
+                    in tag "[rkt]" (hosiTests be ++ uuidHosiTests be ++ formatHosiTests be ++ keyedTests be ++ rktTests be)
         Nothing  -> []
   when (null replRun) $ putStrLn "  (dtlv repl tests skipped: set HOSIGRAPH_DTLV to the path of the dtlv executable)"
   when (null jvmRun) $ putStrLn "  (jvm tests skipped: set HOSIGRAPH_DATALEVIN_JAR to the Datalevin standalone jar, and HOSIGRAPH_JAVA to java)"
@@ -4136,6 +4136,9 @@ hosiTests be =
         Right h              -> closeHosi h >> throwIO (userError "the open should have been refused")
     -- A khana that only knows Frege, while the log holds more: Peirce and Boole as two unsealed
     -- batches, and (if @bad@) a batch the khana would refuse between them and a good batch after it.
+    -- Peirce and Boole were acknowledged; the khana on disk lost them (a crash before it was flushed).  The first
+    -- read after the open must see them: spec/Hosigraph/Protocol/Crash.lean's @reads_have_acked@ (the open catches
+    -- up before it returns the handle; @CrashReadEarly@ is what serving reads earlier would do).
     tailCatchUp bad = withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       h <- openHosiWith (cfgWith clock) dir schema
@@ -4197,6 +4200,134 @@ normCell c = case c of CPull p -> CPull (go p); _ -> c
           PEntity kvs -> PEntity (sortOn fst [ (k, go v) | (k, v) <- kvs ])
           PMany xs    -> PMany (map go xs)
           _           -> p
+
+-- | The keyed reads (`highestIn`, `indexPage` by keys): the same answers on every backend.
+keyedTests :: KhanaBackend -> [Test]
+keyedTests be =
+  [ ("indexPage returns reusable cursors and stops at the end of an exact page", withTmp $ \dir -> do
+      let sch = M.fromList
+            [ ("note/by", attr TString), ("note/at", attr TLong)
+            , ("note/by+at", tuple ["note/by", "note/at"]) ]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        [old, tied, newest, other] <- forM [("alice", 5), ("bob", 10), ("alice", 10), ("carol", 20)] $ \(author, time) -> do
+          w <- write h [Create (Tmp 1) "note/by" (Lit (VStr author)), Create (Tmp 1) "note/at" (Lit (VInt time))]
+          pure (wrTemps w M.! 1)
+        let global = ByAttribute "note/at"
+            keyed = ByKeys "note/by+at" (map VStr ["alice", "bob", "alice", "unknown"])
+        first <- indexPage h global Nothing 2
+        checkEq "global first page" (IndexPage [IndexEntry other (VInt 20) Nothing, IndexEntry newest (VInt 10) Nothing]
+          (Just (IndexCursor (VInt 10) newest))) first
+        checkEq "global exact last page" (IndexPage [IndexEntry tied (VInt 10) Nothing, IndexEntry old (VInt 5) Nothing] Nothing)
+          =<< indexPage h global (pageNext first) 2
+        selected <- indexPage h keyed Nothing 1
+        checkEq "keyed first page excludes Carol" (IndexPage [IndexEntry newest (VInt 10) (Just (VStr "alice"))]
+          (Just (IndexCursor (VInt 10) newest))) selected
+        checkEq "keyed last page keeps the tie" (IndexPage [IndexEntry tied (VInt 10) (Just (VStr "bob")),
+          IndexEntry old (VInt 5) (Just (VStr "alice"))] Nothing) =<< indexPage h keyed (pageNext selected) 2
+        checkEq "empty keys" (IndexPage [] Nothing) =<< indexPage h (ByKeys "note/by+at" []) Nothing 2
+        result <- try (indexPage h global Nothing 0) :: IO (Either HosiError IndexPage)
+        check "invalid limit" (case result of Left (BadArgument _) -> True; _ -> False))
+
+  , ("highestIn merges the runs of some keys: the newest first whoever wrote it, ties by id, a page after a page; the keys not asked for, a half-made tuple and what cannot be walked stay out", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let cfg = (backendCfg be) { hcClock = clock }
+          sch = M.fromList
+            [ ("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])
+            , ("x/any", attr TAny), ("x/txt", attr TString)
+            , ("r/by", ref), ("r/at", attr TLong), ("r/by+at", tuple ["r/by", "r/at"])
+            , ("x/three", tuple ["note/by", "note/at", "x/txt"]), ("x/txtorder", tuple ["note/by", "x/txt"])
+            , ("x/anykey", tuple ["x/any", "note/at"]) ]
+          -- authors that are prefixes of one another and one that is not ASCII; the notes of a group have the same author and time
+          authors = ["a", "a1", "a10", "a100", "b", "\233"] :: [T.Text]
+          spec = [ (authors !! (g `mod` 6), fromIntegral g * 10 + 5) | i <- [0 .. 59 :: Int], let g = i `div` 3 ] :: [(T.Text, Int64)]
+          newest ns = reverse (sortOn (\(_, t, e) -> (t, e)) ns)
+          mk (a, t, e) = Datom e "note/by+at" (VTuple [Just (VStr a), Just (VInt t)])
+          place (_, t, e) = (t, e)
+      h <- openHosiWith cfg dir sch
+      notes0 <- forM spec $ \(a, t) -> do
+        r <- write h [Create (Tmp 1) "note/by" (Lit (VStr a)), Create (Tmp 1) "note/at" (Lit (VInt t))]
+        pure (a, t, wrTemps r M.! 1)
+      -- a note with a key and no time, and one with a time and no key: a tuple that is half made
+      _ <- write h [Create (Tmp 1) "note/by" (Lit (VStr "a"))]
+      _ <- write h [Create (Tmp 1) "note/at" (Lit (VInt 99999))]
+      let wantFor ns ks = map mk [ x | x@(a, _, _) <- newest ns, a `elem` ks ]
+          ask ks cur n = highestIn h "note/by+at" (map VStr ks) cur n
+          sets = [ ["a"], ["a1"], ["a", "a1"], ["a1", "a10", "a100"], authors, ["b", "\233"], ["a", "a", "b"], ["a", "nobody"], ["nobody"], [] ] :: [[T.Text]]
+          pagesOf ks n = go Nothing
+            where go cur = do
+                    ds <- ask ks cur n
+                    case ds of
+                      [] -> pure []
+                      _  -> case dV (last ds) of
+                              VTuple [_, Just o] -> (ds :) <$> go (Just (o, dE (last ds)))
+                              v                  -> error ("a fact that is not a pair: " ++ show v)
+      forM_ sets $ \ks -> checkEq ("all of it for " ++ show ks) (wantFor notes0 ks) =<< ask ks Nothing 500
+      checkEq "the top four of all" (take 4 (wantFor notes0 authors)) =<< ask authors Nothing 4
+      forM_ [1, 2, 7, 100 :: Int] $ \n ->
+        forM_ [authors, ["a1", "a10"], ["a"]] $ \ks -> do
+          ps <- endsIn ("pages of " ++ show n) (pagesOf ks n)
+          checkEq ("pages of " ++ show n ++ " for " ++ show ks ++ " are all of it") (wantFor notes0 ks) (concat ps)
+          check "...and none is longer than the count" (all ((<= n) . length) ps)
+      -- the cursor is a place in the order: what is after it, and not itself; a place that nobody has works too
+      forM_ (map place notes0 ++ [(73, 5), (100000, 1), (-5, 1)]) $ \p@(t, e) ->
+        forM_ [authors, ["a1", "b"]] $ \ks ->
+          checkEq ("after " ++ show p ++ " for " ++ show ks)
+            (map mk [ x | x@(a, _, _) <- newest notes0, a `elem` ks, place x < p ]) =<< ask ks (Just (VInt t, e)) 500
+      -- it is "now": a fact that was taken out takes the note out of it (its tuple is half made), and so does an erase
+      let (a5, t5, e5) = notes0 !! 5
+          (_, _, e7)   = notes0 !! 7
+      _ <- write h [Delete (Id e5) "note/at" (Lit (VInt t5))]
+      _ <- erase h [EraseIds [e7]]
+      let notes1 = [ x | x@(_, _, e) <- notes0, e /= e5, e /= e7 ]
+      checkEq ("a deleted time (" ++ T.unpack a5 ++ ") and an erased note") (wantFor notes1 authors) =<< ask authors Nothing 500
+      -- the keys may be references (an author is an entity): three authors, twelve notes, some of the same author and time
+      let ents = [ e | (_, _, e) <- take 3 notes1 ]
+      rs <- forM [0 .. 11 :: Int] $ \i -> do
+        let au = ents !! (i `mod` 3); at = 1000 + fromIntegral (i `div` 4) :: Int64
+        r <- write h [Create (Tmp 1) "r/by" (RefTo (Id au)), Create (Tmp 1) "r/at" (Lit (VInt at))]
+        pure (au, at, wrTemps r M.! 1)
+      let wantR ks = [ Datom e "r/by+at" (VTuple [Just (VInt (fromIntegral au)), Just (VInt at)])
+                     | (au, at, e) <- reverse (sortOn (\(_, t, e) -> (t, e)) rs), au `elem` ks ]
+          askR ks cur n = highestIn h "r/by+at" (map (VInt . fromIntegral) ks) cur n
+      forM_ [[head ents], [head ents, ents !! 2], ents] $ \ks -> do
+        checkEq ("references as keys: " ++ show ks) (wantR ks) =<< askR ks Nothing 500
+        let go cur = do
+              ds <- askR ks cur 3
+              case ds of
+                [] -> pure []
+                _  -> case dV (last ds) of
+                        VTuple [_, Just o] -> (ds ++) <$> go (Just (o, dE (last ds)))
+                        v                  -> error ("a fact that is not a pair: " ++ show v)
+        checkEq ("...in pages of 3: " ++ show ks) (wantR ks) =<< endsIn "pages of references" (go Nothing)
+      -- what is refused is the caller's
+      let refused why act = do
+            r <- try act :: IO (Either HosiError [Datom])
+            check why (case r of Left (BadArgument _) -> True; _ -> False)
+      refused "a count of 0" (ask authors Nothing 0)
+      refused "an attribute that is not in the schema" (highestIn h "no/such" [VStr "a"] Nothing 3)
+      refused "an attribute that is not a tuple" (highestIn h "note/at" [VInt 1] Nothing 3)
+      refused "a tuple of three" (highestIn h "x/three" [VStr "a"] Nothing 3)
+      refused "an order part that is not a long" (highestIn h "x/txtorder" [VStr "a"] Nothing 3)
+      refused "a key part with no type" (highestIn h "x/anykey" [VInt 1] Nothing 3)
+      refused "a key of another type" (highestIn h "note/by+at" [VStr "a", VInt 7] Nothing 3)
+      refused "a cursor of another type" (highestIn h "note/by+at" [VStr "a"] (Just (VStr "x", 1)) 3)
+      checkEq "...and the khana is still good" [] =<< verify h
+      closeHosi h)
+
+  , ("highestIn: keys given twice count once, ties on the order across keys go by id, and a page holds as many as there are up to its count (spec/Hosigraph/Lib/Cost.lean, highestIn_top)", withTmp $ \dir -> do
+      let sch = M.fromList [ ("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"]) ]
+      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
+        ns <- forM [("x", 7), ("y", 7), ("x", 7), ("y", 3), ("z", 9)] $ \(a, t) -> do
+          w <- write h [Create (Tmp 1) "note/by" (Lit (VStr a)), Create (Tmp 1) "note/at" (Lit (VInt t))]
+          pure (a, t, wrTemps w M.! 1)
+        let mk (a, t, e) = Datom e "note/by+at" (VTuple [Just (VStr a), Just (VInt t)])
+            want ks = map mk (reverse (sortOn (\(_, t, e) -> (t, e)) [ n | n@(a, _, _) <- ns, a `elem` ks ]))
+            ask ks n = highestIn h "note/by+at" (map VStr ks) Nothing n
+        checkEq "[x, x] is x once" (want ["x"]) =<< ask ["x", "x"] 10
+        checkEq "[x, y, x, y]: each fact once, the ties at 7 by id" (want ["x", "y"]) =<< ask ["x", "y", "x", "y"] 10
+        forM_ [1 .. 6 :: Int] $ \n ->
+          checkEq ("a page of " ++ show n ++ " holds min n 4") (take n (want ["x", "y"])) =<< ask ["y", "x", "y"] n)
+  ]
 
 -- | The checks that hold for every way of reaching Datalevin.
 dtlvTests :: KhanaBackend -> [Test]
@@ -4283,30 +4414,6 @@ dtlvTests be =
         check "so is a collection find" (either (const True) (const False) s2)
         checkEq "...and the khana is still good" [] =<< verify h)
 
-  , ("dtlv: indexPage returns reusable cursors and stops at the end of an exact page", withTmp $ \dir -> do
-      let sch = M.fromList
-            [ ("note/by", attr TString), ("note/at", attr TLong)
-            , ("note/by+at", tuple ["note/by", "note/at"]) ]
-      bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do
-        [old, tied, newest, other] <- forM [("alice", 5), ("bob", 10), ("alice", 10), ("carol", 20)] $ \(author, time) -> do
-          w <- write h [Create (Tmp 1) "note/by" (Lit (VStr author)), Create (Tmp 1) "note/at" (Lit (VInt time))]
-          pure (wrTemps w M.! 1)
-        let global = ByAttribute "note/at"
-            keyed = ByKeys "note/by+at" (map VStr ["alice", "bob", "alice", "unknown"])
-        first <- indexPage h global Nothing 2
-        checkEq "global first page" (IndexPage [IndexEntry other (VInt 20) Nothing, IndexEntry newest (VInt 10) Nothing]
-          (Just (IndexCursor (VInt 10) newest))) first
-        checkEq "global exact last page" (IndexPage [IndexEntry tied (VInt 10) Nothing, IndexEntry old (VInt 5) Nothing] Nothing)
-          =<< indexPage h global (pageNext first) 2
-        selected <- indexPage h keyed Nothing 1
-        checkEq "keyed first page excludes Carol" (IndexPage [IndexEntry newest (VInt 10) (Just (VStr "alice"))]
-          (Just (IndexCursor (VInt 10) newest))) selected
-        checkEq "keyed last page keeps the tie" (IndexPage [IndexEntry tied (VInt 10) (Just (VStr "bob")),
-          IndexEntry old (VInt 5) (Just (VStr "alice"))] Nothing) =<< indexPage h keyed (pageNext selected) 2
-        checkEq "empty keys" (IndexPage [] Nothing) =<< indexPage h (ByKeys "note/by+at" []) Nothing 2
-        result <- try (indexPage h global Nothing 0) :: IO (Either HosiError IndexPage)
-        check "invalid limit" (case result of Left (BadArgument _) -> True; _ -> False))
-
   , ("dtlv: highest walks one attribute from its top: the largest first, ties by id, a page after a page; what it cannot walk is refused", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = (backendCfg be) { hcClock = clock }
@@ -4366,92 +4473,6 @@ dtlvTests be =
         refused2 "an attribute with no type" (highest h2 "a/any" Nothing 3)
         refused2 "a tuple" (highest h2 "f/pair" Nothing 3)
         closeHosi h2)
-
-  , ("dtlv: highestIn merges the runs of some keys: the newest first whoever wrote it, ties by id, a page after a page; the keys not asked for, a half-made tuple and what cannot be walked stay out", withTmp $ \dir -> do
-      (_, clock) <- newClock nov11
-      let cfg = (backendCfg be) { hcClock = clock }
-          sch = M.fromList
-            [ ("note/by", attr TString), ("note/at", attr TLong), ("note/by+at", tuple ["note/by", "note/at"])
-            , ("x/any", attr TAny), ("x/txt", attr TString)
-            , ("r/by", ref), ("r/at", attr TLong), ("r/by+at", tuple ["r/by", "r/at"])
-            , ("x/three", tuple ["note/by", "note/at", "x/txt"]), ("x/txtorder", tuple ["note/by", "x/txt"])
-            , ("x/anykey", tuple ["x/any", "note/at"]) ]
-          -- authors that are prefixes of one another and one that is not ASCII; the notes of a group have the same author and time
-          authors = ["a", "a1", "a10", "a100", "b", "\233"] :: [T.Text]
-          spec = [ (authors !! (g `mod` 6), fromIntegral g * 10 + 5) | i <- [0 .. 59 :: Int], let g = i `div` 3 ] :: [(T.Text, Int64)]
-          newest ns = reverse (sortOn (\(_, t, e) -> (t, e)) ns)
-          mk (a, t, e) = Datom e "note/by+at" (VTuple [Just (VStr a), Just (VInt t)])
-          place (_, t, e) = (t, e)
-      h <- openHosiWith cfg dir sch
-      notes0 <- forM spec $ \(a, t) -> do
-        r <- write h [Create (Tmp 1) "note/by" (Lit (VStr a)), Create (Tmp 1) "note/at" (Lit (VInt t))]
-        pure (a, t, wrTemps r M.! 1)
-      -- a note with a key and no time, and one with a time and no key: a tuple that is half made
-      _ <- write h [Create (Tmp 1) "note/by" (Lit (VStr "a"))]
-      _ <- write h [Create (Tmp 1) "note/at" (Lit (VInt 99999))]
-      let wantFor ns ks = map mk [ x | x@(a, _, _) <- newest ns, a `elem` ks ]
-          ask ks cur n = highestIn h "note/by+at" (map VStr ks) cur n
-          sets = [ ["a"], ["a1"], ["a", "a1"], ["a1", "a10", "a100"], authors, ["b", "\233"], ["a", "a", "b"], ["a", "nobody"], ["nobody"], [] ] :: [[T.Text]]
-          pagesOf ks n = go Nothing
-            where go cur = do
-                    ds <- ask ks cur n
-                    case ds of
-                      [] -> pure []
-                      _  -> case dV (last ds) of
-                              VTuple [_, Just o] -> (ds :) <$> go (Just (o, dE (last ds)))
-                              v                  -> error ("a fact that is not a pair: " ++ show v)
-      forM_ sets $ \ks -> checkEq ("all of it for " ++ show ks) (wantFor notes0 ks) =<< ask ks Nothing 500
-      checkEq "the top four of all" (take 4 (wantFor notes0 authors)) =<< ask authors Nothing 4
-      forM_ [1, 2, 7, 100 :: Int] $ \n ->
-        forM_ [authors, ["a1", "a10"], ["a"]] $ \ks -> do
-          ps <- endsIn ("pages of " ++ show n) (pagesOf ks n)
-          checkEq ("pages of " ++ show n ++ " for " ++ show ks ++ " are all of it") (wantFor notes0 ks) (concat ps)
-          check "...and none is longer than the count" (all ((<= n) . length) ps)
-      -- the cursor is a place in the order: what is after it, and not itself; a place that nobody has works too
-      forM_ (map place notes0 ++ [(73, 5), (100000, 1), (-5, 1)]) $ \p@(t, e) ->
-        forM_ [authors, ["a1", "b"]] $ \ks ->
-          checkEq ("after " ++ show p ++ " for " ++ show ks)
-            (map mk [ x | x@(a, _, _) <- newest notes0, a `elem` ks, place x < p ]) =<< ask ks (Just (VInt t, e)) 500
-      -- it is "now": a fact that was taken out takes the note out of it (its tuple is half made), and so does an erase
-      let (a5, t5, e5) = notes0 !! 5
-          (_, _, e7)   = notes0 !! 7
-      _ <- write h [Delete (Id e5) "note/at" (Lit (VInt t5))]
-      _ <- erase h [EraseIds [e7]]
-      let notes1 = [ x | x@(_, _, e) <- notes0, e /= e5, e /= e7 ]
-      checkEq ("a deleted time (" ++ T.unpack a5 ++ ") and an erased note") (wantFor notes1 authors) =<< ask authors Nothing 500
-      -- the keys may be references (an author is an entity): three authors, twelve notes, some of the same author and time
-      let ents = [ e | (_, _, e) <- take 3 notes1 ]
-      rs <- forM [0 .. 11 :: Int] $ \i -> do
-        let au = ents !! (i `mod` 3); at = 1000 + fromIntegral (i `div` 4) :: Int64
-        r <- write h [Create (Tmp 1) "r/by" (RefTo (Id au)), Create (Tmp 1) "r/at" (Lit (VInt at))]
-        pure (au, at, wrTemps r M.! 1)
-      let wantR ks = [ Datom e "r/by+at" (VTuple [Just (VInt (fromIntegral au)), Just (VInt at)])
-                     | (au, at, e) <- reverse (sortOn (\(_, t, e) -> (t, e)) rs), au `elem` ks ]
-          askR ks cur n = highestIn h "r/by+at" (map (VInt . fromIntegral) ks) cur n
-      forM_ [[head ents], [head ents, ents !! 2], ents] $ \ks -> do
-        checkEq ("references as keys: " ++ show ks) (wantR ks) =<< askR ks Nothing 500
-        let go cur = do
-              ds <- askR ks cur 3
-              case ds of
-                [] -> pure []
-                _  -> case dV (last ds) of
-                        VTuple [_, Just o] -> (ds ++) <$> go (Just (o, dE (last ds)))
-                        v                  -> error ("a fact that is not a pair: " ++ show v)
-        checkEq ("...in pages of 3: " ++ show ks) (wantR ks) =<< endsIn "pages of references" (go Nothing)
-      -- what is refused is the caller's
-      let refused why act = do
-            r <- try act :: IO (Either HosiError [Datom])
-            check why (case r of Left (BadArgument _) -> True; _ -> False)
-      refused "a count of 0" (ask authors Nothing 0)
-      refused "an attribute that is not in the schema" (highestIn h "no/such" [VStr "a"] Nothing 3)
-      refused "an attribute that is not a tuple" (highestIn h "note/at" [VInt 1] Nothing 3)
-      refused "a tuple of three" (highestIn h "x/three" [VStr "a"] Nothing 3)
-      refused "an order part that is not a long" (highestIn h "x/txtorder" [VStr "a"] Nothing 3)
-      refused "a key part with no type" (highestIn h "x/anykey" [VInt 1] Nothing 3)
-      refused "a key of another type" (highestIn h "note/by+at" [VStr "a", VInt 7] Nothing 3)
-      refused "a cursor of another type" (highestIn h "note/by+at" [VStr "a"] (Just (VStr "x", 1)) 3)
-      checkEq "...and the khana is still good" [] =<< verify h
-      closeHosi h)
 
   , ("dtlv: a composite tuple is made by the khana: it is read and looked up, one pair is held once, it follows its parts, and it is not written", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
@@ -4973,6 +4994,11 @@ lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before
         -- the JVM committed the write, and its answer was lost on the way back
         single <- try (write h bad)
         check "single write is reported uncertain, not refused" (uncertain single)
+        -- a seal now must not copy the batch whose fold is in doubt before the khana is caught up
+        -- (spec/Hosigraph/Protocol/SealOutside.lean: a chunk holds only what is folded): it repairs first
+        -- (no verify here: its rebuild would send the marker again, and the proxy would drop that answer)
+        sealed <- seal h
+        check "the seal went ahead once the khana was caught up" (isJust sealed)
         checkEq "the next read finds the committed fact, and the log that keeps it" (Just [VStr "drop-ack-marker", VStr "retained"]) =<< tags
         many <- writeMany h [bad, [Create (Id entity) "person/tag" (Lit (VStr "another unacknowledged fact"))]]
         check "ambiguous shared batch is not retried" (length many == 2 && all uncertain many)
