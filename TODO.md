@@ -31,7 +31,8 @@ This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi
 ## Would help
 
 * **A shared lock for readers.** A world has one opener: a second process that only wants to read (a backup, an inspector, a second reader of the same world) gets `WorldBusy`. A `LOCK_SH` on the same `events/lock` is possible with the same `flock`: readers share it, the writer takes it exclusively.
-  Open: a reader would see a world whose owner may seal or erase underneath it (a chunk directory swapped, a file gone), so it needs a read that survives that, or a promise that its answers are for one manifest. Waits for a user who needs it.
+  Open: a reader would see a world whose owner may seal or erase underneath it (a chunk directory swapped, a file gone), so it needs a read that survives that, or a promise that its answers are for one manifest.
+  **Planned** with khana-rkt as the main khana: [docs/khana-rkt-main.md](docs/khana-rkt-main.md), "Readers" (reader processes beside the writer through redb's `SingleWriter` mode, one cut of the khana and the events, pins for long reads). The store can already share its file.
 * **Many threads.** Not tested: `clean` from two threads at once, many readers while `seal` or `erase` runs, and "the world changed between the read and the lock" in a rewrite.
 * **A `verify` that walks both khanas in one `dtlv` process.** It asks for a page at a time, and each page is a `dtlv` process (about 110 of them on real data; the 65 s is 34 s of rebuild and about 30 s of this walk, not measured call by call). The JVM keeps one process and takes 22 s. `verify` is rare work.
 * **A time limit for a call to the resident khana.** Done in fixed form: a silent `KhanaDtlvRepl` or JVM sidecar call fails after five minutes and the process is restarted on the next call. Remaining: make the limit configurable if real workloads need longer.
