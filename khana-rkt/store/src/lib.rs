@@ -18,6 +18,26 @@
 //!
 //! Keys and values are bytes; what they mean is khana-rkt's business.
 //!
+//! # Sharing a file with other processes
+//!
+//! A store is opened in one of three ways ([`Sharing`]):
+//!
+//! * `Exclusive` (what `khs_open` does): this process alone has the file.  A
+//!   write may be left for a later one to make durable (`durable` = 0).
+//! * `SharedWriter`: this process writes, and other processes may read the
+//!   file at the same time, each seeing the newest commit when its read
+//!   starts (redb's `ConcurrencyMode::SingleWriter`).  Every write is durable:
+//!   redb keeps a write that is not durable in this process's memory only,
+//!   where no other process could read it.
+//! * `Reader`: read only, beside a `SharedWriter` (or with no writer at all).
+//!   A write is `KHS_READ_ONLY`.  `khs_replaced` says when the file at the
+//!   path is no longer the one opened (a khana made again and swapped in), so
+//!   the reader can open it afresh.
+//!
+//! An open that another process's way of opening rules out (an `Exclusive`
+//! open beside a reader, a reader beside an `Exclusive` writer, a second
+//! writer) is `KHS_BUSY`.
+//!
 //! # Safety
 //!
 //! The `khs_*` functions are the C ABI, and each is `unsafe`: it reads and
@@ -47,8 +67,8 @@
 //! `khs_last_error_into` and `khs_snapshot_last_error_into` have no such
 //! rule: they copy the text into `out` (`cap` writable bytes) while it is
 //! locked, and may be called while other calls run.
-use redb::{Builder, Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable,
-           TableDefinition, TableHandle};
+use redb::{Builder, ConcurrencyMode, Database, Durability, ReadOnlyDatabase, ReadOnlyTable, ReadTransaction,
+           ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::ops::Bound;
@@ -67,13 +87,73 @@ pub const KHS_CORRUPTED: i32 = 2;
 pub const KHS_PANIC: i32 = 3;
 pub const KHS_ERROR: i32 = 4;
 pub const KHS_BAD_ARG: i32 = 5;
+/// The file is open in another process in a way that rules this open out.
+pub const KHS_BUSY: i32 = 6;
+/// A write to a store opened as a reader.
+pub const KHS_READ_ONLY: i32 = 7;
+
+/// How this process shares the file with others (see the crate's documentation).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    Exclusive,
+    SharedWriter,
+    Reader,
+}
+
+impl Sharing {
+    fn from_code(c: i32) -> Result<Sharing, Fail> {
+        match c {
+            0 => Ok(Sharing::Exclusive),
+            1 => Ok(Sharing::SharedWriter),
+            2 => Ok(Sharing::Reader),
+            _ => Err(Fail::BadArg(format!("sharing {c}: 0 exclusive, 1 shared writer, 2 reader"))),
+        }
+    }
+    fn code(self) -> i32 {
+        match self {
+            Sharing::Exclusive => 0,
+            Sharing::SharedWriter => 1,
+            Sharing::Reader => 2,
+        }
+    }
+}
+
+enum Db {
+    Writer(Database),
+    Reader(ReadOnlyDatabase),
+}
+
+impl Db {
+    fn begin_read(&self) -> Result<ReadTransaction, Fail> {
+        match self {
+            Db::Writer(d) => d.begin_read().map_err(from_redb),
+            Db::Reader(d) => d.begin_read().map_err(from_redb),
+        }
+    }
+}
 
 const DIGESTS: TableDefinition<&str, &[u8]> = TableDefinition::new("__khana_digests");
 
 pub struct Store {
-    db: Database,
+    db: Db,
+    sharing: Sharing,
     repaired: bool,
+    path: String,
+    /// The file opened, as (device, inode), where the system says so: to tell when another file is put at the path.
+    identity: Option<(u64, u64)>,
     last_error: Mutex<CString>,
+}
+
+#[cfg(unix)]
+fn identity_of(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+// Elsewhere (Windows) a file that is open cannot be replaced, so there is nothing to tell.
+#[cfg(not(unix))]
+fn identity_of(_path: &str) -> Option<(u64, u64)> {
+    None
 }
 
 #[derive(Debug)]
@@ -81,6 +161,8 @@ pub enum Fail {
     Corrupted(String),
     Error(String),
     BadArg(String),
+    Busy(String),
+    ReadOnly(String),
 }
 impl Fail {
     fn code(&self) -> i32 {
@@ -88,20 +170,25 @@ impl Fail {
             Fail::Corrupted(_) => KHS_CORRUPTED,
             Fail::Error(_) => KHS_ERROR,
             Fail::BadArg(_) => KHS_BAD_ARG,
+            Fail::Busy(_) => KHS_BUSY,
+            Fail::ReadOnly(_) => KHS_READ_ONLY,
         }
     }
     fn message(&self) -> &str {
         match self {
-            Fail::Corrupted(s) | Fail::Error(s) | Fail::BadArg(s) => s,
+            Fail::Corrupted(s) | Fail::Error(s) | Fail::BadArg(s) | Fail::Busy(s) | Fail::ReadOnly(s) => s,
         }
     }
 }
 
-/// redb's own errors: what says the file is damaged is Corrupted, the rest Error.
+/// redb's own errors: what says the file is damaged is Corrupted, what says another process has it open in
+/// a way that rules this open out is Busy, the rest Error.
 fn from_redb<E: std::fmt::Display + std::fmt::Debug>(e: E) -> Fail {
     let text = format!("{e}");
     let debug = format!("{e:?}");
-    if debug.contains("Corrupted") || text.to_lowercase().contains("corrupt") {
+    if debug.contains("DatabaseAlreadyOpen") || debug.contains("LockProtocolMismatch") {
+        Fail::Busy(text)
+    } else if debug.contains("Corrupted") || text.to_lowercase().contains("corrupt") {
         Fail::Corrupted(text)
     } else {
         Fail::Error(text)
@@ -174,23 +261,57 @@ pub struct Op<'a> {
 
 impl Store {
     pub fn open(path: &str) -> Result<Store, Fail> {
+        Store::open_with(path, Sharing::Exclusive)
+    }
+
+    /// Open (a writer: or make) the file at `path`, shared with other processes as `sharing` says.  A reader
+    /// does not make the file, and does not repair it: a file that needs repair waits for its writer.
+    pub fn open_with(path: &str, sharing: Sharing) -> Result<Store, Fail> {
         let repaired = Arc::new(AtomicBool::new(false));
         let flag = repaired.clone();
         let mut b = Builder::new();
         b.set_repair_callback(move |_| flag.store(true, Ordering::SeqCst));
-        let db = b.create(path).map_err(from_redb)?;
-        Ok(Store { db, repaired: repaired.load(Ordering::SeqCst), last_error: Mutex::new(CString::default()) })
+        b.set_concurrency_mode(match sharing {
+            Sharing::Exclusive => ConcurrencyMode::ExclusiveWriter,
+            Sharing::SharedWriter | Sharing::Reader => ConcurrencyMode::SingleWriter,
+        });
+        let db = match sharing {
+            Sharing::Reader => Db::Reader(b.open_read_only(path).map_err(from_redb)?),
+            _ => Db::Writer(b.create(path).map_err(from_redb)?),
+        };
+        Ok(Store { db, sharing, repaired: repaired.load(Ordering::SeqCst), path: path.to_string(),
+                   identity: identity_of(path), last_error: Mutex::new(CString::default()) })
     }
 
     pub fn repaired(&self) -> bool {
         self.repaired
     }
 
+    pub fn sharing(&self) -> Sharing {
+        self.sharing
+    }
+
+    /// Is the file at the path no longer the one this store opened (taken away, or another put there)?
+    /// Always false where the system cannot say (and cannot replace an open file: Windows).
+    pub fn replaced(&self) -> bool {
+        match self.identity {
+            Some(id) => identity_of(&self.path) != Some(id),
+            None => false,
+        }
+    }
+
     /// All the changes in one transaction, with the digests.  `durable`: fsync
     /// now (otherwise kept as redb's Durability::None, made durable by the next
     /// durable write; a crash goes back to the last durable one, unharmed).
+    /// A `SharedWriter` makes every write durable, whatever `durable` says: one that is not lives only in this
+    /// process's memory, where the readers in other processes cannot see it.
     pub fn write(&self, ops: &[Op], durable: bool) -> Result<(), Fail> {
-        let mut tx = self.db.begin_write().map_err(from_redb)?;
+        let db = match &self.db {
+            Db::Writer(d) => d,
+            Db::Reader(_) => return Err(Fail::ReadOnly("this store was opened as a reader".into())),
+        };
+        let durable = durable || self.sharing == Sharing::SharedWriter;
+        let mut tx = db.begin_write().map_err(from_redb)?;
         tx.set_durability(if durable { Durability::Immediate } else { Durability::None }).map_err(from_redb)?;
         {
             let mut digests = tx.open_table(DIGESTS).map_err(from_redb)?;
@@ -237,7 +358,7 @@ impl Store {
 
     pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, Fail> {
         check_table_name(table)?;
-        let tx = self.db.begin_read().map_err(from_redb)?;
+        let tx = self.db.begin_read()?;
         let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new(table);
         let t = match tx.open_table(def) {
             Ok(t) => t,
@@ -256,7 +377,7 @@ impl Store {
     pub fn range(&self, table: &str, lo: Option<&[u8]>, hi: Option<&[u8]>, reverse: bool, limit: usize)
                  -> Result<Vec<Record>, Fail> {
         check_table_name(table)?;
-        let tx = self.db.begin_read().map_err(from_redb)?;
+        let tx = self.db.begin_read()?;
         let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new(table);
         let t = match tx.open_table(def) {
             Ok(t) => t,
@@ -271,22 +392,26 @@ impl Store {
     /// A snapshot: what is committed now, read for as long as it is kept, while
     /// writes go on.
     pub fn snapshot(&self) -> Result<Snapshot, Fail> {
-        Ok(Snapshot { tx: self.db.begin_read().map_err(from_redb)?, tables: Mutex::new(HashMap::new()),
+        Ok(Snapshot { tx: self.db.begin_read()?, tables: Mutex::new(HashMap::new()),
                       last_error: Mutex::new(CString::default()) })
     }
 
     /// redb's check_integrity, then every record of every table read and
     /// checked, and the counts and sums held up against the digests.  redb
-    /// cannot check its own structure while a snapshot is open; then only the
-    /// records are checked, and the second result is false.
+    /// cannot check its own structure while a snapshot is open, nor from a
+    /// reader (its check commits); then only the records are checked, and the
+    /// second result is false.
     pub fn verify(&mut self) -> Result<(u64, bool), Fail> {
-        let whole = match self.db.check_integrity() {
-            Ok(true) => true,
-            Ok(false) => return Err(Fail::Corrupted("check_integrity repaired the file".into())),
-            Err(redb::DatabaseError::TransactionInProgress) => false,
-            Err(e) => return Err(from_redb(e)),
+        let whole = match &mut self.db {
+            Db::Reader(_) => false,
+            Db::Writer(d) => match d.check_integrity() {
+                Ok(true) => true,
+                Ok(false) => return Err(Fail::Corrupted("check_integrity repaired the file".into())),
+                Err(redb::DatabaseError::TransactionInProgress) => false,
+                Err(e) => return Err(from_redb(e)),
+            },
         };
-        let tx = self.db.begin_read().map_err(from_redb)?;
+        let tx = self.db.begin_read()?;
         let digests = match tx.open_table(DIGESTS) {
             Ok(t) => Some(t),
             Err(redb::TableError::TableDoesNotExist(_)) => None,
@@ -533,9 +658,48 @@ fn give(buf: Vec<u8>, out: *mut *mut u8, out_len: *mut usize) {
 #[no_mangle]
 pub unsafe extern "C" fn khs_open(path: *const c_char, out: *mut *mut Store, repaired: *mut i32,
                            err: *mut c_char, err_len: usize) -> i32 {
+    unsafe { open_into(path, 0, out, repaired, err, err_len) }
+}
+
+/// Open the file at `path` shared as `sharing` says: 0 exclusive (as `khs_open`), 1 a writer that other
+/// processes may read beside, 2 a reader (see the crate's documentation).  `KHS_BUSY` when another
+/// process has the file open in a way that rules this out.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
+#[no_mangle]
+pub unsafe extern "C" fn khs_open_shared(path: *const c_char, sharing: i32, out: *mut *mut Store, repaired: *mut i32,
+                                  err: *mut c_char, err_len: usize) -> i32 {
+    unsafe { open_into(path, sharing, out, repaired, err, err_len) }
+}
+
+/// How the store was opened: 0 exclusive, 1 shared writer, 2 reader.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
+#[no_mangle]
+pub unsafe extern "C" fn khs_sharing(s: *const Store) -> i32 {
+    unsafe { &*s }.sharing().code()
+}
+
+/// 1 when the file at the store's path is no longer the one it opened (gone, or another put there), so a
+/// reader should open it afresh; 0 otherwise, and always 0 where the system cannot tell.
+///
+/// # Safety
+///
+/// See the crate's Safety section.
+#[no_mangle]
+pub unsafe extern "C" fn khs_replaced(s: *const Store) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| unsafe { &*s }.replaced() as i32)).unwrap_or(0)
+}
+
+unsafe fn open_into(path: *const c_char, sharing: i32, out: *mut *mut Store, repaired: *mut i32,
+                    err: *mut c_char, err_len: usize) -> i32 {
     let (code, message) = guard_msg(|| {
         let p = unsafe { CStr::from_ptr(path) }.to_str().map_err(|_| Fail::BadArg("path is not UTF-8".into()))?;
-        let s = Store::open(p)?;
+        let s = Store::open_with(p, Sharing::from_code(sharing)?)?;
         unsafe {
             *repaired = s.repaired() as i32;
             *out = Box::into_raw(Box::new(s));
@@ -872,6 +1036,133 @@ mod tests {
         d.to_string_lossy().into_owned()
     }
 
+    fn put<'a>(k: &'a [u8], v: &'a [u8]) -> Op<'a> {
+        Op { table: "ave", key: k, value: Some(v) }
+    }
+
+    #[test]
+    fn a_reader_follows_a_shared_writer_and_cannot_write() {
+        let path = tmp("shared");
+        let w = Store::open_with(&path, Sharing::SharedWriter).unwrap();
+        w.write(&[put(b"a", b"1")], false).unwrap();
+        let r = Store::open_with(&path, Sharing::Reader).unwrap();
+        assert_eq!(r.sharing(), Sharing::Reader);
+        assert_eq!(r.get("ave", b"a").unwrap().as_deref(), Some(&b"1"[..]));
+        // a snapshot keeps what it saw; a read after the next commit sees it
+        let snap = r.snapshot().unwrap();
+        w.write(&[put(b"b", b"2")], false).unwrap();   // made durable all the same: the reader sees it
+        assert_eq!(r.get("ave", b"b").unwrap().as_deref(), Some(&b"2"[..]));
+        assert_eq!(snap.get("ave", b"b").unwrap(), None);
+        match r.write(&[put(b"c", b"3")], true) {
+            Err(Fail::ReadOnly(_)) => {}
+            other => panic!("a reader wrote: {other:?}"),
+        }
+        // a reader checks the records, not redb's structure (that check commits)
+        let mut r = r;
+        drop(snap);
+        assert_eq!(r.verify().unwrap(), (2, false));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn opens_that_rule_each_other_out_are_busy() {
+        let path = tmp("busy");
+        drop(Store::open(&path).unwrap());   // the file exists, closed
+        let r = Store::open_with(&path, Sharing::Reader).unwrap();
+        // an exclusive writer beside a reader: busy, not a plain error, so the host can say why
+        match Store::open(&path) {
+            Err(f @ Fail::Busy(_)) => assert_eq!(f.code(), KHS_BUSY),
+            Err(f) => panic!("not busy: {f:?}"),
+            Ok(_) => panic!("an exclusive writer opened beside a reader"),
+        }
+        // a shared writer beside it is fine
+        let w = Store::open_with(&path, Sharing::SharedWriter).unwrap();
+        w.write(&[put(b"k", b"v")], false).unwrap();
+        assert_eq!(r.get("ave", b"k").unwrap().as_deref(), Some(&b"v"[..]));
+        drop(r);
+        drop(w);
+        // and a reader beside an exclusive writer is busy
+        let x = Store::open(&path).unwrap();
+        assert!(matches!(Store::open_with(&path, Sharing::Reader), Err(Fail::Busy(_))));
+        drop(x);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_reader_does_not_make_a_file() {
+        let path = tmp("nofile");
+        assert!(Store::open_with(&path, Sharing::Reader).is_err());
+        assert!(!std::path::Path::new(&path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_tells_when_another_file_is_put_at_its_path() {
+        let path = tmp("swap");
+        let fresh = tmp("swap-fresh");
+        let w = Store::open_with(&path, Sharing::SharedWriter).unwrap();
+        w.write(&[put(b"old", b"1")], true).unwrap();
+        let r = Store::open_with(&path, Sharing::Reader).unwrap();
+        assert!(!r.replaced());
+        drop(w);
+        // a khana made again beside it, then swapped in (as a rebuild does)
+        let w2 = Store::open_with(&fresh, Sharing::SharedWriter).unwrap();
+        w2.write(&[put(b"new", b"2")], true).unwrap();
+        drop(w2);
+        std::fs::rename(&fresh, &path).unwrap();
+        assert!(r.replaced());
+        // the old one is still read, as it was, until the reader lets it go
+        assert_eq!(r.get("ave", b"old").unwrap().as_deref(), Some(&b"1"[..]));
+        drop(r);
+        let r2 = Store::open_with(&path, Sharing::Reader).unwrap();
+        assert!(!r2.replaced());
+        assert_eq!(r2.get("ave", b"new").unwrap().as_deref(), Some(&b"2"[..]));
+        drop(r2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The test binary run again as another process: a reader of KHS_CHILD_READ that waits for KHS_CHILD_WANT
+    /// records to be committed, then says how many it saw.
+    #[test]
+    fn child_reader() {
+        let (Ok(path), Ok(want)) = (std::env::var("KHS_CHILD_READ"), std::env::var("KHS_CHILD_WANT")) else { return };
+        let want: u64 = want.parse().unwrap();
+        let r = Store::open_with(&path, Sharing::Reader).unwrap();
+        let t0 = std::time::Instant::now();
+        loop {
+            let n = r.snapshot().unwrap().count("ave", None, None, u64::MAX).unwrap();
+            if n >= want || t0.elapsed().as_secs() > 20 {
+                println!("KHS_CHILD_SAW {n}");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_reader_in_another_process_follows_the_writer() {
+        let path = tmp("process");
+        let w = Store::open_with(&path, Sharing::SharedWriter).unwrap();
+        w.write(&[put(b"\x00\x00", b"x")], false).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::child_reader", "--nocapture", "--test-threads=1"])
+            .env("KHS_CHILD_READ", &path)
+            .env("KHS_CHILD_WANT", "200")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // the child opens while this process writes
+        for i in 1u16..200 {
+            w.write(&[put(&i.to_be_bytes(), b"x")], false).unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("KHS_CHILD_SAW 200"), "{text}");
+        drop(w);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn write_read_range_verify() {
         let path = tmp("basic");
@@ -899,7 +1190,8 @@ mod tests {
         s.write(&[Op { table: "ave", key: b"k", value: Some(b"v") }], false).unwrap();
         assert_eq!(s.verify().unwrap(), (1, true));
         // damage of the catalog: the table goes, its digest stays
-        let tx = s.db.begin_write().unwrap();
+        let Db::Writer(db) = &s.db else { unreachable!() };
+        let tx = db.begin_write().unwrap();
         let def: TableDefinition<&[u8], &[u8]> = TableDefinition::new("ave");
         assert!(tx.delete_table(def).unwrap());
         tx.commit().unwrap();

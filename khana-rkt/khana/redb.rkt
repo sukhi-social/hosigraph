@@ -18,6 +18,19 @@
 ;;   (store-close st)
 ;;   (store-address st) / (store-attach n)       ; read it from another place too
 ;;
+;; Other processes may read the file while this one writes (redb's SingleWriter mode):
+;;
+;;   (store-open path #:sharing 'shared-writer)   ; writes, and every write is fsynced (a write
+;;                                                ; that is not lives only in this process's memory)
+;;   (store-open path #:sharing 'reader)          ; in another process: reads each newest commit;
+;;                                                ; a write is exn:khana-store with kind 'read-only
+;;   (store-replaced? st)                         ; another file at the path now (a khana made again):
+;;                                                ; close it and open the path afresh
+;;   (store-sharing st)                           ; 'exclusive, 'shared-writer or 'reader
+;;
+;; An open that another process's open rules out (exclusive beside a reader, a reader beside an
+;; exclusive writer, a second writer) is exn:khana-store with kind 'busy.
+;;
 ;; A snapshot reads what was committed when it was taken, however long it is
 ;; kept (a redb read transaction); it is freed with snap-close, or when it is
 ;; garbage.
@@ -29,6 +42,7 @@
 (require ffi/unsafe racket/runtime-path)
 
 (provide store-open store-close store-address store-attach store-write! store-get store-range store-verify store-verified-whole? store-repaired?
+         store-sharing store-replaced?
          store-available?
          store-snapshot snap-close snap-get snap-range snap-range-each snap-count snap-exists
          (struct-out exn:khana-store))
@@ -55,6 +69,10 @@
 
 (define c-open (fn "khs_open" (_fun _path (o : (_ptr o _pointer)) (rep : (_ptr o _int)) _bytes _size
                                     -> (r : _int) -> (values r o rep))))
+(define c-open-shared (fn "khs_open_shared" (_fun _path _int (o : (_ptr o _pointer)) (rep : (_ptr o _int)) _bytes _size
+                                                  -> (r : _int) -> (values r o rep))))
+(define c-sharing (fn "khs_sharing" (_fun _pointer -> _int)))
+(define c-replaced (fn "khs_replaced" (_fun _pointer -> _int)))
 (define c-close (fn "khs_close" (_fun _pointer -> _void)))
 (define c-last-error-into (fn "khs_last_error_into" (_fun _pointer _bytes _size -> _size)))
 (define c-free (fn "khs_free" (_fun _pointer _size -> _void)))
@@ -80,7 +98,7 @@
         (loop n)
         (bytes->string/utf-8 (subbytes buf 0 (min n cap)) #\?))))
 
-(define (kind-of code) (case code [(2) 'corrupted] [(3) 'panic] [(5) 'bad-arg] [else 'error]))
+(define (kind-of code) (case code [(2) 'corrupted] [(3) 'panic] [(5) 'bad-arg] [(6) 'busy] [(7) 'read-only] [else 'error]))
 
 (define (fail who st code)
   (define msg (if (and st (store-ptr st)) (error-text c-last-error-into (store-ptr st)) ""))
@@ -97,9 +115,15 @@
   (c-free p n)
   b)
 
-(define (store-open path)
+(define (store-open path #:sharing [sharing 'exclusive])
   (define err (make-bytes 512 0))
-  (define-values (r p rep) (c-open (if (path? path) path (string->path path)) err 512))
+  (define file (if (path? path) path (string->path path)))
+  (define-values (r p rep)
+    (case sharing
+      [(exclusive) (c-open file err 512)]
+      [(shared-writer) (c-open-shared file 1 err 512)]
+      [(reader) (c-open-shared file 2 err 512)]
+      [else (raise-argument-error 'store-open "(or/c 'exclusive 'shared-writer 'reader)" sharing)]))
   (unless (zero? r)
     (define msg (let ([i (for/first ([b err] [i (in-naturals)] #:when (zero? b)) i)]) (subbytes err 0 (or i 512))))
     (raise (exn:khana-store (format "store-open: ~a (~a)" (bytes->string/utf-8 msg #\?) (kind-of r))
@@ -107,6 +131,14 @@
   (define st (store p (= rep 1)))
   (set-store-snaps! st (make-weak-hasheq))
   st)
+
+(define (store-sharing st)
+  (case (c-sharing (live st 'store-sharing)) [(1) 'shared-writer] [(2) 'reader] [else 'exclusive]))
+
+;; Is the file at the store's path no longer the one it opened?  (Always #f where the system cannot replace an
+;; open file, Windows.)
+(define (store-replaced? st)
+  (= 1 (c-replaced (live st 'store-replaced?))))
 
 ;; Another place may read through a store this place opened: it is given the
 ;; store's address (a number can cross between places) and attaches to it.
