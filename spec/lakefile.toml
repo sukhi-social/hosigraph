@@ -1,5 +1,5 @@
 name = "hosigraph-spec"
-defaultTargets = ["Hosigraph"]
+defaultTargets = ["Hosigraph", "HosigraphViews", "HosigraphLibs"]
 
 [[require]]
 name = "mathlib"
@@ -34,5 +34,16 @@ path = "vendor/DBSP"
 name = "veil"
 path = "vendor/veil/Veil"
 
+# The model: Core, Impl, Spec, Design, Hole and Lib.  Mathlib and CSLib only.
 [[lean_lib]]
 name = "Hosigraph"
+
+# Views kept as DBSP streams of Z-sets (Hosigraph/Views).
+[[lean_lib]]
+name = "HosigraphViews"
+roots = ["Hosigraph.Views"]
+
+# Every library loaded together with the model (Hosigraph/Libs.lean).
+[[lean_lib]]
+name = "HosigraphLibs"
+roots = ["Hosigraph.Libs"]
