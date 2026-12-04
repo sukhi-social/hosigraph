@@ -26,7 +26,7 @@ main = do
   query h "[:find ?e :in $ ?q :where [(fulltext $ :note/body ?q) [[?e ?a ?v]]]]" [InScalar (VStr "猫")]
 ```
 
-What hosigraph does with a tokenizer (the second attribute `note/body.words`, the query rewritten, the schema mark, `clean`) is in [the guide](../../docs/guide.md#words-of-your-own-a-tokenizer); this README is about the Japanese part.
+What hosigraph does with a tokenizer (the second attribute `note/body.words`, the query rewritten, the schema mark, `clean`) is in [the guide](../../docs/guide.md#words-of-your-own-a-tokenizer-experimental); this README is about the Japanese part.
 
 * **You bring two things.** `sudachi` ([sudachi.rs](https://github.com/WorksApplications/sudachi.rs), Apache-2.0; a `cargo build --release` gives it) and a dictionary ([SudachiDict](https://github.com/WorksApplications/SudachiDict); the `core` one is `system_core.dic`, 200 MB). Neither is in this package.
   If the program or the dictionary is not there, `newSudachi` throws `BackendMissing`, and nothing is started.

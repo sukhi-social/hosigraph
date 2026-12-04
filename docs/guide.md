@@ -8,6 +8,16 @@ It follows the [design document v0.2.0-draft](hosiDB-design-v0.2.0-draft.md), wh
 the Binary Fuse filter and the "deep path" that reads a chunk by ranges (see "The filter and the deep path"),
 and the local part of Erase, cleaning and freezing (see "Erase, clean and freeze"). **S3 itself is not here.** The code is in Haskell.
 
+## Contents
+
+* **Start:** [The idea](#the-idea), [What the names mean](#what-the-names-mean), [Get started](#get-started), [Use it](#use-it), [Host ids and UUIDs](#host-ids-and-uuids)
+* **Write and read:** [Writing only if](#writing-only-if), [Faster with groups](#faster-with-groups), [Order and cut, tuples, and words](#order-and-cut-tuples-and-words)
+* **Where "now" lives:** [Where "now" lives](#where-now-lives), [khana-rkt inside the process: `KhanaRacket` (experimental)](#khana-rkt-inside-the-process-khanaracket-experimental), [Measurements](#measurements)
+* **Take out, keep, rebuild:** [Erase, clean and freeze](#erase-clean-and-freeze), [A backup of an open world](#a-backup-of-an-open-world), [Reading the past into a khana, newest first](#reading-the-past-into-a-khana-newest-first)
+* **From other languages:** [From other languages (`setu/`, `hosigraph-abi/`)](#from-other-languages-setu-hosigraph-abi), [`hosigraph stdio`](#hosigraph-stdio)
+* **What it promises, and where it stops:** [Errors](#errors), [Limits](#limits), [Schema evolution and old facts](#schema-evolution-and-old-facts), [What 0.3 promises](#what-03-promises)
+* **Inside:** [How the files are laid out](#how-the-files-are-laid-out), [The filter and the deep path](#the-filter-and-the-deep-path), [What is inside a chunk](#what-is-inside-a-chunk), [Notes on the current state](#notes-on-the-current-state), [Open questions for the design document](#open-questions-for-the-design-document)
+
 ## The idea
 
 * Every change is an **event**: a `Create` or a `Delete` of one fact. Events are only added, never edited.
@@ -37,16 +47,6 @@ They also test a khana that is behind the events and a khana that is ahead of th
 | **khana** (刹那, setsuna) | Pali for "a moment" (Sanskrit: kṣaṇa). In hosigraph, it is **"now"**: the events folded into one moment. The design document calls it the **core material** (芯材). |
 | **Events** | The part that holds the truth: the tail log, the chunks, the manifest, and "find the events of one ID". The name is a placeholder (`Sky` was another candidate). |
 | **Probe** | The check for a point lookup. It is a pun: `Hosi` + `Khana` sounds like "hoshi kana", "is it a star?" |
-
-`historyTrace` asks the chunk's filter first (see "The filter and the deep path"); a chunk that the filter turns away is never opened.
-After the MPHF (see "How the files are laid out") says "it is here", Probe asks the slot twice. It answers one of four things:
-
-* `Star`: the key matches.
-* `LookAlike`: the fingerprint matches by chance, but the key is different.
-* `NotStar`: the fingerprint is different. (On the deep path, with no MPHF: the id is outside every block's range.)
-* `EmptySky`: the slot is empty.
-
-On the deep path `LookAlike` also means "the id is inside a block's range, but that block does not have it".
 
 ## Get started
 
@@ -139,7 +139,134 @@ main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
 | `clean` | Let what `erase` took out go from the disk: write the chunks again without it, and make the khana a new file. |
 | `freeze` | Put a month that nobody has read or written for a while into one cold chunk. Does nothing unless `hcColdAfterMs` is set. |
 
-You can also use `Hosigraph.Internal.Events` alone, without a khana. The tests cover this. Which of its names are promised: see "What 0.1 promises".
+You can also use `Hosigraph.Internal.Events` alone, without a khana. The tests cover this. Which of its names are promised: see "What 0.3 promises".
+
+## Host ids and UUIDs
+
+Which id an entity has for the host, and the value that is a UUID.
+
+### Host ids: the primary key
+
+```haskell
+schema = M.fromList
+  [ ("user/name", attr TString)
+  , ("post/by",   ref) ]
+
+cfg = defaultConfig { hcPrimaryKey = Just (PrimaryKey "app/id" TString) }
+
+r <- write h
+  [ Create (NewEntity 1) "app/id"    (Lit (VStr "u_frege"))
+  , Create (NewEntity 1) "user/name" (Lit (VStr "Frege"))
+  , Create (NewEntity 2) "app/id"    (Lit (VStr "p_001"))
+  , Create (NewEntity 2) "post/by"   (RefTo (NewEntity 1)) ]
+
+write h [ Create (Entity (wrTemps r M.! 1)) "user/name" (Lit (VStr "Gottlob Frege")) ]
+```
+
+In 0.3 the default `Hosigraph` API is host-id-only. `Id` is the host value (a string or UUID, according to the configured primary key), never hosigraph's internal numeric entity id.
+
+* **Configure one shared id attribute:** `hcPrimaryKey = Just (PrimaryKey attr type)`, where the type is `TString` or `TUuid`. `openHosi` adds that attribute as a unique value when it is not declared.
+* **A new entity carries its public id in the same batch.** The host chooses every value; hosigraph never makes one. Primary ids cannot be changed or deleted.
+* **References are tagged when they appear as ordinary values.** A value read back is `VRef (Resolved id)`, or `VRef Unresolved` when the target cannot be named (usually erased). Write references use `RefTo`.
+* **Queries need result columns.** `RAttr` converts a column by its attribute schema, `REntity` converts an entity column, `RRaw` leaves it alone, and `RPull` converts pull trees recursively. In query text, an entity literal is `[:hosi/ref id]`; a bare long is an ordinary long.
+* **The internal number is still available, but not preferred.** The numeric-id API moved to `Hosigraph.Internal.Raw` for migration, diagnostics and recovery. It has no normal stability promise. `Hosigraph.Migration` and the `migrationStatus` / `migrateMissingPrimaryIds` / `migrateMissingPrimaryIdsProvided` helpers wrap the ordinary pre-0.3 migration path.
+* **Conversion caches are bounded.** Positive forward and reverse primary-id resolutions are cached in memory; `hcPrimaryIdCacheEntries` defaults to 100,000 entries, `Nothing` is unbounded, and `Just 0` disables caching. When a cache is full, the entry used longest ago goes. A cache miss is resolved again, so eviction never changes answers.
+* **The events do not change.** They still contain numeric internal ids, so 0.1/0.2 event files remain readable; the API conversion happens at the boundary and is cached/batched.
+
+### UUIDs: `TUuid`
+
+```haskell
+schema = M.fromList [ ("doc/uuid", identity (attr TUuid)) ]
+write h [ Create (NewEntity 1) "doc/public-id" (Lit (VStr "d1"))
+        , Create (NewEntity 1) "doc/uuid" (Lit (VUuid 0x01a21aecc46b7226 0xb63c5ab791b7584a)) ]
+-- [:find ?e :where [?e :doc/uuid #uuid "01a21aec-c46b-7226-b63c-5ab791b7584a"]]
+```
+
+A UUID is a value, `VUuid` (128 bits, the high half first), and `TUuid` is the type of an attribute that holds one (Datalevin's `:db.type/uuid`).
+Values sort as their bytes do, so UUIDv7 values sort by time. hosigraph does not make UUIDs: the host does. The internal id stays the 64-bit integer.
+
+* **A `TUuid` attribute takes a UUID and nothing else**, and a UUID goes into no other typed attribute (an attribute with no type takes it). A batch that breaks this is a
+  `WriteRejected` before anything is logged, for `Create` and for `Delete`; in `writeMany` only that batch. A condition of `writeIf` with a value of the wrong kind is a `BadArgument`.
+  The check is hosigraph's own because the khana's is not enough: with Datalevin 1.2.10 (JVM), one retraction of a string from a uuid attribute made every later write fail
+  until the database was opened again.
+* **A query says that it means a UUID:** `#uuid "..."` in its text, or `InScalar (VUuid ..)` as an input. A string is not read as one there; the query fails or finds nothing.
+* **Text:** `uuidText` and `parseUuid` (`Takka.Types`). Read in either case, written in lower case.
+* **Through the C door:** `#uuid "..."` in EDN; `{"type":"uuid","value":"..."}` in JSON, where a plain string is also read as one for an attribute that `open` declared as `uuid`. In Elixir, `{:uuid, "..."}`.
+* **The files:** a world that holds a UUID cannot be opened by 0.2 or older (see "The files" below). A world without one is byte for byte what it was.
+
+## Writing only if
+
+Read-then-write has a hole: between your read and your write another writer can go in, and your write is made
+from a "now" that is no longer there (two people press "like" at once, and one like is lost). `writeIf` closes it.
+
+```haskell
+data Cond = Holds Id Keyword Value   -- this entity has this value for this attribute, now
+          | Lacks Id Keyword Value   -- ...does not have it
+          | Unset Id Keyword         -- ...has no value at all for this attribute
+
+writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
+
+-- "add one to the likes", and read again if somebody was first
+bump h post = do
+  [m] <- getEntities h [post]
+  let n = case M.lookup "post/likes" m of Just [VInt k] -> k; _ -> 0
+  r <- writeIf h [Holds post "post/likes" (VInt n)] [Create (Entity post) "post/likes" (Lit (VInt (n + 1)))]
+  either (const (bump h post)) (const (pure ())) r
+```
+
+* The conditions are checked with the events lock held, against "now" in the khana (one read, however many
+  entities are named), and the batch is written under the same lock. No other writer can come between the check and the write.
+* `Right report`: the conditions held and the batch went in, as `write` does.
+* `Left conds`: these conditions did not hold (in the order given). **Nothing was written, and no seq was used.**
+  Retrying is yours: read again, and call again. hosigraph does not loop for you, because only you know what to do with what you read.
+* Which one for which job: `Holds` is compare-and-set (a counter, a status that moves from A to B); `Lacks` is "if I have
+  not done this yet" (a value in a many-attribute); `Unset` is "set it up once". "Create it if it is not there" needs none of them
+  for a new entity: hosigraph gives the ids, and a `unique` attribute in the schema already refuses a second one.
+* Bad input is an exception, as in `write`: an empty batch, or a condition whose public id does not resolve is `BadArgument`.
+  If a condition fails and the batch is also bad, you hear about the condition first.
+* There is no `NewEntity` in a condition: a new entity has no state to ask about.
+* `writeMany` has no conditions: a later batch may depend on what an earlier one did.
+* The check reads the same "now" that `getEntity` reads, so what you read and what the check sees can only differ
+  if somebody wrote in between. That is what `Holds` is for.
+* With `dtlv exec` (removed), a read made at the very moment another call writes could fail to open the
+  database. The lock only orders the writers; it does not stop an outside read. (The JVM backend was not tried for this.)
+  `KhanaDtlvRepl` asks its one process one thing at a time, so two calls of hosigraph do not meet in two processes; the tests of `writeIf` run on it and pass.
+
+Through the C door it is the same call: `write` takes an optional `:when`, a vector of `[:holds id attr v]`,
+`[:lacks id attr v]` and `[:unset id attr]`. When one does not hold the answer is the error kind `:conflict`
+(status `HOSI_ERR_APP`), and its message is the failed conditions as EDN text. From Elixir: `Hosi.write(db, ops, when: [...])`
+(then `{:error, {:app, :conflict, message}}`).
+
+## Faster with groups
+
+Every call to a Datalevin khana is a round trip. To save them, ask and write in groups.
+
+```haskell
+es <- getEntities h [a, b, c]                                  -- [Map attribute [values]], in the order you ask
+rs <- queryMany h [(q1, []), (q2, [InScalar (VInt 70)])]       -- [rows], in the order you ask
+cs <- queryCellsMany h [(pullQ, []), (q1, [])]                 -- pull is also accepted
+
+rs <- writeMany h [ batch1, batch2, batch3 ]                   -- [Either HosiError WriteReport], in order
+```
+
+**Reading in groups**
+
+* All answers come from **the same moment**. No other write comes between them.
+* If one question fails, the whole call fails and returns nothing. hosigraph refuses a bad query (and `InRules`) **before it sends anything**.
+* `dtlv` starts one process, however many questions you ask. A list of 3000 IDs travels as data, so the JVM does not refuse to compile it.
+
+**Writing in groups**
+
+* `writeMany` gives the same result as one `write` for each batch. The batches stay separate: each one has its own `NewEntity` names and its own IDs.
+* A bad batch (empty, or the reserved ID 1) becomes `Left (BadArgument …)` in its place. The others go in.
+* If the khana refuses the whole lot, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
+  The good ones go in. Only the refused ones become `Left (WriteRejected …)`. The seq numbers of a refused batch are freed for the next one.
+* A seal that falls due happens once, after the last batch. Only that report has `wrSealed`.
+* If the system stops in the middle, the log keeps the first batches or none, **never half of a batch.**
+* There is no automatic grouping of `write` calls from many threads. That needs a use case with many writers.
+
+hosigraph also groups work inside: when it opens, it folds all unfolded batches of the tail log in **one** transaction,
+and it reads `foldedSeq` once. A catch-up of 5 batches starts 3 `dtlv` processes, not 8.
 
 ## Order and cut, tuples, and words
 
@@ -233,55 +360,6 @@ page2 <- highestIn h "note/by+at" keys (Just (place (last page1))) 20   -- the 2
 * **Through the C door** it is `highest-in`: `{:op :highest-in :args {:attr :note/by+at :keys ["u1" "u7"] :limit 20 :after {:val 1700000000000 :id 5678}}}`, and the answer is `[{:key "u7" :val 1700000000000 :id 5678} ...]`; give the last one's `:val` and `:id` as `:after`. In Elixir, `Hosi.highest_in(db, :"note/by+at", ["u1", "u7"], 20, after: place)`.
   Only the shape of the call was tested there, on a small world; the times above are the Haskell call's.
 
-### UUIDs: `TUuid`
-
-```haskell
-schema = M.fromList [ ("doc/uuid", identity (attr TUuid)) ]
-write h [ Create (NewEntity 1) "doc/public-id" (Lit (VStr "d1"))
-        , Create (NewEntity 1) "doc/uuid" (Lit (VUuid 0x01a21aecc46b7226 0xb63c5ab791b7584a)) ]
--- [:find ?e :where [?e :doc/uuid #uuid "01a21aec-c46b-7226-b63c-5ab791b7584a"]]
-```
-
-A UUID is a value, `VUuid` (128 bits, the high half first), and `TUuid` is the type of an attribute that holds one (Datalevin's `:db.type/uuid`).
-Values sort as their bytes do, so UUIDv7 values sort by time. hosigraph does not make UUIDs: the host does. The internal id stays the 64-bit integer.
-
-* **A `TUuid` attribute takes a UUID and nothing else**, and a UUID goes into no other typed attribute (an attribute with no type takes it). A batch that breaks this is a
-  `WriteRejected` before anything is logged, for `Create` and for `Delete`; in `writeMany` only that batch. A condition of `writeIf` with a value of the wrong kind is a `BadArgument`.
-  The check is hosigraph's own because the khana's is not enough: with Datalevin 1.2.10 (JVM), one retraction of a string from a uuid attribute made every later write fail
-  until the database was opened again.
-* **A query says that it means a UUID:** `#uuid "..."` in its text, or `InScalar (VUuid ..)` as an input. A string is not read as one there; the query fails or finds nothing.
-* **Text:** `uuidText` and `parseUuid` (`Takka.Types`). Read in either case, written in lower case.
-* **Through the C door:** `#uuid "..."` in EDN; `{"type":"uuid","value":"..."}` in JSON, where a plain string is also read as one for an attribute that `open` declared as `uuid`. In Elixir, `{:uuid, "..."}`.
-* **The files:** a world that holds a UUID cannot be opened by 0.2 or older (see "The files" below). A world without one is byte for byte what it was.
-
-### Host ids: the primary key
-
-```haskell
-schema = M.fromList
-  [ ("user/name", attr TString)
-  , ("post/by",   ref) ]
-
-cfg = defaultConfig { hcPrimaryKey = Just (PrimaryKey "app/id" TString) }
-
-r <- write h
-  [ Create (NewEntity 1) "app/id"    (Lit (VStr "u_frege"))
-  , Create (NewEntity 1) "user/name" (Lit (VStr "Frege"))
-  , Create (NewEntity 2) "app/id"    (Lit (VStr "p_001"))
-  , Create (NewEntity 2) "post/by"   (RefTo (NewEntity 1)) ]
-
-write h [ Create (Entity (wrTemps r M.! 1)) "user/name" (Lit (VStr "Gottlob Frege")) ]
-```
-
-In 0.3 the default `Hosigraph` API is host-id-only. `Id` is the host value (a string or UUID, according to the configured primary key), never hosigraph's internal numeric entity id.
-
-* **Configure one shared id attribute:** `hcPrimaryKey = Just (PrimaryKey attr type)`, where the type is `TString` or `TUuid`. `openHosi` adds that attribute as a unique value when it is not declared.
-* **A new entity carries its public id in the same batch.** The host chooses every value; hosigraph never makes one. Primary ids cannot be changed or deleted.
-* **References are tagged when they appear as ordinary values.** A value read back is `VRef (Resolved id)`, or `VRef Unresolved` when the target cannot be named (usually erased). Write references use `RefTo`.
-* **Queries need result columns.** `RAttr` converts a column by its attribute schema, `REntity` converts an entity column, `RRaw` leaves it alone, and `RPull` converts pull trees recursively. In query text, an entity literal is `[:hosi/ref id]`; a bare long is an ordinary long.
-* **The internal number is still available, but not preferred.** The numeric-id API moved to `Hosigraph.Internal.Raw` for migration, diagnostics and recovery. It has no normal stability promise. `Hosigraph.Migration` and the `migrationStatus` / `migrateMissingPrimaryIds` / `migrateMissingPrimaryIdsProvided` helpers wrap the ordinary pre-0.3 migration path.
-* **Conversion caches are bounded.** Positive forward and reverse primary-id resolutions are cached in memory; `hcPrimaryIdCacheEntries` defaults to 100,000 entries, `Nothing` is unbounded, and `Just 0` disables caching. When a cache is full, the entry used longest ago goes. A cache miss is resolved again, so eviction never changes answers.
-* **The events do not change.** They still contain numeric internal ids, so 0.1/0.2 event files remain readable; the API conversion happens at the boundary and is cached/batched.
-
 ### Tuples: `tuple`
 
 ```haskell
@@ -352,7 +430,7 @@ The khana is a Datalevin database. There are two ways to reach it. (A third, `Kh
 
 | | `KhanaDatalevinJvm java jar` (default) | `KhanaDtlvRepl path` |
 |---|---|---|
-| What it is | Datalevin in **one JVM that stays up** (one JVM for each `Hosi`) | Datalevin in **one native `dtlv repl` that stays up** (one process for each `Hosi`) | Datalevin through the `dtlv` command, **one process for each operation** |
+| What it is | Datalevin in **one JVM that stays up** (one JVM for each `Hosi`) | Datalevin in **one native `dtlv repl` that stays up** (one process for each `Hosi`) |
 | One operation | about 0.6 to 0.9 ms (the first call: 1.3 to 1.6 s to start) | about 0.1 ms to read, 0.25 ms to write (the first call: about 30 ms to start) |
 | What you need | JDK 21 or newer, and the jar (about 93 MB) | one `dtlv` file (tried with 1.2.11) |
 | Write-ahead log | yes (relaxed) | yes (the same) |
@@ -499,81 +577,8 @@ Everything said above holds here too: one Racket per process, one pool of reader
 
 * **The bundle is code.** `DIR` holds machine code (the boot files, the compiled modules, the store's `.so`) that runs inside the host with its rights, as libhosi does. Ship it with libhosi, and let only those who may change libhosi change it. `:khana` should never be taken from a user.
 * **The first open chooses the Racket for the process.** Racket boots at the first open with `:racket`, before the world itself is opened, and stays when that open fails or the world is closed. An open with another `DIR` is refused until the process ends. Two spellings of one place (`/opt/b`, `/opt/./b`, a symbolic link to it) are the same `DIR`.
-## Writing only if
 
-Read-then-write has a hole: between your read and your write another writer can go in, and your write is made
-from a "now" that is no longer there (two people press "like" at once, and one like is lost). `writeIf` closes it.
-
-```haskell
-data Cond = Holds Id Keyword Value   -- this entity has this value for this attribute, now
-          | Lacks Id Keyword Value   -- ...does not have it
-          | Unset Id Keyword         -- ...has no value at all for this attribute
-
-writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
-
--- "add one to the likes", and read again if somebody was first
-bump h post = do
-  [m] <- getEntities h [post]
-  let n = case M.lookup "post/likes" m of Just [VInt k] -> k; _ -> 0
-  r <- writeIf h [Holds post "post/likes" (VInt n)] [Create (Entity post) "post/likes" (Lit (VInt (n + 1)))]
-  either (const (bump h post)) (const (pure ())) r
-```
-
-* The conditions are checked with the events lock held, against "now" in the khana (one read, however many
-  entities are named), and the batch is written under the same lock. No other writer can come between the check and the write.
-* `Right report`: the conditions held and the batch went in, as `write` does.
-* `Left conds`: these conditions did not hold (in the order given). **Nothing was written, and no seq was used.**
-  Retrying is yours: read again, and call again. hosigraph does not loop for you, because only you know what to do with what you read.
-* Which one for which job: `Holds` is compare-and-set (a counter, a status that moves from A to B); `Lacks` is "if I have
-  not done this yet" (a value in a many-attribute); `Unset` is "set it up once". "Create it if it is not there" needs none of them
-  for a new entity: hosigraph gives the ids, and a `unique` attribute in the schema already refuses a second one.
-* Bad input is an exception, as in `write`: an empty batch, or a condition whose public id does not resolve is `BadArgument`.
-  If a condition fails and the batch is also bad, you hear about the condition first.
-* There is no `NewEntity` in a condition: a new entity has no state to ask about.
-* `writeMany` has no conditions: a later batch may depend on what an earlier one did.
-* The check reads the same "now" that `getEntity` reads, so what you read and what the check sees can only differ
-  if somebody wrote in between. That is what `Holds` is for.
-* With `dtlv exec` (removed), a read made at the very moment another call writes could fail to open the
-  database. The lock only orders the writers; it does not stop an outside read. (The JVM backend was not tried for this.)
-  `KhanaDtlvRepl` asks its one process one thing at a time, so two calls of hosigraph do not meet in two processes; the tests of `writeIf` run on it and pass.
-
-Through the C door it is the same call: `write` takes an optional `:when`, a vector of `[:holds id attr v]`,
-`[:lacks id attr v]` and `[:unset id attr]`. When one does not hold the answer is the error kind `:conflict`
-(status `HOSI_ERR_APP`), and its message is the failed conditions as EDN text. From Elixir: `Hosi.write(db, ops, when: [...])`
-(then `{:error, {:app, :conflict, message}}`).
-
-## Faster with groups
-
-Every call to a Datalevin khana is a round trip. To save them, ask and write in groups.
-
-```haskell
-es <- getEntities h [a, b, c]                                  -- [Map attribute [values]], in the order you ask
-rs <- queryMany h [(q1, []), (q2, [InScalar (VInt 70)])]       -- [rows], in the order you ask
-cs <- queryCellsMany h [(pullQ, []), (q1, [])]                 -- pull is also accepted
-
-rs <- writeMany h [ batch1, batch2, batch3 ]                   -- [Either HosiError WriteReport], in order
-```
-
-**Reading in groups**
-
-* All answers come from **the same moment**. No other write comes between them.
-* If one question fails, the whole call fails and returns nothing. hosigraph refuses a bad query (and `InRules`) **before it sends anything**.
-* `dtlv` starts one process, however many questions you ask. A list of 3000 IDs travels as data, so the JVM does not refuse to compile it.
-
-**Writing in groups**
-
-* `writeMany` gives the same result as one `write` for each batch. The batches stay separate: each one has its own `NewEntity` names and its own IDs.
-* A bad batch (empty, or the reserved ID 1) becomes `Left (BadArgument …)` in its place. The others go in.
-* If the khana refuses the whole lot, hosigraph cuts all batches from the log and writes them one by one, as `write` does.
-  The good ones go in. Only the refused ones become `Left (WriteRejected …)`. The seq numbers of a refused batch are freed for the next one.
-* A seal that falls due happens once, after the last batch. Only that report has `wrSealed`.
-* If the system stops in the middle, the log keeps the first batches or none, **never half of a batch.**
-* There is no automatic grouping of `write` calls from many threads. That needs a use case with many writers.
-
-hosigraph also groups work inside: when it opens, it folds all unfolded batches of the tail log in **one** transaction,
-and it reads `foldedSeq` once. A catch-up of 5 batches starts 3 `dtlv` processes, not 8.
-
-### Measurements
+## Measurements
 
 Taken on **2026-11-16**: an Apple M4 with 16 GB, macOS (arm64), the world on the internal SSD, GHC 9.10.3 (`-O1`), Datalevin 1.2.10 (JVM: Temurin 21), `fsync` on.
 One program does it all, **`scripts/bench.hs`** (build it with `scripts/build-ghc.sh bench`; it is not part of the cabal package). Run it alone on the machine: the numbers are times.
@@ -640,187 +645,6 @@ A small program over `openHosiWith` (not in the repository): a world of 1,000 pe
   On a made-up world of 100,000 *people* (2026-11-13) one `dtlv` took about 260 MB, and the JVM about 300 MB resident that a smaller heap did not remove. The memory depends on the data.
   The JVM is started with no heap setting.
 * A world of 25,000 entities is **small**. Nothing here was measured above 530,000 events.
-
-## Limits
-
-* `query` does not accept `InRules`, because a `Rule` is a structure and not EDN text. Write the rules inside the query.
-* **`dtlv` 1.2.10 cannot do `(max ?x)` or `(min ?x)`** (`KhanaDtlvRepl` runs the same interpreter as `dtlv exec` did). In `dtlv exec` 1.2.10, they return the collection of values, not the maximum or the minimum.
-  They seem to resolve to `clojure.core/max` and `min`. `count`, `sum`, and `avg` are correct, and the same jar on a JVM is correct too.
-  So the problem is in the interpreter of the native `dtlv`. hosigraph returns an error and does not read the result.
-  **`dtlv` 1.2.11 does them right** (tried through `KhanaDtlvRepl`; its test asks for both). The canary test for `dtlv exec` went with it.
-* The query parser refuses aggregates such as `distinct` or `(max 2 ?x)` before they reach Datalevin, so no backend can send them.
-* NaN and ±Infinity have no EDN form, so hosigraph refuses to write them.
-* The order of rows is not guaranteed (a Datalevin answer is a set), **unless the query has `:order-by`** (see "Order and cut"). Sort the rows before you compare them otherwise.
-* Tested only with Datalevin 1.2.10 on macOS arm64 (JVM: Temurin 21). Its numbers (calls, opens, memory) are in "Measurements", for one machine.
-* **One opener at a time.** A world (a directory) is open in one place at a time: the first `openHosi` takes a lock (`events/lock`, `flock(2)`) and keeps it until `closeHosi`;
-  a second one, in this process or in another, stops with `WorldBusy` before it touches anything.
-  The lock is let go when the process dies, however it dies; a `lock` file left behind means nothing.
-  It keeps two writers from overwriting each other's records in the tail log.
-  Not promised: a directory on a network file system (`flock` may say yes to two machines), and Windows (there is no `System.Posix` there).
-  This is for writers and readers alike: **in 0.3 a world has one opener, and a second process cannot even read a world that the first one has open.**
-  A lock that readers share (for a backup, or an inspector) is not in 0.3; it is in `TODO.md`. To read a world that is open elsewhere, ask its owner for a `backup`, or copy `events/` while its owner is closed.
-
-## A backup of an open world
-
-`backup h dir` writes `dir/events`, and `openHosi` on `dir` then gives the world as it was at one moment: every write acknowledged before that
-moment, and none after it. The khana is not copied; that first open makes it from the events, so it takes as long as a rebuild.
-
-* Reads and writes go on. Chunks never change, so they are copied first without the lock. Writes wait only while the chunks made meanwhile,
-  the erase records, the manifest and the tail are copied.
-* Every chunk file and erase record is checked against the manifest (size and SHA-256). A mismatch is `Corrupt`.
-* The copy is made in `dir/events.partial`, synced and renamed. `dir/events` that exists is whole; a failed call removes its partial,
-  and a process that died in the middle leaves it, to be removed by hand. A `dir` that already has either one is refused (`BadArgument`).
-* What `erase` took out and `clean` has not yet removed from the chunks is in the copy too.
-* To restore, copy `events/` into the directory of a world that is closed and has no `events/` or khana of its own.
-
-## Schema evolution and old facts
-
-The events do not store the schema. Opening with another schema folds the events again under it, but hosigraph does not coerce old values. A string fact written under `TString` is refused when the attribute later becomes `TKeyword`, and a text fact written where a composite tuple now stands is refused when the attribute later becomes `tuple`; the open stops with `SchemaRefused`, and the world can still be opened with the old schema. This strictness is deliberate: Datalevin 1.2.10 accepts a bare string for a keyword attribute, but the result is incorrectly indexed and can fail later with a Java `ClassCastException`. There is no automatic rewrite in 0.3: migrate by writing explicit new facts or a new world under the new schema.
-
-## Errors
-
-A `HosiError` says which kind it is, so that you can answer it without reading the text. The C door tells the same kind as `{:error :kind ...}` (and as `HOSI_ERR_APP`).
-
-| `HosiError` | C door kind | What it says | What you do |
-|---|---|---|---|
-| `WriteRejected` | `write-rejected` | the batch was refused (for example a wrong type); nothing was kept | change the batch |
-| `WriteUniqueViolation` | `unique-violation` | a unique value is already held; the constructor carries the attribute and holder when the backend named them | read or choose another value, then retry |
-| `KhanaFailed` | `khana-failed` | the khana backend itself failed or stopped answering; nothing was kept | retry; check the backend process/installation |
-| `BadArgument` | `bad-argument` | the call itself is wrong: an empty batch, an id that is not an entity, a range that ends before it starts | change the call |
-| `Corrupt` | `corrupt` | a file does not match what its hash or format promises | stop; look at the world with `verify` |
-| `WorldBusy` | `world-busy` | the world is open already, in this process or another | close the other one, or try later. Nothing was touched |
-| `BackendMissing` | `backend-missing` | `dtlv`, or `java` and the Datalevin jar, is not where the config says | install it, or fix the path |
-| `SchemaRefused` | `schema-refused` | the khana cannot be made under this schema (a type that clashes with the data, a unique value that is not unique); nothing was changed | open again with the schema the world was made with |
-
-On writes, a khana backend that dies, cannot start, or stays silent is now `KhanaFailed`; a Datalevin unique constraint is `WriteUniqueViolation`. Caller-caused query and value errors outside writes are still not fully separated from backend failures; that remaining work is in `TODO.md`.
-
-## What 0.3 promises
-
-hosigraph 0.3 is **an embedded database for one process on one machine, on a local disk.** It brings Datalevin along
-(the `dtlv` program, or JDK 21 and the standalone jar), and the README says so on its first screen.
-**What 0.1.0 and 0.2.x wrote, 0.3 reads.** The event format did not change; the API did. The default `Hosigraph` module now exposes host primary ids and hides internal numeric entity ids. The numeric-id API moved to `Hosigraph.Internal.Raw` and has no normal stability promise.
-S3 brings failures of the network, which is a different promise (0.4).
-
-### The files
-
-| File | What is promised |
-|---|---|
-| `events/manifest` | `hosi-manifest/1` and `/2` are read by every 0.1.x and 0.2.x. `/3` (a world into whose chunks a UUID was ever sealed; it stays `/3`) is read from the release that has UUIDs. A format this code does not know is refused (`Corrupt`), and nothing is touched. |
-| `events/chunks/*/chunk.hosi` | `HOSICHK1`, **versions 1 and 2**, are both read (a world that began before 0.1 has version 1). New chunks are version 2, and **version 3** if they hold a UUID (the same layout, with value tag 6). A later layout will have a new version number, not a changed meaning. |
-| `filter.bin`, `mphf.idx` | Version 1 of each. A chunk may have no `filter.bin` (it is read without it) or no `mphf.idx` (a cold chunk). |
-| `events/erase/*.bin` | `HOSIERS1`. |
-| `events/tail.log` | Records of `length:4  crc32:4  payload`, with **no header** while no record holds a UUID. A log that may hold one begins with the 8 bytes `HOSITL2\n` (put there, by writing a new file and renaming it, before the first such record is appended); the records after the mark are the same. The first four bytes `HOSI` are reserved: no record starts that way (read as a length, it would be 1.1 GiB). Any mark that this code does not know is **refused** (`Corrupt`) and not cut, and 0.1.x and 0.2.x refuse the UUID mark the same way. A **torn end** (a crash in the middle of an append: the last record is short, or does not match its CRC) is cut at the open. A bad record with a **whole record after it** is not a torn end but damage: the open is refused (`Corrupt`, with the byte where the bad record begins), and the file is not cut. To open anyway, keep a copy and cut `tail.log` at that byte (what follows is lost). A damaged *last* record cannot be told from a torn one, and is cut. |
-| `khana-dtlv/` | **Nothing.** It is derived. A khana that is missing, behind, or made under another schema is made again from the events. |
-| `events/access.json`, `events/lock` | Nothing. A hint, and a lock; both may be missing. |
-
-**A world that holds a UUID cannot go back to 0.2 or older.** Their open stops with `Corrupt` (at the log's mark, or at `hosi-manifest/3`) and touches nothing (tried with the build from before UUIDs: an unsealed UUID, a sealed one, and a sealed one with later writes).
-A world that never held one is written as before, and the build from before UUIDs opens it (tried).
-
-A test holds this. `test/fixtures/world-0.1.0/` is a small world that 0.1.0 wrote (made by `spec --make-fixture DIR`), with chunks of both versions, a cold chunk, an erase record, and a tail that is not sealed.
-Every build opens it, and must show the events listed in `expected.txt`, and (with each khana) answer for each person as `expected.txt` says.
-**If a change makes that test fail, it is a change of the format.** It needs a new version number and a reader for the old one. Do not make the fixture again to make the test pass.
-
-Not tried: a world written by a build *older* than 0.1.0 (0.0.1.0). Its chunks are version 1, which the fixture has; its tail has the same shape. It was not opened with a real one.
-
-### The names
-
-`Hosigraph` lists them in the export list, in groups. Those **before the heading "Experimental"** are stable: within 0.3.x they are not removed, and what they mean does not change.
-New names, new fields in `HosiConfig`, in the reports and in `AttrSchema`, and new constructors of `HosiError` and of `Value` may come. So: build a config with `defaultConfig { … }`, and keep a catch-all case when you match an error.
-
-| | Names |
-|---|---|
-| **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `WriteValue`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
-| **Experimental** (may change, or go, in a 0.3.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `LiveBackfill` and its calls; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
-| **Not promised** | `Hosigraph.Internal.*`, including `Hosigraph.Internal.Raw`. `Internal.Raw` mirrors the numeric database model and is practically stable, but may change when the database changes. |
-
-One exception: `Hosigraph.Internal.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
-The rest of that module (erase, freeze, rewrite, access stamps, the pieces the khana folds from) is the inside of `Hosigraph`.
-Whoever uses the events alone owns "now": there is no khana to keep in step with them.
-
-The C door (`hosigraph-abi`, `libhosi`) is not covered here. It was seen working on macOS only, and it has its own documents.
-
-### Not in 0.3
-
-S3, distribution and sync, metrics, JSON-LD import, thaw and compression of cold chunks. Windows, and a directory on a network file system.
-
-## How the files are laid out
-
-| Word in the design document | Form here |
-|---|---|
-| Tail log | `events/tail.log`. One `write` is one record (length + CRC32). If a record is cut, hosigraph keeps what is before the cut and removes the rest. |
-| Hot chunk | `chunk.hosi`, `mphf.idx` and `filter.bin` in `events/chunks/<name>/`. One chunk for each kind and (creation) month. Nobody changes it. A chunk with no `filter.bin` is still read. |
-| ID | `(milliseconds since 2026-01-01) << 21 \| sequence number` (63 bits). The ID alone tells you the month. |
-| MPHF | A *minimal perfect hash*: it gives each known key its own slot, with no collisions. This one is PTHash-style and written for this project (`Hosigraph.Internal.Mphf`). Each slot has a 32-bit fingerprint and the position of the body, which `Probe` checks. |
-| Lock | `events/lock`: empty. Held with `flock(2)` for as long as the world is open ("One opener at a time", under Limits). A file left behind means nothing. |
-| Manifest | `events/manifest`. Line 1 is JSON. Line 2 is `sha256:`. hosigraph writes a tmp file and replaces the manifest by a rename. A chunk that is not in the manifest is outside the world; hosigraph cleans it at open. A world that has ever erased something is `hosi-manifest/2`, and a build that knows only `/1` refuses it (it must not read it and show what was erased). A world that never erased is still written as `/1`, byte for byte as before. |
-| Cold chunk | A chunk made by `freeze`: the events of one (kind, month), in bigger blocks (`hcColdBlockEvents`, 4,096 events; a hot chunk has 256), **no `mphf.idx`**, and `"tier": "cold"` in the manifest. It is found by the footer and one block, as on the deep path. |
-| Erase record | `events/erase/<chunk>-<generation>.bin`, format `HOSIERS1`: the ids of that chunk that were erased, as sorted ranges (6 to 8 bytes for each scattered id; a whole day is one range of 28 bytes). The manifest lists it next to the chunk; it is not inside the chunk's directory and not in the chunk's hash, because it belongs to the world, not to the chunk. It goes when the chunk is written again (`clean`, `freeze`). |
-| Use of months | `events/access.json`: when each (kind, month) was last read or written. A hint for `freeze`. It exists only when `hcColdAfterMs` is set. |
-| Core material | `khana/` or `khana-dtlv/` (`Hosigraph.Internal.Khana`). Create becomes `Add`, Delete becomes `Retract`. The folded position (`folded-seq`) is in the same transaction. |
-| Update | None. For an attribute with cardinality one, a newer Create wins. |
-| Binary Fuse filter | `filter.bin`: a 3-wise Binary Fuse filter with 16-bit prints over the entity ids of the chunk, written for this project (`Hosigraph.Internal.BinaryFuse`, after Graf and Lemire 2022). "Certainly not" is always right; "maybe" is wrong about 1 time in 65,536 for an id that is not there. |
-| Zone map | The manifest keeps the month, the ID range, and the seq range of each chunk. `historyTrace` shows how many chunks it skipped. |
-
-The names of the file formats (`HOSICHK1`, `hosi-manifest/1`, `hosi.meta/folded-seq`) keep `hosi`.
-
-### When the system stops
-
-`openHosi` repairs these at the next open:
-
-| Where it stopped | What happens at reopen |
-|---|---|
-| While it wrote the tail log | hosigraph cuts the half record. If the khana saw it, hosigraph builds the khana again. |
-| After the tail-log write, before the fold into the khana | hosigraph folds it at reopen. If the khana refuses it, hosigraph drops that record. |
-| While it wrote a chunk | hosigraph cleans the chunk that is not in the manifest. The tail log stays as it is. |
-| After the manifest swap, before the tail log is emptied | hosigraph ignores records with a sealed seq. Nothing is doubled. |
-| While it wrote `manifest.tmp` | hosigraph removes the tmp file. The old world stays. |
-| While `erase` wrote the records, before the manifest swap | hosigraph removes the records that the manifest does not list. Nothing was erased (the seal that came first stands on its own). |
-| After the manifest swap of an `erase`, before the khana forgot the entities | The khana's `erase-gen` is behind the manifest's, so hosigraph builds the khana again at open, from the events, which leave the erased ids out. |
-| While `clean` or `freeze` wrote a new chunk | The scratch directory (`.rewrite-…`, `.freeze-…`) is not in the manifest, so it goes at open. The old chunk stays. |
-| After the manifest swap of a rewrite or a freeze, before the old chunk is removed | The old chunk and its record are not in the manifest any more, so they go at open. |
-| While `clean` made the khana new | The old khana stays until the new one is checked and renamed. A leftover `….new` directory goes at open. If it stopped between the remove and the rename, there is no khana at open, so hosigraph builds it again. |
-| While `access.json` was written | A leftover `access.json.tmp` goes at open. A missing or unreadable `access.json` means every month was just used, so nothing is frozen early. |
-
-## The filter and the deep path
-
-The design document says "S3 and the deep path. Zone maps, Binary Fuse filters, Range GET."
-and "A question about the past skips the chunks that it does not need to read." Here are the zone map, the filter and the deep path; S3 is not here.
-
-**The order of the gates.** `history` (and `historyTrace`) asks each chunk the cheapest question first:
-
-1. the zone map in the manifest (month, ID range): no file is touched;
-2. the chunk's erase record, if it has one (see "Erase, clean and freeze"): it is in memory, so an erased ID is turned away without a read;
-3. the chunk's filter, `filter.bin`: one small file, read once and kept in memory;
-4. only for a "maybe": open the chunk reader;
-5. the MPHF slot, its fingerprint, and the key check.
-
-`LookupTrace` has the fields `ltSkippedByErase` and `ltSkippedByFilter`. A chunk that the record or the filter turns away is **never opened**
-(a test checks that `xsReadersOpen` stays 0). `verify` also checks that the filter never says no to an ID that is in the chunk.
-(The design document puts the erase check last. Asking it first gives the same answer for less work; see item 9 of [`design-notes.md`](design-notes.md).)
-
-**The deep path.** A reader takes a `ChunkSource` (`Hosigraph.Chunk`): "give me these bytes of this file",
-"give me this small file whole", "how big is `chunk.hosi`". `localSource` answers from a directory.
-An S3 bucket would answer the first one with Range GET. If the source has no `mphf.idx`, the reader does not need it:
-it binary-searches the footer's block table (first and last ID of each block) and reads **one block**.
-Measured on one made-up chunk of 4,000 IDs (256 events a block), counting the bytes the reader asks for:
-
-| | bytes |
-|---|---|
-| `chunk.hosi` | 40,428 |
-| `mphf.idx` | 52,036 |
-| `filter.bin` | 11,296 (about 22 bits an ID; with 50,000 IDs a test sees 19 to 20 bits, and the paper's formula goes toward 18 for very many) |
-| open a chunk: 4 ranges (start, header, trailer, footer) | 645 |
-| one lookup, no `mphf.idx`: 1 range | 1,604 to 2,564 |
-
-The tests count the ranges too: opening takes 4 and less than a quarter of the file; one present ID takes one range and less than a tenth of the file;
-an ID past the last block takes none. The MPHF way and the block way give the same answers (a property test, for both chunk versions).
-`mphf.idx` is bigger than the data here (about 13 bytes an ID). On the deep path a chunk could do without it.
-
-**Not here.**
-
-* **S3.** There is no S3 `ChunkSource`, no upload, and no manifest tier for a chunk that lives far away. `Events` only builds local sources. The plan is in [`TODO.md`](../TODO.md).
-* The filters are kept in memory with no limit, outside `hcReaderCacheBytes` (about 2.3 to 2.8 bytes an ID). A bucket with millions of chunks needs a limit.
-* Only a cold chunk (`freeze`) is written without `mphf.idx`; the deep path is reached by it, and by a source that does not have the file.
 
 ## Erase, clean and freeze
 
@@ -978,6 +802,19 @@ The cold read is slower for each id because it reads a block of 4,096 events and
 * **Not tested:** "the world changed between the read and the lock" in a rewrite or a freeze (it needs a second writer at an exact moment; the check reads right to me, but I have not seen it bite);
   stamping of use under real clocks and many readers at once; `clean` called from two threads at once.
 * **How many chunks a world may have:** below 10,000 nothing was slower than 0.35 s in a probe; at 100,000 a seal took 1.2 to 1.7 s and the first `history` 14 s.
+
+## A backup of an open world
+
+`backup h dir` writes `dir/events`, and `openHosi` on `dir` then gives the world as it was at one moment: every write acknowledged before that
+moment, and none after it. The khana is not copied; that first open makes it from the events, so it takes as long as a rebuild.
+
+* Reads and writes go on. Chunks never change, so they are copied first without the lock. Writes wait only while the chunks made meanwhile,
+  the erase records, the manifest and the tail are copied.
+* Every chunk file and erase record is checked against the manifest (size and SHA-256). A mismatch is `Corrupt`.
+* The copy is made in `dir/events.partial`, synced and renamed. `dir/events` that exists is whole; a failed call removes its partial,
+  and a process that died in the middle leaves it, to be removed by hand. A `dir` that already has either one is refused (`BadArgument`).
+* What `erase` took out and `clean` has not yet removed from the chunks is in the copy too.
+* To restore, copy `events/` into the directory of a world that is closed and has no `events/` or khana of its own.
 
 ## Reading the past into a khana, newest first
 
@@ -1153,6 +990,183 @@ What has been seen working: the Haskell tests above, and the ctypes conformance 
 * A host that is not Python. The runtime cannot be started again after `hosi_runtime_shutdown` (GHC's RTS refuses), and signal handlers are never installed
   (`--install-signal-handlers=no`), so Ctrl-C stays with the host.
 * Shipping. The dylib names GHC's libraries by absolute path; a copy for someone else's machine needs them gathered with it.
+
+## Errors
+
+A `HosiError` says which kind it is, so that you can answer it without reading the text. The C door tells the same kind as `{:error :kind ...}` (and as `HOSI_ERR_APP`).
+
+| `HosiError` | C door kind | What it says | What you do |
+|---|---|---|---|
+| `WriteRejected` | `write-rejected` | the batch was refused (for example a wrong type); nothing was kept | change the batch |
+| `WriteUniqueViolation` | `unique-violation` | a unique value is already held; the constructor carries the attribute and holder when the backend named them | read or choose another value, then retry |
+| `KhanaFailed` | `khana-failed` | the khana backend itself failed or stopped answering; nothing was kept | retry; check the backend process/installation |
+| `BadArgument` | `bad-argument` | the call itself is wrong: an empty batch, an id that is not an entity, a range that ends before it starts | change the call |
+| `Corrupt` | `corrupt` | a file does not match what its hash or format promises | stop; look at the world with `verify` |
+| `WorldBusy` | `world-busy` | the world is open already, in this process or another | close the other one, or try later. Nothing was touched |
+| `BackendMissing` | `backend-missing` | `dtlv`, or `java` and the Datalevin jar, is not where the config says | install it, or fix the path |
+| `SchemaRefused` | `schema-refused` | the khana cannot be made under this schema (a type that clashes with the data, a unique value that is not unique); nothing was changed | open again with the schema the world was made with |
+
+On writes, a khana backend that dies, cannot start, or stays silent is now `KhanaFailed`; a Datalevin unique constraint is `WriteUniqueViolation`. Caller-caused query and value errors outside writes are still not fully separated from backend failures; that remaining work is in `TODO.md`.
+
+## Limits
+
+* `query` does not accept `InRules`, because a `Rule` is a structure and not EDN text. Write the rules inside the query.
+* **`dtlv` 1.2.10 cannot do `(max ?x)` or `(min ?x)`** (`KhanaDtlvRepl` runs the same interpreter as `dtlv exec` did). In `dtlv exec` 1.2.10, they return the collection of values, not the maximum or the minimum.
+  They seem to resolve to `clojure.core/max` and `min`. `count`, `sum`, and `avg` are correct, and the same jar on a JVM is correct too.
+  So the problem is in the interpreter of the native `dtlv`. hosigraph returns an error and does not read the result.
+  **`dtlv` 1.2.11 does them right** (tried through `KhanaDtlvRepl`; its test asks for both). The canary test for `dtlv exec` went with it.
+* The query parser refuses aggregates such as `distinct` or `(max 2 ?x)` before they reach Datalevin, so no backend can send them.
+* NaN and ±Infinity have no EDN form, so hosigraph refuses to write them.
+* The order of rows is not guaranteed (a Datalevin answer is a set), **unless the query has `:order-by`** (see "Order and cut"). Sort the rows before you compare them otherwise.
+* Tested only with Datalevin 1.2.10 on macOS arm64 (JVM: Temurin 21). Its numbers (calls, opens, memory) are in "Measurements", for one machine.
+* **One opener at a time.** A world (a directory) is open in one place at a time: the first `openHosi` takes a lock (`events/lock`, `flock(2)`) and keeps it until `closeHosi`;
+  a second one, in this process or in another, stops with `WorldBusy` before it touches anything.
+  The lock is let go when the process dies, however it dies; a `lock` file left behind means nothing.
+  It keeps two writers from overwriting each other's records in the tail log.
+  Not promised: a directory on a network file system (`flock` may say yes to two machines), and Windows (there is no `System.Posix` there).
+  This is for writers and readers alike: **in 0.3 a world has one opener, and a second process cannot even read a world that the first one has open.**
+  A lock that readers share (for a backup, or an inspector) is not in 0.3; it is in `TODO.md`. To read a world that is open elsewhere, ask its owner for a `backup`, or copy `events/` while its owner is closed.
+
+## Schema evolution and old facts
+
+The events do not store the schema. Opening with another schema folds the events again under it, but hosigraph does not coerce old values. A string fact written under `TString` is refused when the attribute later becomes `TKeyword`, and a text fact written where a composite tuple now stands is refused when the attribute later becomes `tuple`; the open stops with `SchemaRefused`, and the world can still be opened with the old schema. This strictness is deliberate: Datalevin 1.2.10 accepts a bare string for a keyword attribute, but the result is incorrectly indexed and can fail later with a Java `ClassCastException`. There is no automatic rewrite in 0.3: migrate by writing explicit new facts or a new world under the new schema.
+
+## What 0.3 promises
+
+hosigraph 0.3 is **an embedded database for one process on one machine, on a local disk.** It brings Datalevin along
+(the `dtlv` program, or JDK 21 and the standalone jar), and the README says so on its first screen.
+**What 0.1.0 and 0.2.x wrote, 0.3 reads.** The event format did not change; the API did. The default `Hosigraph` module now exposes host primary ids and hides internal numeric entity ids. The numeric-id API moved to `Hosigraph.Internal.Raw` and has no normal stability promise.
+S3 brings failures of the network, which is a different promise (0.4).
+
+### The files
+
+| File | What is promised |
+|---|---|
+| `events/manifest` | `hosi-manifest/1` and `/2` are read by every 0.1.x and 0.2.x. `/3` (a world into whose chunks a UUID was ever sealed; it stays `/3`) is read from the release that has UUIDs. A format this code does not know is refused (`Corrupt`), and nothing is touched. |
+| `events/chunks/*/chunk.hosi` | `HOSICHK1`, **versions 1 and 2**, are both read (a world that began before 0.1 has version 1). New chunks are version 2, and **version 3** if they hold a UUID (the same layout, with value tag 6). A later layout will have a new version number, not a changed meaning. |
+| `filter.bin`, `mphf.idx` | Version 1 of each. A chunk may have no `filter.bin` (it is read without it) or no `mphf.idx` (a cold chunk). |
+| `events/erase/*.bin` | `HOSIERS1`. |
+| `events/tail.log` | Records of `length:4  crc32:4  payload`, with **no header** while no record holds a UUID. A log that may hold one begins with the 8 bytes `HOSITL2\n` (put there, by writing a new file and renaming it, before the first such record is appended); the records after the mark are the same. The first four bytes `HOSI` are reserved: no record starts that way (read as a length, it would be 1.1 GiB). Any mark that this code does not know is **refused** (`Corrupt`) and not cut, and 0.1.x and 0.2.x refuse the UUID mark the same way. A **torn end** (a crash in the middle of an append: the last record is short, or does not match its CRC) is cut at the open. A bad record with a **whole record after it** is not a torn end but damage: the open is refused (`Corrupt`, with the byte where the bad record begins), and the file is not cut. To open anyway, keep a copy and cut `tail.log` at that byte (what follows is lost). A damaged *last* record cannot be told from a torn one, and is cut. |
+| `khana-dtlv/` | **Nothing.** It is derived. A khana that is missing, behind, or made under another schema is made again from the events. |
+| `events/access.json`, `events/lock` | Nothing. A hint, and a lock; both may be missing. |
+
+**A world that holds a UUID cannot go back to 0.2 or older.** Their open stops with `Corrupt` (at the log's mark, or at `hosi-manifest/3`) and touches nothing (tried with the build from before UUIDs: an unsealed UUID, a sealed one, and a sealed one with later writes).
+A world that never held one is written as before, and the build from before UUIDs opens it (tried).
+
+A test holds this. `test/fixtures/world-0.1.0/` is a small world that 0.1.0 wrote (made by `spec --make-fixture DIR`), with chunks of both versions, a cold chunk, an erase record, and a tail that is not sealed.
+Every build opens it, and must show the events listed in `expected.txt`, and (with each khana) answer for each person as `expected.txt` says.
+**If a change makes that test fail, it is a change of the format.** It needs a new version number and a reader for the old one. Do not make the fixture again to make the test pass.
+
+Not tried: a world written by a build *older* than 0.1.0 (0.0.1.0). Its chunks are version 1, which the fixture has; its tail has the same shape. It was not opened with a real one.
+
+### The names
+
+`Hosigraph` lists them in the export list, in groups. Those **before the heading "Experimental"** are stable: within 0.3.x they are not removed, and what they mean does not change.
+New names, new fields in `HosiConfig`, in the reports and in `AttrSchema`, and new constructors of `HosiError` and of `Value` may come. So: build a config with `defaultConfig { … }`, and keep a catch-all case when you match an error.
+
+| | Names |
+|---|---|
+| **Stable** | Opening (`Hosi`, `HosiConfig`, `defaultConfig`, `openHosi`, `openHosiWith`, `closeHosi`, `withHosi`, `KhanaBackend`); writing (`Op`, `Ref`, `WriteValue`, `write`, `writeMany`, `writeIf`, `Cond`, `seal`, and their reports); `erase`, `clean`; reading now (`getEntity`, `query`, `queryCells`, and the `…Many` forms); `history`; `rebuildKhana`, `verify`; ids; `HosiError`, `Event`, `Kind`; the words of the khana that `Hosigraph` re-exports. |
+| **Experimental** (may change, or go, in a 0.3.x; the changelog says so) | `freeze` (when a month is cold is not settled; the cold chunk's file is promised, the call that makes it is not); `backup`, `BackupDone`; `historyTrace`, `LookupTrace`, `Probe`; `Stats`, `stats`; `Coverage`, `backfillSince`; `LiveBackfill` and its calls; `highest`, `highestIn` (an order that is not a long, and the other direction, may come; what they answer now is not meant to change). |
+| **Not promised** | `Hosigraph.Internal.*`, including `Hosigraph.Internal.Raw`. `Internal.Raw` mirrors the numeric database model and is practically stable, but may change when the database changes. |
+
+One exception: `Hosigraph.Internal.Events` **used alone** (no khana) is promised for `EventsConfig`, `defaultEventsConfig`, `openEvents`, `closeEvents`, `withEventsLock`, `record`, `recordMany`, `commit`, `rollback`, `seal`, `history`, `eventsAfter`, `lastSeq` and `verifyEvents`.
+The rest of that module (erase, freeze, rewrite, access stamps, the pieces the khana folds from) is the inside of `Hosigraph`.
+Whoever uses the events alone owns "now": there is no khana to keep in step with them.
+
+The C door (`hosigraph-abi`, `libhosi`) is not covered here. It was seen working on macOS only, and it has its own documents.
+
+### Not in 0.3
+
+S3, distribution and sync, metrics, JSON-LD import, thaw and compression of cold chunks. Windows, and a directory on a network file system.
+
+## How the files are laid out
+
+| Word in the design document | Form here |
+|---|---|
+| Tail log | `events/tail.log`. One `write` is one record (length + CRC32). If a record is cut, hosigraph keeps what is before the cut and removes the rest. |
+| Hot chunk | `chunk.hosi`, `mphf.idx` and `filter.bin` in `events/chunks/<name>/`. One chunk for each kind and (creation) month. Nobody changes it. A chunk with no `filter.bin` is still read. |
+| ID | `(milliseconds since 2026-01-01) << 21 \| sequence number` (63 bits). The ID alone tells you the month. |
+| MPHF | A *minimal perfect hash*: it gives each known key its own slot, with no collisions. This one is PTHash-style and written for this project (`Hosigraph.Internal.Mphf`). Each slot has a 32-bit fingerprint and the position of the body, which `Probe` checks. |
+| Lock | `events/lock`: empty. Held with `flock(2)` for as long as the world is open ("One opener at a time", under Limits). A file left behind means nothing. |
+| Manifest | `events/manifest`. Line 1 is JSON. Line 2 is `sha256:`. hosigraph writes a tmp file and replaces the manifest by a rename. A chunk that is not in the manifest is outside the world; hosigraph cleans it at open. A world that has ever erased something is `hosi-manifest/2`, and a build that knows only `/1` refuses it (it must not read it and show what was erased). A world that never erased is still written as `/1`, byte for byte as before. |
+| Cold chunk | A chunk made by `freeze`: the events of one (kind, month), in bigger blocks (`hcColdBlockEvents`, 4,096 events; a hot chunk has 256), **no `mphf.idx`**, and `"tier": "cold"` in the manifest. It is found by the footer and one block, as on the deep path. |
+| Erase record | `events/erase/<chunk>-<generation>.bin`, format `HOSIERS1`: the ids of that chunk that were erased, as sorted ranges (6 to 8 bytes for each scattered id; a whole day is one range of 28 bytes). The manifest lists it next to the chunk; it is not inside the chunk's directory and not in the chunk's hash, because it belongs to the world, not to the chunk. It goes when the chunk is written again (`clean`, `freeze`). |
+| Use of months | `events/access.json`: when each (kind, month) was last read or written. A hint for `freeze`. It exists only when `hcColdAfterMs` is set. |
+| Core material | `khana/` or `khana-dtlv/` (`Hosigraph.Internal.Khana`). Create becomes `Add`, Delete becomes `Retract`. The folded position (`folded-seq`) is in the same transaction. |
+| Update | None. For an attribute with cardinality one, a newer Create wins. |
+| Binary Fuse filter | `filter.bin`: a 3-wise Binary Fuse filter with 16-bit prints over the entity ids of the chunk, written for this project (`Hosigraph.Internal.BinaryFuse`, after Graf and Lemire 2022). "Certainly not" is always right; "maybe" is wrong about 1 time in 65,536 for an id that is not there. |
+| Zone map | The manifest keeps the month, the ID range, and the seq range of each chunk. `historyTrace` shows how many chunks it skipped. |
+
+The names of the file formats (`HOSICHK1`, `hosi-manifest/1`, `hosi.meta/folded-seq`) keep `hosi`.
+
+### When the system stops
+
+`openHosi` repairs these at the next open:
+
+| Where it stopped | What happens at reopen |
+|---|---|
+| While it wrote the tail log | hosigraph cuts the half record. If the khana saw it, hosigraph builds the khana again. |
+| After the tail-log write, before the fold into the khana | hosigraph folds it at reopen. If the khana refuses it, hosigraph drops that record. |
+| While it wrote a chunk | hosigraph cleans the chunk that is not in the manifest. The tail log stays as it is. |
+| After the manifest swap, before the tail log is emptied | hosigraph ignores records with a sealed seq. Nothing is doubled. |
+| While it wrote `manifest.tmp` | hosigraph removes the tmp file. The old world stays. |
+| While `erase` wrote the records, before the manifest swap | hosigraph removes the records that the manifest does not list. Nothing was erased (the seal that came first stands on its own). |
+| After the manifest swap of an `erase`, before the khana forgot the entities | The khana's `erase-gen` is behind the manifest's, so hosigraph builds the khana again at open, from the events, which leave the erased ids out. |
+| While `clean` or `freeze` wrote a new chunk | The scratch directory (`.rewrite-…`, `.freeze-…`) is not in the manifest, so it goes at open. The old chunk stays. |
+| After the manifest swap of a rewrite or a freeze, before the old chunk is removed | The old chunk and its record are not in the manifest any more, so they go at open. |
+| While `clean` made the khana new | The old khana stays until the new one is checked and renamed. A leftover `….new` directory goes at open. If it stopped between the remove and the rename, there is no khana at open, so hosigraph builds it again. |
+| While `access.json` was written | A leftover `access.json.tmp` goes at open. A missing or unreadable `access.json` means every month was just used, so nothing is frozen early. |
+
+## The filter and the deep path
+
+The design document says "S3 and the deep path. Zone maps, Binary Fuse filters, Range GET."
+and "A question about the past skips the chunks that it does not need to read." Here are the zone map, the filter and the deep path; S3 is not here.
+
+**The order of the gates.** `history` (and `historyTrace`) asks each chunk the cheapest question first:
+
+1. the zone map in the manifest (month, ID range): no file is touched;
+2. the chunk's erase record, if it has one (see "Erase, clean and freeze"): it is in memory, so an erased ID is turned away without a read;
+3. the chunk's filter, `filter.bin`: one small file, read once and kept in memory;
+4. only for a "maybe": open the chunk reader;
+5. the MPHF slot, its fingerprint, and the key check.
+
+`LookupTrace` has the fields `ltSkippedByErase` and `ltSkippedByFilter`. A chunk that the record or the filter turns away is **never opened**
+(a test checks that `xsReadersOpen` stays 0). `verify` also checks that the filter never says no to an ID that is in the chunk.
+(The design document puts the erase check last. Asking it first gives the same answer for less work; see item 9 of [`design-notes.md`](design-notes.md).)
+
+After the MPHF (see "How the files are laid out") says "it is here", Probe asks the slot twice. It answers one of four things:
+
+* `Star`: the key matches.
+* `LookAlike`: the fingerprint matches by chance, but the key is different.
+* `NotStar`: the fingerprint is different. (On the deep path, with no MPHF: the id is outside every block's range.)
+* `EmptySky`: the slot is empty.
+
+On the deep path `LookAlike` also means "the id is inside a block's range, but that block does not have it".
+
+**The deep path.** A reader takes a `ChunkSource` (`Hosigraph.Chunk`): "give me these bytes of this file",
+"give me this small file whole", "how big is `chunk.hosi`". `localSource` answers from a directory.
+An S3 bucket would answer the first one with Range GET. If the source has no `mphf.idx`, the reader does not need it:
+it binary-searches the footer's block table (first and last ID of each block) and reads **one block**.
+Measured on one made-up chunk of 4,000 IDs (256 events a block), counting the bytes the reader asks for:
+
+| | bytes |
+|---|---|
+| `chunk.hosi` | 40,428 |
+| `mphf.idx` | 52,036 |
+| `filter.bin` | 11,296 (about 22 bits an ID; with 50,000 IDs a test sees 19 to 20 bits, and the paper's formula goes toward 18 for very many) |
+| open a chunk: 4 ranges (start, header, trailer, footer) | 645 |
+| one lookup, no `mphf.idx`: 1 range | 1,604 to 2,564 |
+
+The tests count the ranges too: opening takes 4 and less than a quarter of the file; one present ID takes one range and less than a tenth of the file;
+an ID past the last block takes none. The MPHF way and the block way give the same answers (a property test, for both chunk versions).
+`mphf.idx` is bigger than the data here (about 13 bytes an ID). On the deep path a chunk could do without it.
+
+**Not here.**
+
+* **S3.** There is no S3 `ChunkSource`, no upload, and no manifest tier for a chunk that lives far away. `Events` only builds local sources. The plan is in [`TODO.md`](../TODO.md).
+* The filters are kept in memory with no limit, outside `hcReaderCacheBytes` (about 2.3 to 2.8 bytes an ID). A bucket with millions of chunks needs a limit.
+* Only a cold chunk (`freeze`) is written without `mphf.idx`; the deep path is reached by it, and by a source that does not have the file.
 
 ## What is inside a chunk
 
