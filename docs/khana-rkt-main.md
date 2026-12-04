@@ -57,6 +57,13 @@ one code path to get right, and one set of tests.
   returns, so a read that starts after that sees it.
 * **What a reader does not see:** a write that is in the tail but not yet in the khana (an uncertain write, or a
   khana that is catching up). `readerLag` says how far behind the khana is (`lastSeq` of the events minus F).
+* **After a crash, no read until the khana has caught up.** The khana on disk can be behind writes that were
+  acknowledged before the crash (it is flushed after the events). In the writer's process the open folds the tail
+  before it returns the handle, so this holds already. A reader process must not read while the writer is still
+  doing that: the writer holds an exclusive `flock` on `events/recovering` from the open of the events until the
+  khana has caught up, and a reader takes it shared at the start of each read (and waits, or answers `WorldBusy`).
+  Without it a read misses an acknowledged write (`spec/Hosigraph/Protocol/Crash.lean`: `reads_have_acked`, and
+  `CrashReadEarly.stale_after_reopen` for the read that does not wait).
 
 ### Sharing is a property of the world
 
@@ -83,8 +90,10 @@ So:
   into one khana transaction, so they pay one fsync for all of them.
 * **Later, if the fsync is too dear:** fsync the tail and the khana side by side (two threads), and answer when both
   are done. A crash between the two can leave the khana ahead of the events; the open sees that (F > `lastSeq`) and
-  makes the khana again. A reader may then have seen a write that was not kept. That is a weaker promise, so it is
-  a setting of its own, not the default of shared mode.
+  makes the khana again. A reader may then have seen a write that was not kept (`CrashParallel.seen_then_lost` in
+  `spec/Hosigraph/Protocol/Crash.lean`). That is a weaker promise, so it is a setting of its own, not the default
+  of shared mode. Even there the answer to the writer waits for the tail's fsync: answering once the khana has it
+  loses an acknowledged write (`CrashAckEarly.acked_then_lost`).
 
 ### The khana file is made again under a reader
 
@@ -177,6 +186,19 @@ system (redb's range locks are not safe there, and neither is `flock`). Reader p
 | 8 | Measured against Datalevin; bundles with Racket by default; the README and the guide tell khana-rkt first | the numbers are in `docs/perf-notes.md`, including where Datalevin is better |
 
 Steps 1 to 3 do not depend on readers, and can go first, in any order.
+
+### What the spec requires of steps 5 and 6
+
+Each rule was checked on a model in `spec/Hosigraph/Protocol` (Veil), with the same protocol minus the rule shown
+to fail. The test named is the one the step is done with.
+
+| step | rule | model | test |
+|---|---|---|---|
+| 5 | no read in a reader process while the writer catches up after a crash (`events/recovering`, above) | `Crash.reads_have_acked`; fails: `CrashReadEarly.stale_after_reopen` | a reader opened during a slow recovery (a fault hook in the catch-up) answers only after it, and sees every write acknowledged before the crash |
+| 5 | the tail must hold every record S + 1 … F; if F > S and it is empty, starts past S + 1 or ends before F, start again from the manifest (one function, used by the read and by the tests) | `ReadView.one_cut`; fails: `ReadViewNoRetry.gap_without_restart` | a seal between the reader's steps 1 and 3, by a fault hook, including a seal that leaves the tail empty |
+| 6 | one pin file per long read: write G, read the manifest again, pin the new one if it moved; remove the file when done | `Pin.never_broken`; fails: `PinNoRecheck.gone_before_pinned` | two long reads in one process keep both pins; a read through a busy writer finishes |
+| 6 | the writer deletes retired files only if no live pin is ≤ their generation | `Pin.never_broken`; fails: `PinIgnored.gone_under_pin` | files of a pinned generation stay through seals and an erase |
+| 6 | a pin file is removed only by one who takes its lock; `clean` tries the locks itself before it sweeps (so a dead reader's pin does go, not only may) | `PinClean.clean_true`, `dead_reader_released`; fails: `PinNoFlock.live_pin_removed` | a reader killed with a pin: the next `clean` reaps it and says the erased data is gone |
 
 ## Done
 
