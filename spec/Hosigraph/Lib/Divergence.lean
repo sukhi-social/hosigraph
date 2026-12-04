@@ -11,7 +11,8 @@ enough: it "may never finish under a busy writer".  So long reads pin a generati
   again.
 * `pinned_finishes`: with a pin, the reader reads its generation to the end whatever the writer does (that the
   pinned files stay is Protocol/Pin, checked in Veil); in any infinite execution in which the reader takes `K + 1`
-  steps, it has finished.
+  steps, it has finished.  The pin is held from the start: the steps that take it (write G, look at the manifest
+  again, perhaps write the new one) are Protocol/Pin's, and are not counted or bounded here.
 
 A read is `K` chunk reads; the state is the manifest's generation, the generation the reader reads, and how many
 chunks it has read.

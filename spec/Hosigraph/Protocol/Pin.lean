@@ -12,7 +12,9 @@ in `events/retired` for a later sweep.
 
 `Pin`: the reader never reads a chunk whose files were deleted (`never_broken`; model check, invariants proved).
 That the read then finishes, under any writer, is Lib/Divergence's `pinned_finishes`; without the pin it may
-not (`unpinned_may_starve`).  Each part of the pin is needed:
+not (`unpinned_may_starve`).  Its bound of K + 1 reader steps counts from a pin that has been checked: taking the
+pin (write G, look again, perhaps write the new one) can go round again each time the writer moves the generation
+in between, and nothing here bounds how often that happens under a busy writer.  Each part of the pin is needed:
 
 * `PinNoRecheck`: without the second look at the manifest, the writer can move the generation and delete the
   reader's files between its first look and its pin (`gone_before_pinned`).
@@ -109,7 +111,8 @@ set_option veil.smt.trust false
 #model_check { } { maxGen := 4 }
 
 sat trace [read_through_a_bump] {
-  any 7 actions
+  any 6 actions
+  readChunk
   assert (pc = 3 ∧ rg < gen ∧ gone + 1 = rg ∧ ¬ broken)
 }
 

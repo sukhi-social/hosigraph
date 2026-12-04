@@ -369,6 +369,8 @@ int khr_start(const char *boot_dir, const char *collects_dir, const char *config
 }
 
 int khr_call(const char *fn, const khr_arg *args, int nargs, uint8_t **out, size_t *out_len) {
+  /* checked here, not only in run: with KHANA_SERVE_IN_RACKET=1 the Racket loop reads the arguments first */
+  if (nargs < 0 || nargs > MAX_ARGS || (nargs > 0 && args == NULL)) return -2;
   call_t c = { .fn = fn, .args = args, .nargs = nargs, .code = -2 };
   mutex_lock(&lock);
   if (state != 2) { mutex_unlock(&lock); return -1; }

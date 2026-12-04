@@ -10,8 +10,9 @@ hosigraph, as the principles shape it:
 
 * A write: check the rule on the caught-up store, append the record with the next seq, absorb it
   (`write_ready`).  The log only grows, every record was allowed by those before it.
-* If absorbing fails or is not known: the record is logged and not absorbed (`uncertain_inv`); `recover` absorbs
-  what is missing (`recover_ready`).
+* If absorbing fails or is not known: the rule was checked on the caught-up store all the same, the record is
+  logged and not absorbed (`uncertain_inv`, `uncertain_lawful`); `recover` absorbs what is missing and keeps the log
+  (`recover_ready`, `recover_log`).
 * A query reads the store: the erased ids, then the khana (`answers`); a public id, the registry (`resolves`).
   Both say what Spec and Design say of the log.
 * A reader takes `folded` and the store; it sees one moment (`snapshot`).
@@ -89,7 +90,15 @@ def writeUncertain (h : Hosi V) (ev : Ev) : Hosi V := ⟨h.kept.writeUncertain (
 theorem uncertain_inv {h : Hosi V} (hi : h.Inv) (ev : Ev) : (h.writeUncertain ev).Inv :=
   ⟨Kept.writeUncertain_inv hi.1 _, seqs_snoc hi ev, by simp [writeUncertain]⟩
 
+/-- An uncertain write is checked as a certain one is, on the caught-up store: the log stays lawful. -/
+theorem uncertain_lawful {r : Rule} {h : Hosi V} (hr : h.Ready) {ev : Ev} (hc : r (V.read h.kept.st) ev)
+    (hl : Lawful r h.kept.log) : Lawful r (h.writeUncertain ev).kept.log :=
+  .snoc hl (by rwa [← read_ready hr])
+
 def recover (h : Hosi V) : Hosi V := ⟨h.kept.catchUp, h.next⟩
+
+/-- Recovery absorbs; it changes no record of the log. -/
+theorem recover_log (h : Hosi V) : h.recover.kept.log = h.kept.log := rfl
 
 theorem recover_ready {h : Hosi V} (hi : h.Inv) : h.recover.Ready :=
   ⟨⟨Kept.catchUp_inv hi.1, hi.2.1, hi.2.2⟩, Kept.catchUp_caughtUp _⟩
