@@ -46,7 +46,7 @@ This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi
 * **Stability, what is left of the plan** (items 1 and 2 are done: the in-place catch-up after a lost reply, and `F_FULLFSYNC` with the new names synced):
   * **Errors by kind, not by words.** `backendFailure` and `uniqueViolationOf` (`Raw.hs`) read Datalevin's English; a reworded message would change whether a batch is cut. Classify in the Clojure form (`ex-data`) and answer `[:refused {:kind ...}]`, and say "transport" only from typed Haskell exceptions. Put the `dtlv` version in the khana's mark.
   * **One slow call holds a runtime.** A short deadline for folds and a configurable one for queries; a restart budget (stop restarting after N deaths in M seconds and fail fast); a health status the C door and Elixir can read.
-  * **Seal outside the lock.** Build and hash the chunks for the events up to a seq without the events lock; take it only to swap the manifest and drop that part of the tail.
+  * **Seal outside the lock.** Build and hash the chunks for the events up to a seq without the events lock; take it only to swap the manifest and drop that part of the tail. Checked in `spec/Hosigraph/Protocol/SealOutside.lean`: copy only up to `folded` (which is also at most what is fsynced, so the bound stays even with refusals checked before the log), and install only if the generation has not moved since the copy (else drop the copy). The tests to write are its two failing traces: a refused record cut back after the copy (`SealPastFolded.stale_chunk_after_cut`), and an erase between the copy and the install (`SealNoGenCheck.stale_chunk_after_erase`).
   * **Crashes, everywhere.** Failpoints on the file steps (crash at each, reopen, check: acknowledged is there, nothing doubled, the khana is the fold of the events); a power cut on Linux in CI with LazyFS; the many-threads cases above.
   * **Not proved on macOS:** the `F_FULLFSYNC` code is compiled only there; the same `capi` call was checked on Linux with another command, not on a Mac.
 
@@ -199,14 +199,14 @@ Single PUT first; add multipart only when a chunk is big enough to need it (the 
 ### 5. Upload
 
 After `seal`: put `chunk.hosi` and `filter.bin` (not `mphf.idx`: the block table is enough on the deep path, and it was bigger than the data in our measurement).
-Order: **data first, manifest last**, so a crash leaves an object that nobody points at (like a chunk that is not in the manifest today).
-Compare the size and sha256 with the manifest before the manifest says "remote".
+Order: **the intent, the data, then the manifest**. Under the events lock, first write the upload's intent into the manifest ("being uploaded"); then put; then compare the size and sha256 with the manifest; only then does the manifest say "remote" (and the intent goes). A crash leaves an object that nobody points at (like a chunk that is not in the manifest today); the open drops an intent that has no uploader, and the object is then an orphan like any other.
+The intent is needed: with data first and manifest last alone, the cleaner (step 6) takes an uploaded, verified, not yet committed object for an orphan and deletes it, the upload commits, and the manifest points at nothing (`spec/Hosigraph/Protocol/S3.lean`, `S3NoIntent.lost_while_uploading`). Checking before the manifest says "remote" is needed too (`S3ManifestFirst.lost_after_torn_put`).
 **Question for nyanrus:** after a verified upload, does the local copy stay (a cache) or go (remote only)? Freezing probably decides; for now keep it.
 
 ### 6. Manifest: where a chunk lives
 
 A chunk entry gains a place (local, or remote with bucket and key prefix). Old manifests must still read as "local".
-Check how the manifest hash and signature cover it. Cleaning of objects the manifest does not list: `list prefix`, then delete (once the store has `delete`).
+Check how the manifest hash and signature cover it. Cleaning of objects the manifest does not list: `list prefix`, then, for each, under the events lock, read the manifest again and delete only if it still neither lists the object nor has an intent for it (once the store has `delete`). Deleting on the manifest as it was at the list loses a chunk whose upload was retried and committed in between (`S3CleanStale.lost_to_cleaner`). The model (`S3`) checks that the chunk is never lost and no answer is short, with one chunk; more chunks and bucket versioning are not modelled yet.
 
 ### 7. Events picks a source for each chunk
 
@@ -215,7 +215,7 @@ so that a restart does not fetch all of them again? Also the known gap: filters 
 
 ### 8. When the store is unreachable
 
-`history` must **fail**, never return a shorter list that looks complete. Add a `HosiError` for it. Timeouts. Retry with backoff for 5xx and connection errors;
+`history` must **fail**, never return a shorter list that looks complete (`S3.never_short`; `S3ShortRead.short_answer` is the bug). Add a `HosiError` for it. Timeouts. Retry with backoff for 5xx and connection errors;
 no retry for 403 and 404. Test this with the fake bucket (it can be told to fail).
 
 ### 9. `verify` for remote chunks
