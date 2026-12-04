@@ -4,7 +4,20 @@ defaultTargets = ["Hosigraph"]
 [[require]]
 name = "mathlib"
 git = "https://github.com/leanprover-community/mathlib4"
-rev = "v4.35.0"
+rev = "v4.36.0"
+
+# The Lean computer science library: transition systems, bisimulation, CCS, Kleene algebra, a cost monad.
+[[require]]
+name = "cslib"
+git = "https://github.com/leanprover/cslib"
+rev = "v4.36.0"
+
+# Iris: higher-order concurrent separation logic.
+[[require]]
+name = "iris"
+git = "https://github.com/leanprover-community/iris-lean"
+rev = "b0640393044eb6e77c99993c96a6f3b341c9f6a0"
+subDir = "Iris"
 
 [[lean_lib]]
 name = "Hosigraph"
