@@ -110,10 +110,6 @@ built with khana-rkt in it and a bundle of khana-rkt/scripts/bundle-racket.sh, s
 `:precheck_unique` (default `true`), `:join` (a second Repo over the same database), `:hosi` (the module
 that talks to hosigraph, default `Hosi`).
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:c5667a1e44685df341fdbda4e8a4caf34fa78dd8a68df359dc7d8476e40c531c -->
-
 ### Recovering a world with legacy values
 
 Back up the closed world and work on a copy with the original schema. Add `open: %{config: %{:"legacy-replay" => true}}` to the Repo options (merge it into any existing `open:` settings). When opening through `Hosi.start_link` directly, put the same key in `open.config`; the EDN ABI spelling is `:config {:legacy-replay true}`. Haskell uses `hcLegacyReplay = True`.
@@ -123,8 +119,6 @@ This allows older logged integers in double attributes, floats in long attribute
 This is separate from the public ID migration. It does not convert old Ecto tables into views.
 
 ## Testing your app
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 `config :my_app, MyApp.Repo, hosi: Ecto.Hosi.Fake` runs the Repo in memory with no libhosi or Datalevin.
 It refuses what hosigraph refuses of the usual calls, but it is a stand-in: test important paths against

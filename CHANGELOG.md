@@ -1,9 +1,5 @@
 # Changelog
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:d308a5caf8b994651a9b4e90d8ea2665a87a8c20988460be5e1001d902c4880c -->
-
 ## 0.3.0-rc.3 (not released)
 
 * **`KhanaRacket`** (experimental): khana-rkt (Racket, on redb) as a khana inside the process, with no other process, behind the cabal flag `khana-racket` (`cabal build -f khana-racket --disable-shared`). Racket CS runs on a thread of its own and is called from any Haskell thread. The 67 tests that every backend runs pass on it. `fulltext` attributes are refused for now. [The guide](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).
@@ -33,8 +29,6 @@
 
 ## 0.3.0-rc.2 (not released)
 
-<!-- /coderabbit-ai-generated:v1 -->
-
 **A breaking API release.** The event format is unchanged: events still carry hosigraph's internal time-sortable numeric ids. What changes is which identity the ordinary API exposes.
 
 * `Hosigraph` is now the public-id API: opening requires `hcPrimaryKey`; writes, reads, history, erase, newest-first walks and queries accept and return host string/UUID ids, with references explicit as `VRef` and unresolvable targets represented as `Unresolved`.
@@ -57,8 +51,6 @@
 
 * **Ordered Datalog queries:** simple descending pages over a long attribute can use a direct AVE seek, or a merge of key ranges when the query supplies keys and a matching tuple already exists. [Eligible patterns](docs/reads.md#automatic-index-paths-for-datalog).
 * **Upgrade from before rc.2:** new writes enforce schema types. Older logs can contain integers in double attributes, floats in long attributes, or strings in keyword attributes. Opening an intact khana can succeed even though verification or rebuilding refuses those events. Back up the closed world first. To recover, open a copy with the original schema and `hcLegacyReplay = True` in the Haskell configuration, then run `verify`. This replays the original values with Datalevin’s old coercions, including its unreliable keyword indexing. The log is unchanged, so keep the option for future rebuilds or export normalized facts to a new world. New writes remain strict.
-
-<!-- /coderabbit-ai-generated:v1 -->
 * **Write failures are more specific:** a backend unique constraint is `WriteUniqueViolation` (`unique-violation` through the ABI) instead of an unclassified `WriteRejected`, and khana process failure or silence is `KhanaFailed` (`khana-failed`) on writes.
 * **Resident khanas cannot wait forever:** a silent `dtlv repl` or JVM sidecar call fails after five minutes and is restarted on the next call. Native `dtlv repl` processes also get a best-effort POSIX watchdog if the host process dies without `closeHosi`.
 * **Multi-word fulltext:** searches use the complete tokenized text, including when the first word is a stop word. Without a cutoff the candidate queue is bounded by the indexed word facts. Explicit cutoffs and other search options are preserved.

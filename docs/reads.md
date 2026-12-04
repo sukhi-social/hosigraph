@@ -1,5 +1,3 @@
-<!-- coderabbit-ai-generated:v1 -->
-
 # Choose a read path
 
 | What you need | Haskell | Elixir |
@@ -42,10 +40,6 @@ For EDN requests use `:index-page` with `:source [:attribute :note/at]` or `:sou
 
 Entries are facts, so a many-valued attribute can return an entity more than once. Results are in descending order of value, then ID. A cursor is exclusive, so it resumes within a group of equal timestamps without losing ties. The operation checks one extra fact for a next page: `Nothing` or `nil` means no more facts matched on that read, even if the last page was full. Later pages and separate entity reads can see intervening writes.
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:0a7dc079911b02335ee0c7bd66f7d529f6c1e5066e83d0272fbc9e6d599716c3 -->
-
 ## Automatic index paths for Datalog
 
 You can also write the first page as a Datalog relation. Hosigraph recognizes these whole vector forms and reads the existing index directly:
@@ -72,8 +66,6 @@ Use `InColl` in Haskell or `[:coll, keys]` as the one input in Elixir. The time 
 The matcher recognizes these vector forms as written, with variable names and whitespace allowed to vary. The global form may spell out `:in $`; the two keyed patterns can appear in either order. Predicates, joins, other projections or directions, offsets (including zero), map queries, comments, and other variations go through Datalevin. A keyed query also falls back if there is no matching tuple. The same choice applies to single queries and batches. Use `indexPage` when you want a reusable continuation cursor.
 
 ## How the paths fit together
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 - **Entity lookup** uses the entity ID index to fetch facts. Unique public keys can first be resolved through Datalevin's attribute and value index.
 - **Datalog** uses the direct index paths above when eligible and Datalevin's query planner otherwise. Use it for conditions such as visibility, tags or relationships. A limit alone does not promise a short index read.

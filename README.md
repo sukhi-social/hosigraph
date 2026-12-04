@@ -7,6 +7,7 @@ A small embedded database that **keeps the past as events**, and keeps **"now" a
 > [!NOTE]
 > **0.3 is for one process on one machine, on a local disk.** It is written in Haskell, and it brings [Datalevin](https://github.com/datalevin/datalevin) along:
 > the `dtlv` program, or JDK 21 and the standalone jar.
+> There is also a third way, still experimental: [khana-rkt](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental), a khana in Racket that lives inside your process, so nothing else is started.
 > What 0.1.0 wrote is still readable, but 0.3 is an API break: the default `Hosigraph` API exposes host primary ids and hides internal numeric ids. **S3 is not here yet** (it waits in 0.4).
 > 0.3 keeps the event format. It moves the 0.2 numeric-id API to `Hosigraph.Internal.Raw`, adds migration helpers, typed public query conversion, and public-id erase/history/newest-first operations.
 > Come and sit with it for a while; if anything puzzles you, an issue is welcome.
@@ -86,6 +87,32 @@ A chunk that the filter turns away is **never opened**. A test checks this.
 
 </details>
 
+## Which pieces do I need?
+
+The repository holds more than one package. Most people need only a few of them.
+
+| You write in | You use | And "now" lives in |
+|---|---|---|
+| Haskell | `hosigraph` (`src/`) | Datalevin (`dtlv`, or the JVM), or khana-rkt (experimental) |
+| Elixir, with Ecto | `ecto_hosi`, which uses `hosi` | through libhosi: Datalevin, or khana-rkt (experimental, Linux only) |
+| Elixir, without Ecto | `hosi` (`hosigraph-ex/`) | through libhosi: Datalevin, or khana-rkt (experimental, Linux only) |
+| C, Go, Python, or anything with a C FFI | `libhosi` (`hosigraph-abi/`) | Datalevin, or khana-rkt inside libhosi (experimental, Linux only) |
+| anything that can talk over a pipe | the `hosigraph stdio` program (`hosigraph-abi/`) | Datalevin, or khana-rkt (experimental) |
+
+What each directory is:
+
+* `src/`, `test/`, `app/`: hosigraph itself, its tests, and a small demo (`hosigraph-demo`).
+* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md), in Japanese).
+* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md), in Japanese).
+* `setu/`: writes the C door from one description of an API; made to move to a repository of its own ([README](setu/README.md)).
+* `hosigraph-abi/`: that door for hosigraph: the shared library `libhosi`, and the `hosigraph` program (`hosigraph stdio`).
+* `hosigraph-ex/`: `hosi`, hosigraph from Elixir through libhosi ([README](hosigraph-ex/README.md)).
+* `ecto_hosi/`: an Ecto adapter on `hosi` ([README](ecto_hosi/README.md)).
+* `example/hosi-mikke/`: Japanese words for `fulltext`, from Sudachi (experimental).
+* `docs/`, `scripts/`: the guide and the design notes; benchmarks and the release script.
+
+If you are not sure which khana to take, start with Datalevin: it is the one tested the longest, and the only one with `fulltext`.
+
 ## Running it
 
 ```sh
@@ -100,6 +127,7 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 > [!TIP]
 > "Now" lives in [Datalevin](https://github.com/datalevin/datalevin). Bring either the `dtlv` executable, or JDK 21 and the standalone jar.
 > Without them the tests still run, and print which parts they skipped. How to point hosigraph at Datalevin: [the long guide](docs/guide.md).
+> Or, experimental: build with the cabal flag `khana-racket` and use khana-rkt, which starts no other program; building it needs Racket CS, and Rust for its store. [How](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).
 
 ## Where it is
 
@@ -110,6 +138,7 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir
 - [x] 0.3: host public primary ids by default; internal numeric ids move to `Hosigraph.Internal.Raw`
+- [x] Experimental: [khana-rkt](khana-rkt/README.md), a khana inside the process (`KhanaRacket`; Linux, macOS and Windows), and inside libhosi and Elixir too (Linux only, so far). No `fulltext` on it yet
 - [ ] S3 ([plan](TODO.md), for 0.4)
 
 Speed is only roughly measured, and the guide lists the limits.

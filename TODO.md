@@ -2,7 +2,11 @@
 
 What is left to do. What hosigraph does now is in [the guide](docs/guide.md); how it came to be is in git.
 
-Everything here is for 0.3.0. Which part is *in* 0.3.0, and which only waits, is not decided; the S3 part alone is twelve steps.
+S3 waits for 0.4, as the README and the guide say; the S3 part alone is twelve steps. For the rest, which release it goes in is not decided.
+
+## The release now
+
+This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0 (the candidate suffix is in the tag and changelog), `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0-rc.3. See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
 
 ## Compare cases in PostgreSQL and in hosigraph, and write down how to design the query and the data
 
@@ -37,15 +41,8 @@ A reader who knows SQL has no map from "I would make this table, this index, thi
 ## Open for nyanrus
 
 * **How strongly to say "embedded".** The khana needs a program outside the process. The README and the guide say it plainly: embedded, and it brings Datalevin along **(a)**.
-  The other way **(b)** is to wait for a khana inside the process; then the release moves far away, and nothing in the repository starts that work.
-  If the first users are sukhi and tacchaka-matrix, (a) probably promises enough; that is a guess, not something asked.
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:317d6e8b810614d7170ac7d68341eff9d345561280e4a8d0dff70beb8f958924 -->
-
-* **The release.** This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0 (the candidate suffix is in the tag and changelog), `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0-rc.3. See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
-
-<!-- /coderabbit-ai-generated:v1 -->
+  The other way **(b)** is a khana inside the process. That work has started: khana-rkt (`KhanaRacket`, and inside libhosi with `:khana [:racket DIR]`) holds the whole database in the host's process, with no other program. It is experimental, and has no `fulltext` yet. The README now names it as a third way, beside (a).
+  Still to decide: whether 0.3 promises (a) only and calls khana-rkt experimental, or waits until (b) can be promised too. If the first users are sukhi and tacchaka-matrix, (a) probably promises enough; that is a guess, not something asked.
 * **The C door.** `libhosi` was seen working on macOS only, and has its own version. Does the library's promise cover it, or not yet?
 * **Which attributes mean "owned by" in sukhi.** They are an argument of each `EraseOwnedBy`, so hosigraph needs no setting; a separate S3 object for each owner, and a dictionary for the cold data, are proposed in the S3 plan and not built.
 
@@ -81,13 +78,7 @@ A reader who knows SQL has no map from "I would make this table, this index, thi
 * **`highest`:** the walk upwards (`lowest`: `seek-datoms` on `:ave`, a few lines when it is wanted); a long string as the walked attribute was not tried.
 * **Fulltext without the JVM.** The analyzer is an `inter-fn`, which the native `dtlv` cannot run (`Can only freeze an inter-fn`), so without a tokenizer the native khana refuses the schema. Also not tried: a phrase search, other analyzers, an attribute name that is not `ns/name`.
 * **The tokenizer (`hcTokenizer`), what is left:**
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:529c334b15f0ba1b62482288e2eb087e59428bf0e9ee8a313a2b85dc2667b4bf -->
-
-  * **A faster AND that gives every answer.** Consider a many-valued indexed word attribute beside `<attribute>.words` so an AND can look up the rarest word without scoring all candidates.
-
-<!-- /coderabbit-ai-generated:v1 -->
+  * **A faster AND that gives every answer.** A many-valued, indexed word attribute beside `<attribute>.words` would let an AND look up the rarest word first, without scoring every candidate. Not built.
   * **The JVM khana with a tokenizer** now has its tests running on Linux x86_64 with JDK 21. Whether its default analyzer takes the `<attribute>.words` attributes exactly as the native one does in every case is still not known.
   * **The rough edges of the words attribute:** it shows in `entity`, `datoms` and the counts, `?a`/`?v` of a `fulltext` call are the words, and the default analyzer of Datalevin still drops English stop words from them.
   * **An option of the C door** (`:tokenizer`): a `Tokenizer` is Haskell, so what the door could take is a way to name one the library knows.
