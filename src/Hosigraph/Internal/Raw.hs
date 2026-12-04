@@ -455,13 +455,13 @@ write h ops = E.withEventsLock (hEvents h) (writeLocked h ops)
 -- 'writeMany' has no conditions: a later batch may depend on what an earlier one did.
 writeIf :: Hosi -> [Cond] -> [Op] -> IO (Either [Cond] WriteReport)
 writeIf h conds ops = E.withEventsLock (hEvents h) $ do
-  ensureKhanaLocked h
+  r <- readyLocked h
   forM_ conds $ \c -> do
     when (condId c <= 1) $
       throwIO (BadArgument ("writeIf: " ++ show (condId c) ++ " is not an entity id"))
     forM_ (condProblem (hSchema h) c) $ throwIO . BadArgument . ("writeIf: " ++)
-  failed <- failedConds h conds
-  if null failed then Right <$> writeLocked h ops else pure (Left failed)
+  failed <- failedConds r conds
+  if null failed then Right <$> writeReady r ops else pure (Left failed)
 
 condId :: Cond -> HosiId
 condId (Holds i _ _) = i
@@ -469,9 +469,9 @@ condId (Lacks i _ _) = i
 condId (Unset i _)   = i
 
 -- | The conditions that do not hold now, in order.  One read of the khana, for all the entities named.
-failedConds :: Hosi -> [Cond] -> IO [Cond]
+failedConds :: Ready -> [Cond] -> IO [Cond]
 failedConds _ [] = pure []
-failedConds h conds = do
+failedConds (Ready h) conds = do
   conn <- readIORef (hKhana h)
   let ids = S.toAscList (S.fromList (map condId conds))
   facts <- M.fromList . zip ids <$> khanaEntities conn ids
@@ -651,9 +651,146 @@ validatePrimaryKey h ops = case hcPrimaryKey (hCfg h) of
     subjectOfOp (Create r _ _) = r
     subjectOfOp (Delete r _ _) = r
 
+-- ---------------------------------------------------------------------------
+-- Unique values, checked before the log
+--
+-- The rule is checked on the caught-up khana, and only then is the batch logged (spec: Design/Check, and
+-- Impl/Hosi's 'Write', which has no cut-back).  Types, tuples and the primary key were already checked here; a
+-- unique value taken by another entity was the khana's to refuse, after the batch was in the log, and the batch
+-- was then cut back out of it.  Now it is refused before.
+--
+-- The check reads only the entities the batches touch (one 'khanaEntities') and the holder of each value a batch
+-- gives (a lookup), and plays the batches on what it read, in order, as the khana would apply them one after
+-- another: so a value one batch frees can be taken by the next, and two batches of one 'writeMany' that take one
+-- value clash.  It refuses only what the khana refuses (a value two entities would hold at the end of a batch);
+-- the khana may still refuse a batch that passes it (two entities that swap a value inside one batch), and that
+-- is cut back as before.
+
+-- | Who a batch speaks of: an entity that exists, or a new one (@Tmp n@ of the k-th batch).
+data USubj = USId !HosiId | USTmp !Int !Int deriving (Eq, Ord, Show)
+
+-- | A value as a batch knows it: a value, or a reference to a new entity (@Tmp n@ of the k-th batch).
+data UVal = UVL !Value | UVT !Int !Int deriving (Eq, Ord, Show)
+
+-- | What a unique attribute holds: a value, or a composite tuple made of its parts.
+data UHeld = UPlain !UVal | UTuple ![Maybe UVal] deriving (Eq, Ord, Show)
+
+-- | For each batch, in order, the unique value it would give an entity that another entity holds: 'Nothing' when it
+-- has none.  A refused batch is left out of what the later batches see, as 'writeMany' leaves it out of the log.
+uniqueClashes :: Ready -> [[Op]] -> IO [Maybe HosiError]
+uniqueClashes (Ready h) opss
+  | null uniques || not (any (any touches) opss) = pure (map (const Nothing) opss)
+  | otherwise = do
+      conn <- readIORef (hKhana h)
+      let ids = S.toAscList (S.fromList [ i | ops <- opss, op <- ops, touches op, Id i <- [subjOf op] ])
+      ents <- if null ids then pure [] else khanaEntities conn ids
+      let st0 = M.fromList [ (USId i, M.map (map UVL) (M.filterWithKey (\a _ -> S.member a rel) e)) | (i, e) <- zip ids ents ]
+          batches = zip [0 ..] opss
+          -- the holders the khana has: asked once for each attribute, for every value the batches would give if all
+          -- were written (a refused batch can leave the later ones needing another value: that one is asked then)
+          wanted = M.fromListWith S.union
+            [ (a, S.singleton v) | (_, before, after, subjects) <- plays st0 batches, s <- subjects, u@(a, _) <- uniques
+                                 , held <- newHeld before after s u, Just v <- [plainValue held] ]
+      known <- newIORef . M.unions =<< forM (M.toList wanted) (\(a, vs) -> do
+        found <- lookupValuesCached h conn a (S.toList vs)
+        pure (M.fromList [ ((a, v), M.lookup v found) | v <- S.toList vs ]))
+      go conn known st0 batches
+  where
+    sch = hSchema h
+    uniques = [ (a, s) | (a, s) <- M.toList sch, asUnique s /= NotUnique ]
+    rel = S.fromList (concat [ a : asTuple s | (a, s) <- uniques ])
+    touches op = S.member (attrOf op) rel
+    cardOf a = maybe One asCard (M.lookup a sch)
+
+    -- each batch played on what the ones before it left, as if every one were written
+    plays _ [] = []
+    plays st ((k, ops) : rest) = let (st', subjects) = play st k ops in (k, st, st', subjects) : plays st' rest
+
+    play st k ops = (foldl (playOp k) st mine, nub [ usubj k (subjOf op) | op <- mine ])
+      where mine = filter touches ops
+
+    go _ _ _ [] = pure []
+    go conn known st ((k, ops) : rest) = do
+      let (st', subjects) = play st k ops
+      clash <- firstJustM [ holderOf conn known st' s u held | s <- subjects, u <- uniques, held <- newHeld st st' s u ]
+      case clash of
+        Just e  -> (Just e :) <$> go conn known st rest
+        Nothing -> (Nothing :) <$> go conn known st' rest
+
+    playOp k st op = M.insert s (M.insert a vs cur) st
+      where
+        s = usubj k (subjOf op)
+        a = attrOf op
+        cur = M.findWithDefault M.empty s st
+        old = M.findWithDefault [] a cur
+        v = uval k (valOf op)
+        vs = case op of
+          Create {} | cardOf a == One -> [v]
+                    | v `elem` old    -> old
+                    | otherwise       -> old ++ [v]
+          Delete {} -> filter (/= v) old
+
+    -- the values @s@ holds after the batch and did not before; each must have no other holder
+    newHeld before after s u = [ x | x <- heldOfAttr after s u, x `notElem` heldOfAttr before s u ]
+
+    heldOfAttr st s (a, spec)
+      | null (asTuple spec) = map UPlain (M.findWithDefault [] a e)
+      | all isNothing parts = []
+      | otherwise           = [UTuple parts]
+      where
+        e = M.findWithDefault M.empty s st
+        parts = [ listToMaybe (M.findWithDefault [] p e) | p <- asTuple spec ]
+
+    holderOf conn known st s u@(a, _) held =
+      case [ o | o <- M.keys st, o /= s, held `elem` heldOfAttr st o u ] of
+        o : _ -> pure (Just (violation a (existing o) held))
+        []    -> case plainValue held of
+          Nothing -> pure Nothing                                  -- it names a new entity: nobody holds it yet
+          Just v  -> do
+            asked <- M.lookup (a, v) <$> readIORef known
+            holder <- case asked of
+              Just x  -> pure x
+              Nothing -> do
+                x <- M.lookup v <$> lookupValuesCached h conn a [v]
+                modifyIORef' known (M.insert (a, v) x)
+                pure x
+            pure $ case holder of
+              Just o | USId o `M.notMember` st -> Just (violation a (Just o) held)
+              _                                -> Nothing  -- nobody, or one the batches touch: 'st' says what it holds
+
+    existing (USId i) = Just i
+    existing _        = Nothing
+
+    plainValue (UPlain x)  = lit x
+    plainValue (UTuple ps) = VTuple <$> mapM (traverse lit) ps
+    lit (UVL v) = Just v
+    lit _       = Nothing
+
+    violation a holder held = WriteUniqueViolation (Just a) holder
+      ("write: " ++ show a ++ " " ++ heldText held ++ " is held by " ++ maybe "a new entity of the same write" (\i -> "entity " ++ show i) holder
+       ++ ", and a unique attribute holds a value once (refused before anything was logged)")
+    heldText x = maybe "(a new entity)" (T.unpack . renderValue) (plainValue x)
+
+    usubj _ (Id i)     = USId i
+    usubj k (Tmp n)    = USTmp k n
+    usubj _ (Lookup _ _) = error "uniqueClashes: a lookup ref is resolved before"
+    uval _ (Lit v)          = UVL v
+    uval _ (RefTo (Id i))   = UVL (VInt (fromIntegral i))
+    uval k (RefTo (Tmp n))  = UVT k n
+    uval _ (RefTo (Lookup _ _)) = error "uniqueClashes: a lookup ref is resolved before"
+    subjOf (Create r _ _) = r
+    subjOf (Delete r _ _) = r
+    attrOf (Create _ a _) = a
+    attrOf (Delete _ a _) = a
+    valOf (Create _ _ v) = v
+    valOf (Delete _ _ v) = v
+
+    firstJustM [] = pure Nothing
+    firstJustM (m : ms) = m >>= maybe (firstJustM ms) (pure . Just)
+
 -- | Resolve lookups and check the primary-key rules of one batch.
-prepareBatch :: Hosi -> [Op] -> IO (Either HosiError [Op])
-prepareBatch h ops
+prepareBatch :: Ready -> [Op] -> IO (Either HosiError [Op])
+prepareBatch (Ready h) ops
   -- A composite tuple is the khana's own, made from its parts.  Another value given to one is refused here, before
   -- anything is logged, on every backend: a refusal later, by the khana, would leave the batch in the log until it
   -- was rolled back, and a crash in between would have it replayed.  (A tuple value is refused as a 'BadArgument' when
@@ -664,7 +801,7 @@ prepareBatch h ops
         opAttrVal (Delete _ a v) = (a, v)
         notTupleValue (Lit (VTuple _)) = False
         notTupleValue _ = True
-prepareBatch h ops = do
+prepareBatch (Ready h) ops = do
   resolved <- resolveLookupRefs h ops
   case resolved of
     Left e -> pure (Left e)
@@ -710,10 +847,15 @@ uniqueViolationOf msg0 = do
 
 -- | 'write' without taking the lock (the caller holds it).
 writeLocked :: Hosi -> [Op] -> IO WriteReport
-writeLocked h ops0 = do
-  ensureKhanaLocked h
-  ops <- either throwIO pure =<< prepareBatch h ops0
+writeLocked h ops = readyLocked h >>= \r -> writeReady r ops
+
+-- | Write a batch on a khana that has every event: the rules are checked on it, then the batch is logged.
+writeReady :: Ready -> [Op] -> IO WriteReport
+writeReady r@(Ready h) ops0 = do
+  ops <- either throwIO pure =<< prepareBatch r ops0
   forM_ (batchProblem (hSchema h) ops) $ throwIO . WriteRejected
+  clash <- uniqueClashes r [ops]
+  forM_ (catMaybes clash) throwIO
   rec <- E.record ev ops
   conn <- readIORef (hKhana h)
   applied <- try (applyEvents conn (rcEvents rec))
@@ -773,7 +915,16 @@ uncertainWrite ex =
 -- followed an erase, is empty, or refuses a batch it should take) is it made again from every event
 -- ('rebuildKhanaLocked').  A backend that still does not answer is the caller's error, and the next call tries again.
 ensureKhanaLocked :: Hosi -> IO ()
-ensureKhanaLocked h = do
+ensureKhanaLocked = void . readyLocked
+
+-- | A handle whose khana holds every event of the log: what a write is checked on (spec: Design/Ready, and
+-- Impl/Hosi's @Ready@).  Only 'readyLocked' makes one, under the events lock, and it is good for as long as that
+-- lock is held and no write has failed on it: a write that fails takes a new one ('writeLocked' does).
+newtype Ready = Ready Hosi
+
+-- | 'ensureKhanaLocked', and the handle it leaves ready.
+readyLocked :: Hosi -> IO Ready
+readyLocked h = Ready h <$ do
   pending <- readIORef (hNeedsRecovery h)
   when pending $ do
     r <- try (catchUpLocked h)
@@ -847,19 +998,21 @@ writeMany :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
 writeMany h opss = E.withEventsLock (hEvents h) $
   if writeManyNeedsSequence h opss
     then mapM (\ops -> try (writeLocked h ops)) opss
-    else writeManyBatched h opss
+    else readyLocked h >>= \r -> writeManyBatched r opss
 
 -- | The shared-log/shared-transaction path of 'writeMany'.  The caller holds the events lock.
-writeManyBatched :: Hosi -> [[Op]] -> IO [Either HosiError WriteReport]
-writeManyBatched h opss = do
-  ensureKhanaLocked h
+writeManyBatched :: Ready -> [[Op]] -> IO [Either HosiError WriteReport]
+writeManyBatched r@(Ready h) opss = do
   -- a batch the types or the primary-key rules refuse is not logged at all; the others go on without it
-  prepared <- mapM (prepareBatch h) opss
+  prepared <- mapM (prepareBatch r) opss
   let preparedOps = zipWith (\ops p -> either (const ops) id p) opss prepared
-      checked = [ case p of
+      checked0 = [ case p of
                     Left e    -> Left e
                     Right ops -> maybe (Right ops) (Left . WriteRejected) (batchProblem (hSchema h) ops)
                 | p <- prepared ]
+  -- a unique value another entity holds (or an earlier batch of these takes) is refused before the log too
+  clashes <- uniqueClashes r [ ops | Right ops <- checked0 ]
+  let checked = withClashes checked0 clashes
   recorded <- E.recordMany ev [ ops | Right ops <- checked ]
   let recs = inPlace checked recorded
   case [ r | Right r <- recs ] of
@@ -905,6 +1058,9 @@ writeManyBatched h opss = do
     inPlace (Left e : cs) rs       = Left e : inPlace cs rs
     inPlace (Right _ : cs) (r : rs) = r : inPlace cs rs
     inPlace _ _                    = []
+    withClashes (Left e : cs) ks           = Left e : withClashes cs ks
+    withClashes (Right ops : cs) (k : ks)  = maybe (Right ops) Left k : withClashes cs ks
+    withClashes cs _                       = cs
 
 -- | What is wrong with a batch by the types of the schema.  This is checked before the batch is logged: Datalevin
 -- accepts a bare string for a keyword attribute, but the fact is then incorrectly indexed (a later lookup can throw a

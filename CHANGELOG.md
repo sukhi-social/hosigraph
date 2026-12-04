@@ -27,6 +27,8 @@
 * Ecto: an `:owned-through` erasure converts integer owner ids like the other erasures; an entity variable in an abbreviated `[?e :attr]` pattern is a column of entities; an out-of-range `:id` on update/delete is stale rather than a crash.
 * Ecto: a read while an erase runs leaves out a record whose public id the erase has already taken; before, the query handed back its id as `nil` and the read raised `FunctionClauseError`.
 
+* A unique value that another entity holds is now refused **before the batch is logged**, as types, tuples and the primary key already were (spec: `Design/Check`). The check reads only the entities the batch touches and the holder of each value it gives, and plays the batches of a `writeMany` in order, so a value one batch frees can be taken by the next, and two batches that take one value are told apart (the first is written). It covers plain unique attributes and composite tuples. The error is still `WriteUniqueViolation` with the attribute and the holder (or `Nothing` when the holder is a new entity of the same write). The khana's own refusal and the cut-back stay, as a safety net, for what the check does not see (two entities that swap a value inside one batch). So a write that gives a unique value asks the khana before the log, one lookup for each attribute: if the backend is gone at that moment, the write fails with nothing logged (before, it was logged, and its fold was the uncertain write). Internally, a write takes a `Ready` handle, which only the catch-up makes (`Design/Ready`).
+
 ## 0.3.0-rc.2 (not released)
 
 **A breaking API release.** The event format is unchanged: events still carry hosigraph's internal time-sortable numeric ids. What changes is which identity the ordinary API exposes.

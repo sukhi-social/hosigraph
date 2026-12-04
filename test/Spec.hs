@@ -2998,6 +2998,45 @@ hosiTests be =
       checkEq "verify clean" [] =<< verify h2
       closeHosi h2)
 
+  , ("a unique value is checked before the log: within a batch, across the batches of writeMany, freed and taken again", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      h <- openHosiWith (cfgWith clock) dir schema
+      i <- person h "Frege" 70
+      let refusedBefore r = case r of
+            Left (WriteUniqueViolation (Just "person/name") _ msg) -> "before anything was logged" `isInfixOf` msg
+            _ -> False
+          name e n = Create e "person/name" (Lit (VStr n))
+      r1 <- try (write h [ name (Tmp 1) "Frege" ])
+      check "a value another entity holds: refused before the log, the holder named"
+        (refusedBefore r1 && case r1 of Left (WriteUniqueViolation _ (Just holder) _) -> holder == i; _ -> False)
+      s0 <- stats h
+      r2 <- try (write h [ name (Tmp 1) "Boole", name (Tmp 2) "Boole" ])
+      check "two new entities of one batch with one value: refused before the log" (refusedBefore r2)
+      checkEq "...and no seq was used" (stNextSeq s0) . stNextSeq =<< stats h
+      -- a value one batch frees, the next one takes (the khana applies them in order, so must the check)
+      rs <- writeMany h [ [ name (Id i) "Gottlob" ], [ name (Tmp 1) "Frege" ] ]
+      check "freed by the first batch, taken by the second: both written" (all (either (const False) (const True)) rs)
+      s1 <- stats h
+      -- two batches of one writeMany that take one value: the first is written, the second refused before the log
+      rs2 <- writeMany h [ [ name (Tmp 1) "Peirce" ], [ name (Tmp 1) "Peirce" ] ]
+      check "the first batch is written" (case rs2 of [Right _, _] -> True; _ -> False)
+      check "the second is refused before the log, by a new entity of the same write"
+        (case rs2 of [_, r@(Left (WriteUniqueViolation _ Nothing _))] -> refusedBefore r; _ -> False)
+      checkEq "...and only the first used a seq" (stNextSeq s1 + 1) . stNextSeq =<< stats h
+      -- deleting the value and giving it again in one batch is no clash
+      peirce <- case rs2 of (Right r : _) -> pure (wrTemps r M.! 1); _ -> fail "no first batch"
+      r3 <- try (write h [ Delete (Id peirce) "person/name" (Lit (VStr "Peirce")), name (Tmp 1) "Peirce" ]) :: IO (Either HosiError WriteReport)
+      check "deleted and given again in one batch: written" (either (const False) (const True) r3)
+      -- two entities that swap their values in one batch: the check looks at the end of the batch and lets it through;
+      -- the khana checks op by op and refuses it, and the batch is cut back (the safety net that is left)
+      peirce2 <- either (const (fail "r3")) (\r -> pure (wrTemps r M.! 1)) r3
+      s2 <- stats h
+      r4 <- try (write h [ name (Id i) "Peirce", name (Id peirce2) "Gottlob" ]) :: IO (Either HosiError WriteReport)
+      check "a swap inside one batch is refused by the khana" (case r4 of Left (WriteUniqueViolation _ _ _) -> True; Left (WriteRejected _) -> True; _ -> False)
+      checkEq "...and cut back: no seq used" (stNextSeq s2) . stNextSeq =<< stats h
+      checkEq "verify clean" [] =<< verify h
+      closeHosi h)
+
   , ("crash after the manifest swap, before the tail was emptied: nothing doubled", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       h <- openHosiWith (cfgWith clock) dir schema
@@ -4514,6 +4553,7 @@ dtlvTests be =
       check "a first half-made pair is taken" (either (const False) (const True) half1)
       half2 <- try (write h0 [Create (Tmp 1) "follow/from" (RefTo (Id c))]) :: IO (Either HosiError WriteReport)
       check "a second one like it is refused" (rejected half2)
+      check "...before anything was logged" (case half2 of Left (WriteUniqueViolation (Just "follow/pair") _ msg) -> "before anything was logged" `isInfixOf` msg; _ -> False)
       checkEq "verify" [] =<< verify h0
       before <- pairs h0
       closeHosi h0
@@ -4549,6 +4589,7 @@ dtlvTests be =
         =<< query h "[:find ?e :in $ ?p :where [?e :follow/pair ?p]]" [InScalar (pairOf a b)]
       dup <- try (follow h a b)
       check "the same pair on another entity is a unique violation" (case dup of Left (WriteUniqueViolation (Just "follow/pair") _ _) -> True; _ -> False)
+      check "...found before anything was logged" (case dup of Left (WriteUniqueViolation _ (Just holder) msg) -> holder == ab && "before anything was logged" `isInfixOf` msg; _ -> False)
       checkEq "verify" [] =<< verify h
       closeHosi h)
 
@@ -5104,14 +5145,24 @@ jvmTests java jar =
       writeFile sentinel ""                                                      -- a rebuild puts a new directory in its place
       pid <- takeWhile (/= '\n') <$> readFile pidFile
       callProcess "kill" ["-9", pid]
-      r <- try (person h "Peirce" 75) :: IO (Either SomeException HosiId)
+      -- no unique attribute: nothing is asked of the khana before the log, so the batch is logged, and it is the
+      -- fold whose reply is lost
+      r <- try (write h [ Create (Tmp 1) "person/tag" (Lit (VStr "lost-reply")), Create (Tmp 1) "person/age" (Lit (VInt 75)) ]) :: IO (Either SomeException WriteReport)
       check "the call that met the dead JVM fails" (either (const True) (const False) r)
       b <- person h "Boole" 49                                                   -- a new JVM
       checkEq "Frege survived" (Just [VInt 70]) =<< ageOf h a
       checkEq "Boole is in" (Just [VInt 49]) =<< ageOf h b
       checkEq "the write whose reply was lost is kept in the log, and folded in" [[VInt 75]]
-        =<< query h "[:find ?a :where [?e :person/name \"Peirce\"] [?e :person/age ?a]]" []
+        =<< query h "[:find ?a :where [?e :person/tag \"lost-reply\"] [?e :person/age ?a]]" []
       check "the khana was caught up in place, not made again from every event" =<< doesFileExist sentinel
+      -- a unique value is checked on the khana before the log: a dead JVM then fails the write before anything is logged
+      pid2 <- takeWhile (/= '\n') <$> readFile pidFile
+      s0 <- stats h
+      callProcess "kill" ["-9", pid2]
+      r2 <- try (person h "Peirce" 75) :: IO (Either SomeException HosiId)
+      check "a write with a unique value that meets the dead JVM fails" (either (const True) (const False) r2)
+      checkEq "...before anything was logged" (stNextSeq s0) . stNextSeq =<< stats h
+      checkEq "...so Peirce is not there" [] =<< query h "[:find ?e :where [?e :person/name \"Peirce\"]]" []
       checkEq "verify" [] =<< verify h
       closeHosi h)
 

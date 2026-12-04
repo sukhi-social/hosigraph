@@ -177,6 +177,13 @@ only as an assertion.  (2) `ensureKhanaLocked` becomes the constructor of a `Rea
 (3) a registry table in the khana, filled by the same fold, and history resolving through it; public ids are
 never reused.  (4) the public `Op` types and `Raw`'s become one type over the id.
 
+Where the code is: (2) is done (`Raw.hs`: `Ready`, made only by `readyLocked`; `writeReady`, `prepareBatch`, the
+conditions of `writeIf` and the unique check take one).  (1) is done for every rule the code knows of (types,
+tuples, the primary key, and since `uniqueClashes`, a unique value another entity holds), checked before the log
+on the caught-up khana; the cut-back paths are not gone yet: they stay as a safety net for what the check does not
+see (two entities that swap a unique value inside one batch: the khana, like `Design/Check`, checks event by
+event and refuses it, while `uniqueClashes` looks at the end of each batch and lets it through), and for a schema changed under logged events.  (3) and (4) are not started.
+
 ## The holes (`Hosigraph/Hole`)
 
 Read again, the proofs show shapes the architecture leaves open on purpose: not gaps in the logic, but places
