@@ -2,9 +2,48 @@
 
 A small model of hosigraph's architecture (events, the khana, sealing, erase, readers, backends, sharing, public
 ids), with its contracts as theorems.  It is not the code: it is what the code means, written down where it can be
-checked.  About 470 lines; every theorem proved, no `sorry` (only Lean's standard axioms).
+checked.  Every theorem proved, no `sorry` (only Lean's standard axioms).
 
     lake build            # Lean 4.35.0 and Mathlib v4.35.0 (lake fetches it; `lake exe cache get` for its build)
+
+## Start here: `Core` and `Impl`
+
+`Core` is the verification core: two principles and what follows from them, with no hosigraph types in it.
+`Impl` is hosigraph split the way the principles cut it; each module is a part an implementation has, with the
+law it must keep.  `Spec`, `Design` and `Hole` below are the meaning (`Spec.step`, `Design.registry`) that `Impl`
+is proved against, and the path that led here.
+
+    P1  The history is a list of events, and it only grows: a write appends.  Erasing is an event.
+    P2  Every view is a summary: each event gives an element of a monoid; the view is their product.
+
+| module | what it is | what it proves |
+|---|---|---|
+| `Core/History` | P1: growing is being a prefix (a left factor) | a cut reads the same after any growth (`take_stable`) |
+| `Core/Summary` | P2: `Summary`, `run` | `run_append`, `run_flatten` (sealing), `run_perm` (any order, for a commutative monoid), `pair_run` (two views are one), `foldl_eq` (every fold is a summary) |
+| `Core/Store` | a store keeping a view: `absorb`, and `read` (what it means, never computed); one law | `read_build`; with `Merge`, chunks built alone and merged in any order (`Merge.chunks`) |
+| `Core/Kept` | the log, a store, and `folded` between them | the invariant kept by a write, an uncertain write, a catch-up; a reader's snapshot is one moment |
+| `Impl/Event` | `Ev` = an operation or an erasure; the log stamps seqs from `next` | seqs only increase (`Seqs`) |
+| `Impl/Khana` | the khana: a cell per fact, joined by max; one key per write | `lww_correct`: what Spec's fold says, for any increasing seqs; `khana_chunks` |
+| `Impl/Erase` | the erased ids, a set under union; the khana is not touched | a query (erased set, then khana) is exact (`query_correct`); dropping erased records from files changes no answer (`cleanup_invisible`) |
+| `Impl/Registry` | public ids: first binding by seq wins | `registry_correct`: what Design 3's fold says |
+| `Impl/Hosi` | the assembly: `hosiS` = khana × registry × erased, one commutative summary; a `Store` of it is the parameter | `write_ready`, `uncertain_inv`, `recover_ready`, `answers`, `resolves`, `snapshot`, `rebuild` |
+
+What an implementation is, read off `Impl/Hosi`:
+
+* **one append-only log** of records `(seq, event)`, the writer keeping only `next`;
+* **one store**, with one operation, `absorb`, and three tables, each written by "take the larger" on one key:
+  per fact the cell (khana), per public id the first binding (registry), the erased ids;
+* **`folded`**, stored with the store in the same transaction;
+* a **write** is: check the rule on the store, append, absorb; if absorbing fails, `recover` later absorbs from
+  `folded`;
+* a **read** is a snapshot `(folded, store)`; erasure is a mask at read time;
+* **sealing** is computing a chunk's summary once; a **rebuild** builds chunks on as many threads as there are and
+  merges them in any order (`Store.Merge`).
+
+A backend (khana-rkt, Datalevin) is right exactly when it is a `Store` of `hosiS`: when `read (absorb st r) =
+read st * hosiS.of r`.  That is the one law to test it against; every theorem of `Impl/Hosi` then holds for it.
+
+## The model it came from
 
 | module | what it says |
 |---|---|
@@ -80,7 +119,7 @@ filled in the code, each on its own; one is waiting.
 | `Summary` (2) | each event to a monoid, multiplied | cut the events anywhere and multiply the pieces (`run_flatten`: what sealing is); every summary is a fold; commutative: any order (`run_perm`, `run_reverse`) | which entities a chunk speaks of (`seen`, what the chunk filter approximates); Backfill.hs's newest-first fold relies on this shape without saying so | filled since: **the khana itself** (`Lww`, below) |
 | `Mask` (3) | the world as two things that only grow: the log, and the erased ids (Erase.hs's `EraseSet`) | no step shrinks it; a reader's cut is (F, the erase set it read), and is consistent with no generation (`cut_consistent`); a newer erase set only takes away (`later_sublist`) | Erase.hs (the set), readers asking it first | the generation, then needed only for files rewritten in the clean-up, not for the logic |
 
-### The khana, filling Hole 2 (`Hosigraph/Hole/Lww.lean`)
+### The khana, filling Hole 2 (now `Hosigraph/Impl/Khana.lean`)
 
 The khana as last-writer-wins.  Per fact (e, a, v) it keeps two numbers, each only ever raised: the stamp of its
 last event (2·seq + 1 for a create, 2·seq for a delete) and the seq of its last create.  Two such khanas join by
@@ -95,29 +134,3 @@ and, for a one-valued attribute, its last create is the newest of (e, a).
 What the store would keep: per (e, a, v) the stamp of the last event, and per (e, a) of a one-valued attribute
 the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Not
 proved here: merging two *different* worlds, which needs seqs unique across them (a seq with the world's name).
-
-## Fewer principles (`Hosigraph/Few.lean`)
-
-Read as mathematics, everything above comes from two principles:
-
-    P1  The history is a list of events, and it only grows: a write appends.  (Erasing is an event too.)
-    P2  Every view is a summary: each event gives an element of a monoid; the view is their product.
-
-Growing is then being a prefix, which in a list is being a factor (`w <+: w'` is `∃ z, w' = w ++ z`), and the one
-fact used everywhere is that a summary turns `++` into `*` (`Summary.run_append`).
-
-| was | now |
-|---|---|
-| `Fold`, the khana, the registry, a backend's state | one summary each, into the monoid of changes of the state (`foldl_eq`, `khana_summary`, `registry_summary`); `Fold.run_append` is `fold_append` |
-| `Backend`'s law and `view_fold` | a map of folds (`map_run`, `backend_answers`) |
-| `Fold.prod` | `Summary.pair`, the product monoid |
-| Hosi's invariant, `catchUp_truth`, the uncertain write | `catchUp_truth`: the folded part times the rest is the whole; `uncertain_keeps` |
-| Reader's `Grows`, the generation, `cut_consistent` | a reader holds a factor (`reader_factor`); a cut reads the same after any growth (`cut_consistent`); nothing shrinks, so no generation |
-| Mask's two-part world, `later_sublist` | erase is an event; the erased set is a commutative summary (`erasedS`, `erased_grows`); a view under erasure is a summary again (`mask_run`, `seeAt_eq`); `later_sublist` |
-| Design 1's `Lawful`, Refusal's cut-back | a rule is a fold (`lawfulF`, `lawful_iff`); the log never shrinks, so there is nothing to cut back |
-| Lww | already a commutative summary (Hole 2) |
-
-Not consequences, and not meant to be: what the khana says (`step`, the cardinalities), the sharing table, the rule
-`idOnce`.  Those are choices; P1 and P2 say how any such choice is kept, read and rebuilt.  The counterexamples
-(`write_needs_caughtUp`, `erase_does_not_grow`, `khana_forgets`) stay: they show what breaks when a view is kept
-apart from P1 (a khana not caught up, a world that shrinks, a view asked for history it does not keep).
