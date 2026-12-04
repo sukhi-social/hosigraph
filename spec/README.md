@@ -80,6 +80,7 @@ the same protocol with one step taken out, and a trace that breaks it.
 | module | the protocol | what is checked |
 |---|---|---|
 | `Protocol/ReadView` | khana-rkt-main's read of the past from another process (manifest, khana snapshot, tail with a restart after a seal, chunks), beside a writer that appends, folds, cuts back a refused record and seals | `one_cut`: a finished read holds exactly 1..F, the cut of the khana it took (model check: 4,512 states; invariants proved); `ReadViewNoRetry.gap_without_restart`: without the restart, a seal between the manifest and the tail leaves a record out |
+| `Protocol/SealOutside` | TODO "seal outside the lock": the chunks are copied without the events lock, then installed under it, while the writer appends, folds, cuts back and erases | `chunks_ok`: copying only up to `folded` and installing only if the generation is unchanged, the chunks always hold the log (model check: 570 states; invariants proved). Each condition is needed: `SealPastFolded.stale_chunk_after_cut` (a copy past `folded` keeps a record that is cut back), `SealNoGenCheck.stale_chunk_after_erase` (an erase between copy and install puts erased records back). With refusals checked before the log (Design/Check), the `folded` bound goes |
 
 ## The model it came from
 
