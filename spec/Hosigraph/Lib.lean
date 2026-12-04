@@ -1,7 +1,8 @@
 /-
 # The libraries, joined to the core
 
-Lean 4.36.0 with Mathlib, CSLib and Iris (`lakefile.toml`).  This file checks that they load together, and makes
+Lean 4.36.0 with Mathlib, CSLib, Iris, SampCert and DBSP (`lakefile.toml`; the last two are vendored and ported in
+`vendor/`).  This file checks that they load together, and makes
 the first joint: P1 read as CSLib's labelled transition system (`historyLTS`).  The writer's runs are exactly the
 appends (`mtr_iff`), so CSLib's simulations, bisimulations and trace equivalences apply to hosigraph's history.
 -/
@@ -9,6 +10,8 @@ import Hosigraph.Core
 import Cslib.Foundations.Semantics.LTS.Bisimulation
 import Cslib.Algorithms.Lean.TimeM
 import Iris
+import SampCert
+import DBSP
 
 namespace Core
 open Cslib

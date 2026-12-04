@@ -22,3 +22,16 @@ notation changes are listed at the head of each file (`↑↑f` is `lifting f`, 
 | ordering          | DBSP/Ordering.lean              |
 | stream_elim       | DBSP/StreamElim.lean            |
 | recursive         | DBSP/Recursive.lean             |
+| relational_example | DBSP/RelationalExample.lean    |
+| recursive_example | DBSP/RecursiveExample.lean      |
+
+Where the port departs from the Lean 3 proof structure:
+
+- `circuits`: the circuit type is indexed by bundled groups (`Grp`), so `denote` is structural recursion.
+- `relational_example`: the optimised query `Vopt` is written out and proved equal on bags, in place of the
+  `sig`/`same` device that let tactics discover it.
+- `recursive_example`: the loop body is named (`closure_body`); `join_double_incremental1` is folded into the
+  proof of `join_double_incremental_ok`.
+- `stream_elim`: the `example` sketching that `stream_elim` has no incremental version (two `sorry`s) is left out.
+
+No `sorry` remains; the main theorems use only `propext`, `Classical.choice` and `Quot.sound`.
