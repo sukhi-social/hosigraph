@@ -46,6 +46,7 @@ is proved against, and the path that led here.
 | `Impl/Erase` | the erased ids, a set under union; the khana is not touched | a query (erased set, then khana) is exact (`query_correct`); dropping erased records from files changes no answer (`cleanup_invisible`) |
 | `Impl/Registry` | public ids: first binding by seq wins | `registry_correct`: what Design 3's fold says |
 | `Impl/Lattice` | the khana, the registry and the erased ids are each "take the larger": `hosiS` is idempotent (`Lww.mul_eq_sup`: Mathlib's `⊔`) | `recover_from_start`: recovery needs no `folded`; `rebuild_cover`: overlapping chunks |
+| `Impl/Merge` | two worlds that share a past and went apart, merged: their khanas joined | `merge_comm`, `merge_assoc`, `merge_self`; `merge_eq_run`: the shared past counts once; `merge_meaning`: with seqs unique across the worlds (one order of increasing seq holds the records of both), the merge says what Spec's fold in that order says. Without that: `collide_both`, two worlds set a one-valued attribute with the same seq and both values hold, which no order gives (`collide_no_order`) |
 | `Impl/Hosi` | the assembly: `hosiS` = khana × registry × erased, one commutative summary; a `Store` of it is the parameter | `write_ready`, `uncertain_inv`, `recover_ready`, `answers`, `resolves`, `snapshot`, `rebuild` |
 | `Lib/Refine` | the truth (a log; a write appends or is refused) and the implementation (accept, uncertain, refuse, and recovery as τ) as CSLib transition systems | `impl_weakBisim`: weakly bisimilar (CSLib's `IsWeakBisimulation`): an uncertain write then a recovery is a write, recovery is invisible; `observe`: a caught-up store reads the truth's views |
 | `Lib/Consistency` | hosigraph as a replicated data type (`hosiDT`: a read answers the views of the writes it sees; well defined because the views commute and are idempotent), and runs of calls with an interval and a moment of effect | `linearizable`: calls that take effect inside their intervals (khana-rkt-main's in-process readers, and shared mode) give linearizable histories (CSLib's `Linearizability`), so sequentially consistent; `weak_not_sequential`: the tail and the khana fsynced side by side is not even sequentially consistent (a reader sees a write, the writer dies before the tail's fsync, the reader reads again and does not see it) |
@@ -176,5 +177,5 @@ and, for a one-valued attribute, its last create is the newest of (e, a).
   side by side, joined: a parallel rebuild).
 
 What the store would keep: per (e, a, v) the stamp of the last event, and per (e, a) of a one-valued attribute
-the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Not
-proved here: merging two *different* worlds, which needs seqs unique across them (a seq with the world's name).
+the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Merging
+two *different* worlds needs seqs unique across them (a seq with the world's name): `Impl/Merge`.
