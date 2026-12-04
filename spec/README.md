@@ -50,3 +50,20 @@ What did not, in that the model had to say something the design does not want to
   kind of id (`OpOf R`) and a `map`; the code could do the same.
 * **Erase is the one place that breaks append-only**, and it pays for it with the generation, pins and retries.
   The model shows that this is the only cost it has (`Steps.grows_of_gen`); it is well placed.
+
+## The four, designed (`Hosigraph/Design`)
+
+Each of the four above, made so that the model no longer has to say it.  About 280 lines, all proved.
+
+| module | the fix | what is proved |
+|---|---|---|
+| `Ready` (2) | two types: `Live` (the khana may be behind) and `Ready` (it has every event); only a `Ready` is written, and `catchUp` is the one way to it.  In Haskell, a newtype over the handle that only the catch-up makes. | `Ready.khana_eq`: in a `Ready`, the khana is `fold events` |
+| `Check` (1) | a rule is a predicate on the events so far; a rule on the present (`Check`) is one, answered by a caught-up khana.  Check first, on a `Ready`, then log; the khana's own transaction never refuses (only fails, and is caught up). | `Write.grows`: the log only grows, no cut; `Write.lawful`: every logged event was allowed when written |
+| `Registry` (3) | a second fold of the events, public id → the entity it was first given to, never forgotten; the rule `idOnce`: a public id is never given to another entity, even after a delete.  It can live in the khana's store under the same `folded`. | `registry_iff`: it finds exactly what the events say; `registry_grows`: once found, found in every later world |
+| `Ids` (4) | one `OpOf R`: the public API speaks `OpOf PubId`, the store `OpOf EId`; to the store is `traverse registry`, back is `map`. | functor laws; `traverse_some`; `resolveOp_back`: the round trip gives back the public operation |
+
+What it would take in the code: (1) the uniqueness and schema checks move in front of the log append, done on
+the caught-up khana under the events lock, and the cut-back paths go; the backend's own unique constraint stays
+only as an assertion.  (2) `ensureKhanaLocked` becomes the constructor of a `Ready` handle that every write takes.
+(3) a registry table in the khana, filled by the same fold, and history resolving through it; public ids are
+never reused.  (4) the public `Op` types and `Raw`'s become one type over the id.
