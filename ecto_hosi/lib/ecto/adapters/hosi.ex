@@ -361,7 +361,7 @@ defmodule Ecto.Adapters.Hosi do
     {given, fields} = given_id(meta, fields)
     values = field_values(meta, fields)
 
-    case Conflict.find(meta, view, values, on_conflict) do
+    case Conflict.find(meta, view, values, on_conflict, given) do
       # a given id says which record the insert is: a conflict with another is not its to resolve
       {:conflict, id} when given != nil and id != given ->
         id_differs!(meta, given, id)
@@ -661,9 +661,33 @@ defmodule Ecto.Adapters.Hosi do
     :ok
   end
 
+  # What a row of insert_all that is the first with its conflict key does; with a given id, the
+  # same rules as `insert/6`.
+  defp planned(meta, _view, _values, given, _on_conflict, _nothing?, {:conflict, id})
+       when given != nil and id != given,
+       do: id_differs!(meta, given, id)
+
+  defp planned(meta, view, values, given, _on_conflict, _nothing?, {:elsewhere, _})
+       when given != nil,
+       do: {:new, Change.new(meta, view, values), given}
+
+  defp planned(_meta, _view, _values, _given, _on_conflict, true, {kind, _})
+       when kind in [:conflict, :elsewhere],
+       do: :skip
+
+  defp planned(_meta, _view, values, _given, _on_conflict, _nothing?, {:conflict, id}),
+    do: {:old, id, values}
+
+  defp planned(_meta, view, _values, _given, _on_conflict, _nothing?, {:elsewhere, id}),
+    do: Conflict.elsewhere!(view, id)
+
+  defp planned(meta, view, values, given, on_conflict, _nothing?, :none),
+    do: planned_new(meta, view, values, given, on_conflict)
+
   # What a row of insert_all came to, for the rows after it with the same conflict key: the record
-  # it met, or a new record (with the id it gives, or nil).
+  # it met, a record the view does not show, or a new record (with the id it gives, or nil).
   defp came_to({:conflict, id}, _given), do: {:record, id}
+  defp came_to({:elsewhere, id}, _given), do: {:elsewhere, id}
   defp came_to(_found, given), do: {:new, given}
 
   # A later row with the same conflict key that gives `given`: the same insert again when it is the
@@ -697,43 +721,31 @@ defmodule Ecto.Adapters.Hosi do
     {actions, _seen} =
       Enum.map_reduce(rows, %{}, fn {given, values}, seen ->
         key = Conflict.key(view, values, on_conflict)
+        prior = key && Map.get(seen, key)
 
-        if key && Map.has_key?(seen, key) do
-          # a row that gives its id is about the record the row before it came to, or refused, in
-          # whichever order the rows are
-          if given != nil, do: same_record!(meta, given, Map.fetch!(seen, key))
+        cond do
+          # a row that gives its id, after one that met a record the view does not show: the
+          # insert goes on as on its own (`insert/6`), and its claim or the unique is its error
+          given != nil and match?({:elsewhere, _}, prior) ->
+            {{:new, Change.new(meta, view, values), given}, seen}
 
-          if nothing? do
-            {:skip, seen}
-          else
-            raise ArgumentError,
-                  "Ecto.Adapters.Hosi: on_conflict cannot affect a record a second time " <>
-                    "(two rows of the insert_all have the same conflict_target; ecto_hosi's limit)"
-          end
-        else
-          found = Conflict.find(meta, view, values, on_conflict)
-          seen = if key, do: Map.put(seen, key, came_to(found, given)), else: seen
+          prior != nil ->
+            # a row that gives its id is about the record the row before it came to, or refused,
+            # in whichever order the rows are
+            if given != nil, do: same_record!(meta, given, prior)
 
-          # with a given id, the same rules as `insert/6`
-          case found do
-            {:conflict, id} when given != nil and id != given ->
-              id_differs!(meta, given, id)
-
-            {:elsewhere, _} when given != nil ->
-              {{:new, Change.new(meta, view, values), given}, seen}
-
-            {kind, _} when kind in [:conflict, :elsewhere] and nothing? ->
+            if nothing? do
               {:skip, seen}
+            else
+              raise ArgumentError,
+                    "Ecto.Adapters.Hosi: on_conflict cannot affect a record a second time " <>
+                      "(two rows of the insert_all have the same conflict_target; ecto_hosi's limit)"
+            end
 
-            {:conflict, id} ->
-              {{:old, id, values}, seen}
-
-            {:elsewhere, id} ->
-              Conflict.elsewhere!(view, id)
-
-            :none ->
-              {planned_new(meta, view, values, given, on_conflict), seen}
-          end
+          true ->
+            found = Conflict.find(meta, view, values, on_conflict, given)
+            seen = if key, do: Map.put(seen, key, came_to(found, given)), else: seen
+            {planned(meta, view, values, given, on_conflict, nothing?, found), seen}
         end
       end)
 

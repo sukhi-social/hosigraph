@@ -150,6 +150,29 @@ defmodule Ecto.Hosi.UuidIdsTest do
     end
   end
 
+  test "insert with conflict_target: [:id] meets the record that has the given id" do
+    ada = person!("ada")
+    by_id = [conflict_target: [:id]]
+
+    assert {:ok, _} =
+             Repo.insert(%UPerson{id: ada.id, username: "ada"}, [on_conflict: :nothing] ++ by_id)
+
+    assert {:ok, _} =
+             Repo.insert(
+               %UPerson{id: ada.id, username: "ada2"},
+               [on_conflict: {:replace, [:username]}] ++ by_id
+             )
+
+    assert [%UPerson{username: "ada2"}] = Repo.all(UPerson)
+
+    free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    assert {:ok, _} =
+             Repo.insert(%UPerson{id: free, username: "bo"}, [on_conflict: :nothing] ++ by_id)
+
+    assert Repo.get(UPerson, free).username == "bo"
+  end
+
   test "a deleted record's id stays taken until an erase" do
     ada = person!("ada")
     gone = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
@@ -392,6 +415,71 @@ defmodule Ecto.Hosi.UuidIdsTest do
       end
 
       assert Repo.aggregate(UPerson, :count) == 1
+    end
+
+    test "a row skipped for a record the view does not show leaves a later id to its claim" do
+      # a tombstone keeps the username and its id, and UPerson does not show it
+      ada = person!("ada")
+      Repo.delete!(ada)
+
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert_all(UPerson, [%{username: "ada"}, %{id: ada.id, username: "ada"}],
+            on_conflict: :nothing,
+            conflict_target: :username
+          )
+        end
+
+      assert error.reason == :id_taken
+      assert Repo.all(UPerson) == []
+    end
+
+    test "conflict_target: [:id] meets the record that has the given id" do
+      ada = person!("ada")
+      gone = person!("gone")
+      Repo.delete!(gone)
+      free = free_id()
+      by_id = [conflict_target: [:id]]
+
+      # the record that has it: nothing to do, or its upsert
+      assert {0, nil} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: ada.id, username: "ada"}],
+                 [on_conflict: :nothing] ++ by_id
+               )
+
+      assert {1, _} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: ada.id, username: "ada2"}],
+                 [on_conflict: {:replace, [:username]}] ++ by_id
+               )
+
+      assert Repo.get(UPerson, ada.id).username == "ada2"
+
+      # a free id is a new record
+      assert {1, _} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: free, username: "bo"}],
+                 [on_conflict: :nothing] ++ by_id
+               )
+
+      assert Repo.get(UPerson, free).username == "bo"
+
+      # a tombstone's id is taken
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert_all(
+            UPerson,
+            [%{id: gone.id, username: "cy"}],
+            [on_conflict: :nothing] ++ by_id
+          )
+        end
+
+      assert error.reason == :id_taken
+      assert Repo.aggregate(UPerson, :count) == 2
     end
 
     test "an integer Repo still refuses them" do
