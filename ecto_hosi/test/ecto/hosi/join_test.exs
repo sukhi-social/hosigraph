@@ -68,11 +68,7 @@ defmodule Ecto.Hosi.JoinTest do
     test "preload through a join", %{ada: ada} do
       [u] =
         Repo.all(
-          from(u in User,
-            join: p in assoc(u, :posts),
-            where: u.id == ^ada.id,
-            preload: [posts: p]
-          )
+          from(u in User, join: p in assoc(u, :posts), where: u.id == ^ada.id, preload: [posts: p])
         )
         |> Enum.uniq_by(& &1.id)
 
@@ -140,9 +136,7 @@ defmodule Ecto.Hosi.JoinTest do
 
     test "an aggregate without group_by is one row, even over nothing" do
       assert [0] == Repo.all(from(p in Post, where: p.likes > 100, select: count(p.id)))
-
-      assert [{3, 7, 1}] ==
-               Repo.all(from(p in Post, select: {count(p.id), max(p.likes), min(p.likes)}))
+      assert [{3, 7, 1}] == Repo.all(from(p in Post, select: {count(p.id), max(p.likes), min(p.likes)}))
     end
 
     test "count distinct, and a filtered count" do
@@ -169,22 +163,16 @@ defmodule Ecto.Hosi.JoinTest do
   describe "fragments, like, distinct, schemaless" do
     test "lower(), like and ilike" do
       assert ["Ada"] ==
-               Repo.all(
-                 from(u in User, where: fragment("lower(?)", u.name) == "ada", select: u.name)
-               )
+               Repo.all(from(u in User, where: fragment("lower(?)", u.name) == "ada", select: u.name))
 
       assert ["Bob", "Cy"] ==
-               Repo.all(
-                 from(u in User, where: not like(u.name, "A%"), order_by: u.name, select: u.name)
-               )
+               Repo.all(from(u in User, where: not like(u.name, "A%"), order_by: u.name, select: u.name))
 
       assert ["Ada"] == Repo.all(from(u in User, where: ilike(u.name, "ad_"), select: u.name))
     end
 
     test "distinct" do
-      assert [ada_id, bob_id] =
-               Repo.all(from(p in Post, distinct: true, select: p.user_id)) |> Enum.sort()
-
+      assert [ada_id, bob_id] = Repo.all(from(p in Post, distinct: true, select: p.user_id)) |> Enum.sort()
       assert ada_id < bob_id
     end
 

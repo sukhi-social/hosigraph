@@ -128,10 +128,7 @@ defmodule Ecto.Hosi.ConflictTest do
       assert {1, _} =
                Repo.insert_all(
                  User,
-                 [
-                   %{name: "A", email: "b@x", active: true},
-                   %{name: "C", email: "c@x", active: true}
-                 ],
+                 [%{name: "A", email: "b@x", active: true}, %{name: "C", email: "c@x", active: true}],
                  on_conflict: :nothing,
                  conflict_target: target
                )
@@ -140,15 +137,9 @@ defmodule Ecto.Hosi.ConflictTest do
     end
 
     test "a column that is no attribute of the view is refused, not passed over" do
-      for target <- [
-            {:unsafe_fragment, "(email)"},
-            {:unsafe_fragment, "(user/email) WHERE age IS NULL"}
-          ] do
+      for target <- [{:unsafe_fragment, "(email)"}, {:unsafe_fragment, "(user/email) WHERE age IS NULL"}] do
         assert_raise ArgumentError, ~r/does not have.*:user\/email/s, fn ->
-          Repo.insert(%User{name: "A", email: "x@x"},
-            on_conflict: :nothing,
-            conflict_target: target
-          )
+          Repo.insert(%User{name: "A", email: "x@x"}, on_conflict: :nothing, conflict_target: target)
         end
       end
 
@@ -157,10 +148,7 @@ defmodule Ecto.Hosi.ConflictTest do
 
     test "the id as a target meets nothing" do
       assert {:ok, %User{id: id}} =
-               Repo.insert(%User{name: "A", email: "i@x"},
-                 on_conflict: :nothing,
-                 conflict_target: [:id]
-               )
+               Repo.insert(%User{name: "A", email: "i@x"}, on_conflict: :nothing, conflict_target: [:id])
 
       assert is_integer(id)
     end

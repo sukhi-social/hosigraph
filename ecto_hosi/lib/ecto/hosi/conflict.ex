@@ -24,7 +24,6 @@ defmodule Ecto.Hosi.Conflict do
   def check!({:raise, _, _}), do: :ok
   def check!({:nothing, _, targets}), do: targets!(targets)
   def check!({fields, _, targets}) when is_list(fields), do: targets!(targets)
-
   def check!({%Ecto.Query{} = q, _, targets}) do
     targets!(targets)
 
@@ -96,14 +95,9 @@ defmodule Ecto.Hosi.Conflict do
         p = String.trim(p)
 
         cond do
-          m = Regex.run(~r/\Alower\(([\w\/.\-]+)\)\z/i, p) ->
-            {:lower, String.to_atom(Enum.at(m, 1))}
-
-          Regex.match?(~r/\A[\w\/.\-]+\z/, p) ->
-            {:plain, String.to_atom(p)}
-
-          true ->
-            :error
+          m = Regex.run(~r/\Alower\(([\w\/.\-]+)\)\z/i, p) -> {:lower, String.to_atom(Enum.at(m, 1))}
+          Regex.match?(~r/\A[\w\/.\-]+\z/, p) -> {:plain, String.to_atom(p)}
+          true -> :error
         end
       end
 
@@ -133,23 +127,12 @@ defmodule Ecto.Hosi.Conflict do
 
   defp cond1(text) do
     cond do
-      m = Regex.run(~r/\A([\w\/.\-]+)\s+IS\s+NOT\s+NULL\z/i, text) ->
-        {:not_null, atom(m)}
-
-      m = Regex.run(~r/\A([\w\/.\-]+)\s+IS\s+NULL\z/i, text) ->
-        {:null, atom(m)}
-
-      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*'([^']*)'\z/, text) ->
-        {:eq, atom(m), Enum.at(m, 2)}
-
-      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*(true|false)\z/i, text) ->
-        {:eq, atom(m), String.downcase(Enum.at(m, 2)) == "true"}
-
-      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*(-?\d+)\z/, text) ->
-        {:eq, atom(m), String.to_integer(Enum.at(m, 2))}
-
-      true ->
-        :error
+      m = Regex.run(~r/\A([\w\/.\-]+)\s+IS\s+NOT\s+NULL\z/i, text) -> {:not_null, atom(m)}
+      m = Regex.run(~r/\A([\w\/.\-]+)\s+IS\s+NULL\z/i, text) -> {:null, atom(m)}
+      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*'([^']*)'\z/, text) -> {:eq, atom(m), Enum.at(m, 2)}
+      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*(true|false)\z/i, text) -> {:eq, atom(m), String.downcase(Enum.at(m, 2)) == "true"}
+      m = Regex.run(~r/\A([\w\/.\-]+)\s*=\s*(-?\d+)\z/, text) -> {:eq, atom(m), String.to_integer(Enum.at(m, 2))}
+      true -> :error
     end
   end
 
@@ -304,14 +287,9 @@ defmodule Ecto.Hosi.Conflict do
       conds
       |> Enum.with_index(1)
       |> Enum.map(fn
-        {{:null, a}, _} ->
-          {"(not-join [?e] [?e #{Model.kw(a)} _])", []}
-
-        {{:not_null, a}, _} ->
-          {"[?e #{Model.kw(a)} _]", []}
-
-        {{:eq, a, v}, i} ->
-          {"[?e #{Model.kw(a)} ?c#{i}]", [{"?c#{i}", Store.out(meta.model, a, v)}]}
+        {{:null, a}, _} -> {"(not-join [?e] [?e #{Model.kw(a)} _])", []}
+        {{:not_null, a}, _} -> {"[?e #{Model.kw(a)} _]", []}
+        {{:eq, a, v}, i} -> {"[?e #{Model.kw(a)} ?c#{i}]", [{"?c#{i}", Store.out(meta.model, a, v)}]}
       end)
       |> Enum.unzip()
 

@@ -126,22 +126,9 @@ defmodule Ecto.Adapters.HosiTest do
       assert names.(from(u in User, where: u.age not in ^[one, two])) == ["Ada", "Eve"]
       assert names.(from(u in User, where: u.age not in [25, 40])) == ["Ada", "Eve"]
       assert names.(from(u in User, where: u.age not in ^[])) == ["Ada", "Bob", "Cy", "Eve"]
-
-      assert names.(from(u in User, where: not (u.age > ^one and u.name != ^who))) == [
-               "Bob",
-               "Eve"
-             ]
-
-      assert names.(from(u in User, where: not (u.age == ^one or u.age in ^[two]))) == [
-               "Ada",
-               "Eve"
-             ]
-
-      assert names.(from(u in User, where: not (u.name == ^who) and u.age > ^one)) == [
-               "Ada",
-               "Cy"
-             ]
-
+      assert names.(from(u in User, where: not (u.age > ^one and u.name != ^who))) == ["Bob", "Eve"]
+      assert names.(from(u in User, where: not (u.age == ^one or u.age in ^[two]))) == ["Ada", "Eve"]
+      assert names.(from(u in User, where: not (u.name == ^who) and u.age > ^one)) == ["Ada", "Cy"]
       assert names.(from(u in User, where: u.name == ^who or u.age not in ^[one])) ==
                ["Ada", "Bob", "Cy", "Eve"]
 
@@ -159,9 +146,7 @@ defmodule Ecto.Adapters.HosiTest do
       assert Repo.aggregate(query, :count) == 2
       assert names.(from(u in User, where: u.age not in ^ages and u.name != "Eve")) == ["Ada"]
 
-      ids =
-        Repo.all(from(u in User, where: u.name == "Ada", select: u.id)) ++ Enum.to_list(5..900)
-
+      ids = Repo.all(from(u in User, where: u.name == "Ada", select: u.id)) ++ Enum.to_list(5..900)
       assert names.(from(u in User, where: u.id not in ^ids)) == ["Bob", "Cy", "Eve"]
 
       assert {2, _} = Repo.update_all(query, set: [active: false])
@@ -225,10 +210,9 @@ defmodule Ecto.Adapters.HosiTest do
       end
 
       assert_raise ArgumentError, ~r/windows.*Repo.datalog/s, fn ->
-        Repo.all(
-          from(u in User, windows: [w: [partition_by: u.age]], select: count(u.id) |> over(:w))
-        )
+        Repo.all(from(u in User, windows: [w: [partition_by: u.age]], select: count(u.id) |> over(:w)))
       end
+
     end
   end
 

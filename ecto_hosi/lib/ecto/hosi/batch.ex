@@ -122,14 +122,9 @@ defmodule Ecto.Hosi.Batch do
         value = value(env, schema, field, attr, Map.get(struct, field))
 
         case refs do
-          %{^field => {:one, [target]}} ->
-            {attr, [:tmp, target]}
-
-          %{^field => {:many, targets}} ->
-            {attr, List.wrap(value) ++ Enum.map(targets, &[:tmp, &1])}
-
-          _ ->
-            {attr, value}
+          %{^field => {:one, [target]}} -> {attr, [:tmp, target]}
+          %{^field => {:many, targets}} -> {attr, List.wrap(value) ++ Enum.map(targets, &[:tmp, &1])}
+          _ -> {attr, value}
         end
       end
 
@@ -271,14 +266,7 @@ defmodule Ecto.Hosi.Batch do
       |> Enum.sort()
       |> Enum.reduce(%{}, fn {n, record}, acc ->
         facts = Change.add_derived(meta, record.facts)
-
-        by =
-          Enum.reduce(
-            Map.keys(facts),
-            record.by,
-            &Map.put_new(&2, &1, derived_from(meta, record, &1, n))
-          )
-
+        by = Enum.reduce(Map.keys(facts), record.by, &Map.put_new(&2, &1, derived_from(meta, record, &1, n)))
         entity = Change.entity(meta, facts)
 
         for {step_n, step} <- Enum.sort(record.steps), reduce: acc do
@@ -299,11 +287,8 @@ defmodule Ecto.Hosi.Batch do
       end)
 
     Enum.map(compiled, fn
-      %{kind: kind, n: n} = step when kind in [:insert, :record] ->
-        %{step | ops: Map.fetch!(ops, n)}
-
-      step ->
-        step
+      %{kind: kind, n: n} = step when kind in [:insert, :record] -> %{step | ops: Map.fetch!(ops, n)}
+      step -> step
     end)
   end
 
@@ -315,11 +300,7 @@ defmodule Ecto.Hosi.Batch do
 
       rule ->
         members = rule.attrs ++ for(w <- rule.where, do: elem(w, 1))
-
-        members
-        |> Enum.map(&Map.get(record.by, &1))
-        |> Enum.reject(&is_nil/1)
-        |> Enum.max(fn -> n end)
+        members |> Enum.map(&Map.get(record.by, &1)) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> n end)
     end
   end
 
@@ -344,11 +325,8 @@ defmodule Ecto.Hosi.Batch do
 
   defp clash(seen, id, step) do
     case seen do
-      %{^id => other} when other.kind == :update or step.kind == :update ->
-        {id, other.name, step.name}
-
-      _ ->
-        nil
+      %{^id => other} when other.kind == :update or step.kind == :update -> {id, other.name, step.name}
+      _ -> nil
     end
   end
 

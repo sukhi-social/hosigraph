@@ -14,8 +14,7 @@ defmodule Ecto.Hosi.Doctor do
   defp views(config) do
     case Keyword.get(config, :schemas, []) do
       [] ->
-        {:warn, "views",
-         "the Repo has no :schemas, so nothing can be read or written through Ecto"}
+        {:warn, "views", "the Repo has no :schemas, so nothing can be read or written through Ecto"}
 
       schemas ->
         model = Model.build(schemas)
@@ -32,10 +31,7 @@ defmodule Ecto.Hosi.Doctor do
         [libhosi() | datalevin(config)]
 
       other ->
-        [
-          {:warn, "libhosi",
-           "the Repo uses hosi: #{inspect(other)}, so libhosi and Datalevin are not looked at"}
-        ]
+        [{:warn, "libhosi", "the Repo uses hosi: #{inspect(other)}, so libhosi and Datalevin are not looked at"}]
     end
   end
 
@@ -49,10 +45,8 @@ defmodule Ecto.Hosi.Doctor do
       {:error, reason} ->
         why =
           if File.exists?(path),
-            do:
-              "#{path} is there but does not load (#{reason}): build it again (mix deps.compile hosi --force)",
-            else:
-              "#{path} is missing: see hosigraph-ex's README, \"Getting libhosi\" (HOSI_BUILD, HOSI_LIB_DIR)"
+            do: "#{path} is there but does not load (#{reason}): build it again (mix deps.compile hosi --force)",
+            else: "#{path} is missing: see hosigraph-ex's README, \"Getting libhosi\" (HOSI_BUILD, HOSI_LIB_DIR)"
 
         {:fail, "libhosi", why}
     end
@@ -86,12 +80,7 @@ defmodule Ecto.Hosi.Doctor do
   # (a nested khana: that is there counts, nil too, as it does for Config.open)
   defp khana(config) do
     nested =
-      config
-      |> Keyword.get(:open, %{})
-      |> Map.new()
-      |> Map.get(:config, %{})
-      |> Map.new()
-      |> Map.fetch(:khana)
+      config |> Keyword.get(:open, %{}) |> Map.new() |> Map.get(:config, %{}) |> Map.new() |> Map.fetch(:khana)
 
     case {Config.khana(config), nested} do
       {nil, {:ok, nested}} ->
@@ -134,8 +123,7 @@ defmodule Ecto.Hosi.Doctor do
   defp java(java) do
     case find(java) do
       nil ->
-        {:fail, "java",
-         "no executable at #{inspect(java)}: install JDK #{@java} or newer, or say where: khana: [jvm: jar, java: path]"}
+        {:fail, "java", "no executable at #{inspect(java)}: install JDK #{@java} or newer, or say where: khana: [jvm: jar, java: path]"}
 
       path ->
         {out, status} = System.cmd(path, ["-version"], stderr_to_stdout: true)
@@ -155,13 +143,7 @@ defmodule Ecto.Hosi.Doctor do
   # what khana-rkt's bundle must hold (khana-rkt/scripts/bundle-racket.sh); whether libhosi has Racket
   # in it is only known when it opens (:backend-missing)
   defp racket(bundle) do
-    wanted = [
-      "boot/petite.boot",
-      "boot/scheme.boot",
-      "boot/racket.boot",
-      "collects",
-      "khana-rkt/khana/embed.rkt"
-    ]
+    wanted = ["boot/petite.boot", "boot/scheme.boot", "boot/racket.boot", "collects", "khana-rkt/khana/embed.rkt"]
 
     case Enum.reject(wanted, &File.exists?(Path.join(bundle, &1))) do
       # only that the files are there: Racket is booted once per BEAM, with the bundle of the first Repo that opens,
@@ -179,13 +161,10 @@ defmodule Ecto.Hosi.Doctor do
   defp jar(jar) do
     if File.regular?(jar),
       do: {:ok, "Datalevin jar", Path.expand(jar)},
-      else:
-        {:fail, "Datalevin jar",
-         "no file at #{inspect(jar)}: khana: [jvm: \"/path/datalevin-standalone.jar\"]"}
+      else: {:fail, "Datalevin jar", "no file at #{inspect(jar)}: khana: [jvm: \"/path/datalevin-standalone.jar\"]"}
   end
 
-  defp dir(config),
-    do: config[:dir] || config |> Keyword.get(:open, %{}) |> Map.new() |> Map.get(:dir)
+  defp dir(config), do: config[:dir] || config |> Keyword.get(:open, %{}) |> Map.new() |> Map.get(:dir)
 
   defp directory(config) do
     case dir(config) do
@@ -204,8 +183,7 @@ defmodule Ecto.Hosi.Doctor do
             {:fail, "directory", "#{dir} is not a directory"}
 
           {:error, :enoent} ->
-            {:ok, "directory",
-             "#{Path.expand(dir)} is not there yet: it is made at the first start"}
+            {:ok, "directory", "#{Path.expand(dir)} is not there yet: it is made at the first start"}
 
           {:error, reason} ->
             {:fail, "directory", "#{dir}: #{:file.format_error(reason)}"}
@@ -223,11 +201,7 @@ defmodule Ecto.Hosi.Doctor do
         {:ok, "lock", "nothing has opened the database"}
 
       flock = System.find_executable("flock") ->
-        case System.cmd(
-               flock,
-               ["--nonblock", "--exclusive", "--conflict-exit-code", "75", file, "true"],
-               stderr_to_stdout: true
-             ) do
+        case System.cmd(flock, ["--nonblock", "--exclusive", "--conflict-exit-code", "75", file, "true"], stderr_to_stdout: true) do
           {_, 0} -> {:ok, "lock", "free"}
           {_, 75} -> {:warn, "lock", "held: a process has the database open (only one can)"}
           {out, _} -> {:warn, "lock", "could not be asked: #{String.trim(out)}"}

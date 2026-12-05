@@ -75,17 +75,10 @@ defmodule Ecto.Hosi.Facts do
       opts = if conds == [], do: [], else: [when: conds]
 
       case Backend.write(meta, ops, opts) do
-        {:ok, report} ->
-          {:ok, Backend.temp_ids(report)}
-
-        {:error, {_, :conflict, _}} ->
-          {:error, :stale}
-
-        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-          {:error, {:rejected, msg}}
-
-        {:error, reason} ->
-          raise Ecto.Hosi.Error, reason: reason
+        {:ok, report} -> {:ok, Backend.temp_ids(report)}
+        {:error, {_, :conflict, _}} -> {:error, :stale}
+        {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] -> {:error, {:rejected, msg}}
+        {:error, reason} -> raise Ecto.Hosi.Error, reason: reason
       end
     end
   end
@@ -93,8 +86,7 @@ defmodule Ecto.Hosi.Facts do
   # `{:ok, {ops, conds}}` for one record
   defp plan(meta, [:tmp, _] = target, _no_entity, ops) do
     if Enum.any?(ops, &match?({:delete, _, _, _}, &1)) do
-      raise ArgumentError,
-            "Repo.write_facts: #{inspect(target)} is new: there is nothing to delete"
+      raise ArgumentError, "Repo.write_facts: #{inspect(target)} is new: there is nothing to delete"
     end
 
     facts =
@@ -204,8 +196,7 @@ defmodule Ecto.Hosi.Facts do
   end
 
   defp value!(_spec, attr, nil) do
-    raise ArgumentError,
-          "Repo.write_facts: nil is not a fact (#{Model.kw(attr)}): delete the value"
+    raise ArgumentError, "Repo.write_facts: nil is not a fact (#{Model.kw(attr)}): delete the value"
   end
 
   defp value!(nil, _attr, value), do: value

@@ -37,9 +37,7 @@ defmodule Ecto.Hosi.NativeTest do
       assert Enum.map(page, & &1.key) == [b.id, a.id, b.id]
       assert Enum.map(page, & &1.at) == [t.(5), t.(3), t.(2)]
 
-      next =
-        Repo.highest_in(Post, {:user_id, :inserted_at}, [a.id, b.id], 3, after: List.last(page))
-
+      next = Repo.highest_in(Post, {:user_id, :inserted_at}, [a.id, b.id], 3, after: List.last(page))
       assert Enum.map(next, & &1.at) == [t.(1)]
     end
 
@@ -52,11 +50,7 @@ defmodule Ecto.Hosi.NativeTest do
       assert {:ok, _} = Repo.delete(p1)
       assert {1, _} = Ecto.Query.from(p in Post, where: p.id == ^p2.id) |> Repo.delete_all()
 
-      assert {:error, :nope} =
-               Repo.transaction(fn ->
-                 Repo.delete!(p3) |> then(fn _ -> Repo.rollback(:nope) end)
-               end)
-
+      assert {:error, :nope} = Repo.transaction(fn -> Repo.delete!(p3) |> then(fn _ -> Repo.rollback(:nope) end) end)
       assert Repo.get(Post, p3.id)
     end
 

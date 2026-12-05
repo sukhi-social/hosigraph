@@ -112,8 +112,7 @@ defmodule Ecto.Hosi.Vocabulary do
     prefix = Module.get_attribute(env.module, :hosi_prefix)
 
     attributes =
-      for {name, type, opts} <-
-            env.module |> Module.get_attribute(:hosi_attribute) |> Enum.reverse() do
+      for {name, type, opts} <- env.module |> Module.get_attribute(:hosi_attribute) |> Enum.reverse() do
         attr = String.to_atom(prefix <> "/" <> String.replace(Atom.to_string(name), "_", "-"))
         {name, %{attr: attr, type: type, opts: opts}}
       end

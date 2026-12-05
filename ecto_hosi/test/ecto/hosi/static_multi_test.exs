@@ -6,9 +6,7 @@ defmodule Ecto.Hosi.StaticMultiTest do
 
   defp user!(attrs \\ %{}) do
     %User{}
-    |> User.changeset(
-      Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs)
-    )
+    |> User.changeset(Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs))
     |> Repo.insert!()
   end
 
@@ -29,16 +27,8 @@ defmodule Ecto.Hosi.StaticMultiTest do
 
     test "not a run, a function, update_all, options, or an empty or associated changeset" do
       refute match?({:ok, _}, StaticMulti.plan(Multi.new()))
-
-      refute match?(
-               {:ok, _},
-               StaticMulti.plan(Multi.run(Multi.new(), :r, fn _, _ -> {:ok, 1} end))
-             )
-
-      refute match?(
-               {:ok, _},
-               StaticMulti.plan(Multi.insert(Multi.new(), :f, fn _ -> cs(%{}) end))
-             )
+      refute match?({:ok, _}, StaticMulti.plan(Multi.run(Multi.new(), :r, fn _, _ -> {:ok, 1} end)))
+      refute match?({:ok, _}, StaticMulti.plan(Multi.insert(Multi.new(), :f, fn _ -> cs(%{}) end)))
 
       refute match?(
                {:ok, _},

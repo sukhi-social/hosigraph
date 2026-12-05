@@ -12,9 +12,7 @@ defmodule Ecto.Hosi.Bulk do
 
     {ops, conds} =
       rows
-      |> Enum.map(fn {id, entity} ->
-        Update.ops(meta, view, id, entity, query.updates, params)
-      end)
+      |> Enum.map(fn {id, entity} -> Update.ops(meta, view, id, entity, query.updates, params) end)
       |> Enum.unzip()
 
     write!(meta, Enum.concat(ops), Enum.concat(conds))

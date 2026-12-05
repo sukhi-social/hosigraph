@@ -21,10 +21,7 @@ defmodule Ecto.Hosi.Test.Slow do
   def get_entities(conn, ids), do: real().get_entities(conn, ids)
   def history(conn, id), do: real().history(conn, id)
   def write(conn, ops, opts \\ []), do: slowly(conn, fn -> real().write(conn, ops, opts) end)
-
-  def erase(conn, erasures, opts \\ []),
-    do: slowly(conn, fn -> real().erase(conn, erasures, opts) end)
-
+  def erase(conn, erasures, opts \\ []), do: slowly(conn, fn -> real().erase(conn, erasures, opts) end)
   def clean(conn, opts \\ []), do: slowly(conn, fn -> real().clean(conn, opts) end)
 
   defp slowly(conn, fun) do
@@ -53,9 +50,7 @@ defmodule Ecto.Hosi.Test.NoOpen do
   def start_link(opts), do: Ecto.Hosi.Fake.start_link(opts)
 
   def query_many(_conn, _queries),
-    do:
-      {:error,
-       {:app, :"backend-missing", "KhanaDatalevinJvm: no Datalevin jar at \"/nonexistent.jar\""}}
+    do: {:error, {:app, :"backend-missing", "KhanaDatalevinJvm: no Datalevin jar at \"/nonexistent.jar\""}}
 end
 
 defmodule Ecto.Hosi.Test.Unnamed do

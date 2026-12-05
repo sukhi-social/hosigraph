@@ -26,11 +26,7 @@ defmodule Ecto.Hosi.Check do
           Enum.flat_map(Map.get(sections, :where, []), &patterns/1) ++
             Enum.flat_map(inputs.rules, &rule_patterns/1)
 
-        patterns
-        |> Enum.map(&elem(&1, 0))
-        |> Enum.uniq()
-        |> Enum.each(&known!(meta, &1, "Repo.datalog"))
-
+        patterns |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.each(&known!(meta, &1, "Repo.datalog"))
         Enum.each(patterns, &typed!(meta, &1, inputs.values))
 
       {:error, _} ->
@@ -96,9 +92,7 @@ defmodule Ecto.Hosi.Check do
   defp patterns([{:symbol, "_"}, attr | rest]), do: pattern(attr, rest)
   defp patterns([id, attr | rest]) when is_integer(id), do: pattern(attr, rest)
   # a lookup ref in the entity's place: [[:user/email "a@x"] :user/name ?n]
-  defp patterns([[ref, _], attr | rest]) when is_atom(ref),
-    do: pattern(ref, []) ++ pattern(attr, rest)
-
+  defp patterns([[ref, _], attr | rest]) when is_atom(ref), do: pattern(ref, []) ++ pattern(attr, rest)
   defp patterns(_), do: []
 
   defp pattern(attr, rest) when is_atom(attr) and attr not in [nil, true, false],

@@ -68,8 +68,7 @@ defmodule Ecto.Hosi.StaticMulti do
 
         {:error, name, {:foreign_key, key}} ->
           raise Ecto.Hosi.Error,
-            message:
-              "step #{inspect(name)} violates the foreign key #{key}: records still point at it"
+            message: "step #{inspect(name)} violates the foreign key #{key}: records still point at it"
 
         {:error, name, {:refused, info}} ->
           raise Ecto.Hosi.Error,

@@ -60,15 +60,7 @@ defmodule Ecto.Hosi.AccountTest do
   end
 
   test "erases what the account made, follows what points at it, and keeps its tombstone",
-       %{
-         me: me,
-         other: other,
-         owned: owned,
-         note: _note,
-         reply: reply,
-         theirs: theirs,
-         like: like
-       } do
+       %{me: me, other: other, owned: owned, note: _note, reply: reply, theirs: theirs, like: like} do
     assert {:ok, %{erased: erased, left: []}} = Repo.erase_account(me, delete_files: deleting())
     assert_received {:files, ["f/1"]}
     assert Enum.sort(erased) == Enum.sort(owned)
@@ -90,15 +82,10 @@ defmodule Ecto.Hosi.AccountTest do
 
     # the account: its tombstone, with the name still taken
     assert Repo.get(Actor, me.id) == nil
-
-    assert %Tombstone{former_type: "person", uri: "https://x/users/ada"} =
-             Repo.get!(Tombstone, me.id)
-
+    assert %Tombstone{former_type: "person", uri: "https://x/users/ada"} = Repo.get!(Tombstone, me.id)
     refute "k-ada" in values()
 
-    assert_raise Ecto.ConstraintError, fn ->
-      Repo.insert(%Actor{username: "ada", uri: "u:new"})
-    end
+    assert_raise Ecto.ConstraintError, fn -> Repo.insert(%Actor{username: "ada", uri: "u:new"}) end
 
     # run again: nothing more to do
     assert {:ok, %{left: []}} = Repo.erase_account(me.id, delete_files: deleting())
@@ -132,10 +119,7 @@ defmodule Ecto.Hosi.AccountTest do
     assert facts() == before
   end
 
-  test "a restrict reference to an erased record is reported: an erase is not refused", %{
-    me: me,
-    note: note
-  } do
+  test "a restrict reference to an erased record is reported: an erase is not refused", %{me: me, note: note} do
     report = Repo.insert!(%Report{about_id: note.id})
 
     assert {:ok, %{left: [{id, "report_about_fk"}]}} =
@@ -147,11 +131,7 @@ defmodule Ecto.Hosi.AccountTest do
 
   test "an account needs a tombstone" do
     p = Repo.insert!(%Pinned{pinned_at: DateTime.utc_now()})
-
-    assert_raise ArgumentError, ~r/keeps the account as a tombstone/, fn ->
-      Repo.erase_account(p)
-    end
-
+    assert_raise ArgumentError, ~r/keeps the account as a tombstone/, fn -> Repo.erase_account(p) end
     assert {:error, :stale} = Repo.erase_account(999_999)
   end
 
@@ -163,14 +143,11 @@ defmodule Ecto.Hosi.AccountTest do
     assert Repo.get(Actor, me.id)
   end
 
-  test "a Repo.delete of the account alone leaves its records, and erase_account finishes", %{
-    me: me,
-    other: other
-  } do
+  test "a Repo.delete of the account alone leaves its records, and erase_account finishes", %{me: me, other: other} do
     {:ok, _} = Repo.delete(me)
     assert Repo.aggregate(from(s in Status, where: s.attributed_to_id == ^me.id), :count) == 1
     assert {:ok, _} = Repo.erase_account(me, delete_files: deleting())
-    assert Repo.all(from(s in Status, select: s.attributed_to_id)) == [other.id]
+    assert Repo.all(from s in Status, select: s.attributed_to_id) == [other.id]
     assert %Tombstone{former_type: "person"} = Repo.get!(Tombstone, me.id)
     assert {:ok, _} = Repo.update(Changeset.change(Repo.get!(Actor, other.id), key: "k2"))
   end

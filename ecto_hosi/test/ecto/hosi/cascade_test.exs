@@ -53,11 +53,7 @@ defmodule Ecto.Hosi.CascadeTest do
 
     assert_raise Ecto.ConstraintError, ~r/seat_team_fk/, fn -> Repo.delete(t) end
 
-    cs =
-      t
-      |> Ecto.Changeset.change()
-      |> Ecto.Changeset.foreign_key_constraint(:id, name: "seat_team_fk", message: "in use")
-
+    cs = t |> Ecto.Changeset.change() |> Ecto.Changeset.foreign_key_constraint(:id, name: "seat_team_fk", message: "in use")
     assert {:error, cs} = Repo.delete(cs)
     assert [id: {"in use", _}] = cs.errors
     assert Repo.get(Team, t.id)
@@ -84,7 +80,6 @@ defmodule Ecto.Hosi.CascadeTest do
     assert_raise Ecto.Hosi.Error, ~r/:entry\/text is final/, fn -> Repo.update(change) end
     assert_raise Ecto.Hosi.Error, ~r/final/, fn -> Repo.update_all(Entry, set: [text: "z"]) end
     assert_raise Ecto.Hosi.Error, ~r/final/, fn -> Repo.write_batch(update: {:e, change}) end
-
     assert_raise Ecto.Hosi.Error, ~r/final/, fn ->
       Repo.update(Ecto.Changeset.change(e, text: nil))
     end
@@ -95,9 +90,6 @@ defmodule Ecto.Hosi.CascadeTest do
     # one that has no value yet takes its first
     e = Repo.insert!(%Entry{})
     assert {:ok, e} = e |> Ecto.Changeset.change(text: "first") |> Repo.update()
-
-    assert_raise Ecto.Hosi.Error, ~r/final/, fn ->
-      Repo.update(Ecto.Changeset.change(e, text: "2"))
-    end
+    assert_raise Ecto.Hosi.Error, ~r/final/, fn -> Repo.update(Ecto.Changeset.change(e, text: "2")) end
   end
 end

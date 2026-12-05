@@ -7,18 +7,13 @@ defmodule Ecto.Hosi.LoudTest do
   alias Ecto.Hosi.Test.Ticket
 
   defp q(text, inputs \\ []), do: %{q: text, inputs: inputs}
-
-  defp user!,
-    do: Repo.insert!(%User{name: "Ada", email: "#{System.unique_integer([:positive])}@x"})
+  defp user!, do: Repo.insert!(%User{name: "Ada", email: "#{System.unique_integer([:positive])}@x"})
 
   describe "names in Datalog" do
     test "a misspelt attribute is said, with the name that was meant" do
       user!()
 
-      error =
-        assert_raise ArgumentError, fn ->
-          Repo.datalog(q("[:find ?e :where [?e :user/nmae _]]"))
-        end
+      error = assert_raise ArgumentError, fn -> Repo.datalog(q("[:find ?e :where [?e :user/nmae _]]")) end
 
       assert error.message =~ ":user/nmae"
       assert error.message =~ "Did you mean :user/name?"
@@ -27,12 +22,8 @@ defmodule Ecto.Hosi.LoudTest do
     test "also in not, or-join, a rule, a misspelt namespace" do
       for query <- [
             q("[:find ?e :where [?e :user/is true] (not [?e :user/nmae _])]"),
-            q(
-              "[:find ?e :where [?e :user/is true] (or-join [?e] [?e :user/age 1] [?e :user/nmae _])]"
-            ),
-            q("[:find ?e :in $ % :where (named ?e)]", [
-              [:rules, "[[(named ?e) [?e :user/nmae _]]]"]
-            ]),
+            q("[:find ?e :where [?e :user/is true] (or-join [?e] [?e :user/age 1] [?e :user/nmae _])]"),
+            q("[:find ?e :in $ % :where (named ?e)]", [[:rules, "[[(named ?e) [?e :user/nmae _]]]"]]),
             q("[:find ?e :where [?e :usr/name _]]")
           ] do
         assert_raise ArgumentError, ~r/Did you mean :user\/name\?/, fn -> Repo.datalog(query) end
@@ -60,9 +51,7 @@ defmodule Ecto.Hosi.LoudTest do
       for query <- [
             q("[:find ?t :where [?t :ticket/state \"open\"]]"),
             q("[:find ?t :in $ ?s :where [?t :ticket/state ?s]]", [[:scalar, "open"]]),
-            q("[:find ?t :in $ [?s ...] :where [?t :ticket/state ?s]]", [
-              [:coll, [:closed, "open"]]
-            ])
+            q("[:find ?t :in $ [?s ...] :where [?t :ticket/state ?s]]", [[:coll, [:closed, "open"]]])
           ] do
         assert_raise ArgumentError, ~r/:ticket\/state is a keyword.*:open, not "open"/s, fn ->
           Repo.datalog(query)
@@ -74,12 +63,8 @@ defmodule Ecto.Hosi.LoudTest do
       t = Repo.insert!(%Ticket{title: "a"})
       state = "open"
 
-      assert Repo.datalog(datalog(find: [t], where: [match(Ticket, id: t, state: ^state)])) == [
-               [t.id]
-             ]
-
-      assert Repo.datalog(datalog(find: [t], where: [match(Ticket, id: t, state: "closed")])) ==
-               []
+      assert Repo.datalog(datalog(find: [t], where: [match(Ticket, id: t, state: ^state)])) == [[t.id]]
+      assert Repo.datalog(datalog(find: [t], where: [match(Ticket, id: t, state: "closed")])) == []
 
       bogus = "bogus"
 
@@ -144,14 +129,8 @@ defmodule Ecto.Hosi.LoudTest do
 
     test "says whose limit it is" do
       user!()
-
-      assert_raise ArgumentError, ~r/ecto_hosi's limit/, fn ->
-        Repo.all(from(u in User, lock: "x"))
-      end
-
-      assert_raise ArgumentError, ~r/ecto_hosi's limit/, fn ->
-        Repo.stream(User) |> Enum.to_list()
-      end
+      assert_raise ArgumentError, ~r/ecto_hosi's limit/, fn -> Repo.all(from(u in User, lock: "x")) end
+      assert_raise ArgumentError, ~r/ecto_hosi's limit/, fn -> Repo.stream(User) |> Enum.to_list() end
 
       assert_raise ArgumentError, ~r/ecto_hosi's limit/, fn ->
         Repo.all(from(u in User, where: fragment("soundex(?)", u.name) == "a"))

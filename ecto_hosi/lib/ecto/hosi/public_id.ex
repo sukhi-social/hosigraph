@@ -79,9 +79,7 @@ defmodule Ecto.Hosi.PublicId do
   end
 
   @doc "`{:ok, n}`, the 128-bit integer of a UUID text (either case), or `:error`."
-  def uuid_integer(
-        <<a::binary-8, ?-, b::binary-4, ?-, c::binary-4, ?-, d::binary-4, ?-, e::binary-12>>
-      ) do
+  def uuid_integer(<<a::binary-8, ?-, b::binary-4, ?-, c::binary-4, ?-, d::binary-4, ?-, e::binary-12>>) do
     hex = a <> b <> c <> d <> e
 
     if hex =~ ~r/\A[0-9a-fA-F]{32}\z/,

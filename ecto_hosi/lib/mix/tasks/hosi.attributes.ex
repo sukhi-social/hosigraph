@@ -35,11 +35,7 @@ defmodule Mix.Tasks.Hosi.Attributes do
         {Model.kw(attr), type(spec), Enum.join(said(spec, rules), ", "), fields(views, attr)}
       end
 
-    wide =
-      &(rows
-        |> Enum.map(fn row -> row |> elem(&1) |> String.length() end)
-        |> Enum.max(fn -> 0 end))
-
+    wide = &(rows |> Enum.map(fn row -> row |> elem(&1) |> String.length() end) |> Enum.max(fn -> 0 end))
     {names, types} = {wide.(0), wide.(1)}
 
     Enum.map(rows, fn {name, type, said, fields} ->
@@ -55,18 +51,15 @@ defmodule Mix.Tasks.Hosi.Attributes do
     many = if card == :many, do: "many ", else: ""
 
     as =
-      if type in [:ref, :keyword] or
-           ecto in [nil, :string, :integer, :id, :boolean, :float, Ecto.UUID],
-         do: "",
-         else: " (#{inspect(ecto)})"
+      if type in [:ref, :keyword] or ecto in [nil, :string, :integer, :id, :boolean, :float, Ecto.UUID],
+        do: "",
+        else: " (#{inspect(ecto)})"
 
     "#{many}#{type}#{as}"
   end
 
   defp said(%{made: :tuple, tuple: parts}, _rules), do: ["unique over #{names(parts)}"]
-
-  defp said(%{made: :index, tuple: parts}, _rules),
-    do: ["index over #{names(parts)} (hosi_tuple)"]
+  defp said(%{made: :index, tuple: parts}, _rules), do: ["index over #{names(parts)} (hosi_tuple)"]
 
   defp said(%{made: :derived, attr: attr}, rules) do
     rule = Enum.find(rules, &(&1.attr == attr))

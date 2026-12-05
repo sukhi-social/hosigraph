@@ -42,9 +42,7 @@ defmodule Ecto.Hosi.DerivedUniqueTest do
       {:ok, _} = ins(%{a: 1, b: 1})
       {:ok, p} = ins(%{a: 1, b: 2})
 
-      Ecto.Query.from(x in Pair, where: x.id == ^p.id, update: [set: [b: 9]])
-      |> Repo.update_all([])
-
+      Ecto.Query.from(x in Pair, where: x.id == ^p.id, update: [set: [b: 9]]) |> Repo.update_all([])
       assert {:ok, _} = ins(%{a: 1, b: 2})
       assert {:error, _} = ins(%{a: 1, b: 9})
     end
@@ -59,10 +57,7 @@ defmodule Ecto.Hosi.DerivedUniqueTest do
     test "applies to rows without a domain, ignoring case" do
       assert {:ok, _} = ins(%{email: "Ada@x.org"})
       assert {:error, cs} = ins(%{email: "ada@X.org"})
-
-      assert [email: {_, [constraint: :unique, constraint_name: "pair_local_email_index"]}] =
-               cs.errors
-
+      assert [email: {_, [constraint: :unique, constraint_name: "pair_local_email_index"]}] = cs.errors
       # a row with a domain is outside the rule
       assert {:ok, _} = ins(%{email: "ada@x.org", domain: "remote"})
       assert {:ok, _} = ins(%{email: "ada@x.org", domain: "remote"})
