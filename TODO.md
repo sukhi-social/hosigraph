@@ -6,7 +6,7 @@ S3 waits for 0.4, as the README and the guide say; the S3 part alone is twelve s
 
 ## The release now
 
-This tree prepares `0.3.0-rc.3`. The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0 (the candidate suffix is in the tag and changelog), `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0-rc.3. See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
+This tree is `0.3.0` (tag `v0.3.0`). The versions are `hosigraph` and `hosigraph-abi` 0.3.0.0, `takka` 0.2.0.0, `setu` 0.0.1.0, and both Elixir packages at 0.3.0 (tags `hosi-ex-v0.3.0` and `ecto-hosi-v0.3.0`). See `scripts/release.sh` for the tag checks and `hosigraph-ex/README.md` for prebuilt bundles.
 
 ## Contents
 
