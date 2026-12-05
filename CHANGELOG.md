@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0-rc.3 (not released)
+## 0.3.0 (2026-12-05)
 
 * **`KhanaRacket`** (experimental): khana-rkt (Racket, on redb) as a khana inside the process, with no other process, behind the cabal flag `khana-racket` (`cabal build -f khana-racket --disable-shared`). Racket CS runs on a thread of its own and is called from any Haskell thread. The 67 tests that every backend runs pass on it. `fulltext` attributes are refused for now. [The guide](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).
 * **libhosi with khana-rkt inside it** (experimental): `:khana [:racket DIR]` at open, in a libhosi built with the flag `khana-racket` against a Racket built with `-fPIC` (`khana-rkt/scripts/build-pic-racket.sh`). `DIR` is a bundle of that Racket and khana-rkt, made by `khana-rkt/scripts/bundle-racket.sh`; it can be moved anywhere. The host's process then holds the whole database, with no other process. Linux only, so far. [The guide](docs/guide.md#in-libhosi-a-database-with-no-other-process).

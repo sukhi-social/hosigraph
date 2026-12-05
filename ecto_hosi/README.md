@@ -7,14 +7,15 @@ You keep `Repo`, schemas, changesets and `preload`, and you get **facts instead 
 **Datalog with recursive rules**, the **history** of any record, and **real erasure**.
 日本語: [README.ja.md](README.ja.md)
 
-> Not on Hex. Tested on Linux aarch64 only. This version is not released yet, and it does not read
-> data that 0.2.0 wrote until you run `mix hosi.migrate_ids -r MyApp.Repo` once; it preserves existing integer ids.
+> 0.3, not on Hex. Tested on Linux aarch64 only. It does not read data that 0.2.0 wrote until you run
+> `mix hosi.migrate_ids -r MyApp.Repo` once; it preserves existing integer ids.
 
 ## Install
 
 ```elixir
 # mix.exs
 {:ecto_hosi, github: "sukhi-social/hosigraph", sparse: "ecto_hosi"}
+# or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.3.0"
 ```
 
 You also need:
