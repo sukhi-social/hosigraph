@@ -3,7 +3,9 @@ defmodule Ecto.Hosi.BulkTest do
 
   defp user!(attrs) do
     %User{}
-    |> User.changeset(Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs))
+    |> User.changeset(
+      Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs)
+    )
     |> Repo.insert!()
   end
 
@@ -28,7 +30,12 @@ defmodule Ecto.Hosi.BulkTest do
       a = user!(%{name: "Ada", age: 36})
       new = "Augusta"
 
-      assert {1, nil} = Repo.update_all(from(u in User, where: u.id == ^a.id, update: [set: [name: ^new]]), [])
+      assert {1, nil} =
+               Repo.update_all(
+                 from(u in User, where: u.id == ^a.id, update: [set: [name: ^new]]),
+                 []
+               )
+
       assert Repo.get!(User, a.id).name == "Augusta"
 
       assert {1, nil} = Repo.update_all(from(u in User, where: u.id == ^a.id), set: [age: nil])
@@ -36,7 +43,10 @@ defmodule Ecto.Hosi.BulkTest do
       refute Map.has_key?(facts(), {a.id, :"user/age"}) and facts()[{a.id, :"user/age"}] != []
 
       assert {1, nil} =
-               Repo.update_all(from(u in User, where: u.id == ^a.id, update: [set: [email: ^"e@x"]]), [])
+               Repo.update_all(
+                 from(u in User, where: u.id == ^a.id, update: [set: [email: ^"e@x"]]),
+                 []
+               )
     end
 
     test "dumps times and decimals through the field type" do
@@ -44,7 +54,10 @@ defmodule Ecto.Hosi.BulkTest do
       at = ~U[2020-01-02 03:04:05.000000Z]
 
       assert {1, nil} =
-               Repo.update_all(from(u in User, where: u.id == ^a.id, update: [set: [inserted_at: ^at]]), [])
+               Repo.update_all(
+                 from(u in User, where: u.id == ^a.id, update: [set: [inserted_at: ^at]]),
+                 []
+               )
 
       assert Repo.get!(User, a.id).inserted_at == at
     end
@@ -87,7 +100,11 @@ defmodule Ecto.Hosi.BulkTest do
 
       assert {1, [[id, "Ada!", 1]]} =
                Repo.update_all(
-                 from(u in User, where: u.age == 1, select: [u.id, u.name, u.age], update: [set: [name: "Ada!"]]),
+                 from(u in User,
+                   where: u.age == 1,
+                   select: [u.id, u.name, u.age],
+                   update: [set: [name: "Ada!"]]
+                 ),
                  []
                )
 
@@ -98,7 +115,9 @@ defmodule Ecto.Hosi.BulkTest do
       a = user!(%{name: "Ada"})
 
       assert {1, [%{id: id, name: "Ada"}]} =
-               Repo.delete_all(from(u in User, where: u.id == ^a.id, select: %{id: u.id, name: u.name}))
+               Repo.delete_all(
+                 from(u in User, where: u.id == ^a.id, select: %{id: u.id, name: u.name})
+               )
 
       assert id == a.id
       assert Repo.get(User, a.id) == nil
@@ -119,7 +138,10 @@ defmodule Ecto.Hosi.BulkTest do
         Repo.update_all("user", set: [name: "x"])
       end
 
-      assert_raise ArgumentError, ~r/does not query by name/, fn -> Repo.delete_all(from(u in "user")) end
+      assert_raise ArgumentError, ~r/does not query by name/, fn ->
+        Repo.delete_all(from(u in "user"))
+      end
+
       assert facts() == %{}
     end
   end

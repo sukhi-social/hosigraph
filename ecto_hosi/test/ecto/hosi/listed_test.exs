@@ -24,7 +24,9 @@ defmodule Ecto.Hosi.ListedTest do
     ]
 
     for write <- writes do
-      assert_raise ArgumentError, ~r/Unlisted.*not in the Repo's :schemas.*ecto_hosi's limit/s, write
+      assert_raise ArgumentError,
+                   ~r/Unlisted.*not in the Repo's :schemas.*ecto_hosi's limit/s,
+                   write
     end
 
     assert facts() |> Map.keys() |> Enum.filter(fn {_, a} -> "#{a}" =~ "unlisted/" end) == []
@@ -37,7 +39,9 @@ defmodule Ecto.Hosi.ListedTest do
   end
 
   test "a second schema of one source is refused until it is listed" do
-    assert_raise ArgumentError, ~r/UserName.*:schemas/s, fn -> Repo.insert(%UserName{name: "a"}) end
+    assert_raise ArgumentError, ~r/UserName.*:schemas/s, fn ->
+      Repo.insert(%UserName{name: "a"})
+    end
   end
 
   test "listed after the first, it does not take the unique rule away" do

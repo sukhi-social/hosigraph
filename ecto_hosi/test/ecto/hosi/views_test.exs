@@ -50,7 +50,9 @@ defmodule Ecto.Hosi.ViewsTest do
   end
 
   defp facts_of(id), do: for({{^id, a}, v} <- facts(), into: %{}, do: {a, Enum.sort(v)})
-  defp pin(id, at \\ DateTime.utc_now()), do: Repo.update(Changeset.change(%Pinned{id: id}, pinned_at: at))
+
+  defp pin(id, at \\ DateTime.utc_now()),
+    do: Repo.update(Changeset.change(%Pinned{id: id}, pinned_at: at))
 
   describe "creating through a view" do
     test "writes what hosi_where asks, the maker as hosi/owner, and the attributes by name" do
@@ -85,7 +87,9 @@ defmodule Ecto.Hosi.ViewsTest do
     end
 
     test "a field that only has to be there has to be given" do
-      assert_raise ArgumentError, ~r/:pinned_at.*hosi_where/s, fn -> Repo.insert(%Pinned{content: "x"}) end
+      assert_raise ArgumentError, ~r/:pinned_at.*hosi_where/s, fn ->
+        Repo.insert(%Pinned{content: "x"})
+      end
     end
 
     test "a unique value is held across views, as one attribute" do
@@ -129,9 +133,13 @@ defmodule Ecto.Hosi.ViewsTest do
       s = status!(a)
       Repo.insert!(%Boost{attributed_to_id: a.id, published_at: ~U[2026-01-02 00:00:00.000000Z]})
 
-      assert Repo.all(from s in Status, select: s.id) == [s.id]
+      assert Repo.all(from(s in Status, select: s.id)) == [s.id]
       assert Repo.get(Status, a.id) == nil
-      assert Repo.all(from s in Status, where: s.attributed_to_id == ^a.id, select: s.id) == [s.id]
+
+      assert Repo.all(from(s in Status, where: s.attributed_to_id == ^a.id, select: s.id)) == [
+               s.id
+             ]
+
       assert Repo.aggregate(Status, :count) == 1
       assert Repo.aggregate(Boost, :count) == 1
     end
@@ -143,7 +151,9 @@ defmodule Ecto.Hosi.ViewsTest do
         Repo.update(Changeset.change(%Status{id: a.id}, content: "not a note"))
       end
 
-      assert {0, nil} = Repo.update_all(from(s in Status, where: s.id == ^a.id), set: [content: "x"])
+      assert {0, nil} =
+               Repo.update_all(from(s in Status, where: s.id == ^a.id), set: [content: "x"])
+
       refute Map.has_key?(facts_of(a.id), :content)
     end
 
@@ -165,7 +175,9 @@ defmodule Ecto.Hosi.ViewsTest do
       end
 
       # the same value is no change
-      assert {:ok, _} = s |> Changeset.change() |> Changeset.force_change(:uri, s.uri) |> Repo.update()
+      assert {:ok, _} =
+               s |> Changeset.change() |> Changeset.force_change(:uri, s.uri) |> Repo.update()
+
       assert Repo.get!(Status, s.id).uri == s.uri
     end
   end
@@ -177,12 +189,12 @@ defmodule Ecto.Hosi.ViewsTest do
       other = status!(a, tags: ["z"])
       none = status!(a)
 
-      assert Repo.all(from s in Status, where: "x" in s.tags, select: s.id) == [s.id]
-      assert Repo.all(from s in Status, where: is_nil(s.tags), select: s.id) == [none.id]
+      assert Repo.all(from(s in Status, where: "x" in s.tags, select: s.id)) == [s.id]
+      assert Repo.all(from(s in Status, where: is_nil(s.tags), select: s.id)) == [none.id]
       assert Repo.get!(Status, none.id).tags == []
 
       assert_raise ArgumentError, ~r/many values is a set/, fn ->
-        Repo.all(from s in Status, where: s.tags == ^["x"])
+        Repo.all(from(s in Status, where: s.tags == ^["x"]))
       end
 
       {:ok, _} = s |> Changeset.change(tags: ["y", "w"]) |> Repo.update()
@@ -237,15 +249,22 @@ defmodule Ecto.Hosi.ViewsTest do
 
       assert Repo.get_by!(Status, uuid: uuid).id == s.id
       assert Repo.get_by!(Status, uuid: String.upcase(uuid)).id == s.id
-      assert Repo.all(from s in Status, where: s.uuid in ^[uuid], select: s.uuid) == [uuid]
+      assert Repo.all(from(s in Status, where: s.uuid in ^[uuid], select: s.uuid)) == [uuid]
 
-      assert Repo.datalog(datalog(find: [s], where: [match(Status, id: s, uuid: ^uuid)])) == [[s.id]]
+      assert Repo.datalog(datalog(find: [s], where: [match(Status, id: s, uuid: ^uuid)])) == [
+               [s.id]
+             ]
 
       assert_raise ArgumentError, ~r/:ap\/uuid is a UUID attribute/, fn ->
-        Repo.datalog(%{q: "[:find ?e :in $ ?u :where [?e :ap/uuid ?u]]", inputs: [[:scalar, uuid]]})
+        Repo.datalog(%{
+          q: "[:find ?e :in $ ?u :where [?e :ap/uuid ?u]]",
+          inputs: [[:scalar, uuid]]
+        })
       end
 
-      assert Repo.datalog(%{q: "[:find ?e :where [?e :ap/uuid #uuid \"#{uuid}\"]]", inputs: []}) == [[s.id]]
+      assert Repo.datalog(%{q: "[:find ?e :where [?e :ap/uuid #uuid \"#{uuid}\"]]", inputs: []}) ==
+               [[s.id]]
+
       assert [%{value: ^uuid}] = Repo.history(s).uuid
     end
   end
@@ -307,7 +326,7 @@ defmodule Ecto.Hosi.ViewsTest do
       m = Repo.insert!(%Media{attributed_to_id: a.id, status_id: s.id, path: "files/1.png"})
       like = Repo.insert!(%Like{liker_id: a.id, status_id: s.id})
 
-      assert {1, nil} = Repo.delete_all(from s2 in Status, where: s2.id == ^s.id)
+      assert {1, nil} = Repo.delete_all(from(s2 in Status, where: s2.id == ^s.id))
 
       assert %Tombstone{former_type: "media", path: "files/1.png", owner_id: owner} =
                Repo.get!(Tombstone, m.id)
@@ -379,8 +398,7 @@ defmodule Ecto.Hosi.ViewsTest do
       assert {:error, :more, %Changeset{} = cs} =
                Repo.write_batch(
                  insert: {:s, Changeset.change(%Status{}, attributed_to_id: a.id)},
-                 update:
-                   {:more, Status.changeset(%Status{}, %{alt_ids: ["u:taken"]}), record: :s}
+                 update: {:more, Status.changeset(%Status{}, %{alt_ids: ["u:taken"]}), record: :s}
                )
 
       assert cs.errors[:alt_ids]
@@ -493,14 +511,21 @@ defmodule Ecto.Hosi.ViewsTest do
     test "facts and history, by field" do
       a = actor!()
       s = status!(a)
-      {:ok, _} = s |> Changeset.change(content: "edited", visibility: "followers") |> Repo.update()
+
+      {:ok, _} =
+        s |> Changeset.change(content: "edited", visibility: "followers") |> Repo.update()
 
       assert Repo.facts(s)[:visibility] == [:followers]
       assert Repo.facts(s.id) == Repo.facts(s)
       assert Repo.facts(999_999) == %{}
 
       history = Repo.history(s)
-      assert Enum.map(history.content, &{&1.kind, &1.value}) == [create: "hello", create: "edited"]
+
+      assert Enum.map(history.content, &{&1.kind, &1.value}) == [
+               create: "hello",
+               create: "edited"
+             ]
+
       assert Enum.map(history.visibility, & &1.value) == ["public", "followers"]
       assert [%{value: %DateTime{}}] = history.published_at
       # (an attribute that is not a field of the view is under its own name)
@@ -520,12 +545,18 @@ defmodule Ecto.Hosi.ViewsTest do
 
       assert [[%Actor{username: "ada"}, %Status{}, "hello"]] =
                Repo.datalog(
-                 %{q: "[:find ?a ?e ?c :where [?e :ap/attributed-to ?a] [?e :content ?c]]", inputs: []},
+                 %{
+                   q: "[:find ?a ?e ?c :where [?e :ap/attributed-to ?a] [?e :content ?c]]",
+                   inputs: []
+                 },
                  load: [Actor, Status, nil]
                )
 
       assert_raise ArgumentError, ~r/names 1 column\(s\), and the query finds 3/, fn ->
-        Repo.datalog(%{q: "[:find ?a ?e ?c :where [?e :ap/attributed-to ?a] [?e :content ?c]]", inputs: []}, load: Status)
+        Repo.datalog(
+          %{q: "[:find ?a ?e ?c :where [?e :ap/attributed-to ?a] [?e :content ?c]]", inputs: []},
+          load: Status
+        )
       end
     end
 
@@ -534,7 +565,9 @@ defmodule Ecto.Hosi.ViewsTest do
       s = status!(a)
       Repo.insert!(%Boost{attributed_to_id: a.id})
 
-      assert Repo.datalog(datalog(find: [e], where: [match(Status, id: e, attributed_to_id: ^a.id)])) ==
+      assert Repo.datalog(
+               datalog(find: [e], where: [match(Status, id: e, attributed_to_id: ^a.id)])
+             ) ==
                [[s.id]]
     end
 
@@ -572,24 +605,30 @@ defmodule Ecto.Hosi.ViewsTest do
       a = actor!()
 
       assert %{datalog: [%{q: q, inputs: [[:scalar, "hello"]]}], warnings: []} =
-               Repo.explain(from s in Status, where: s.content == "hello")
+               Repo.explain(from(s in Status, where: s.content == "hello"))
 
       assert q == "[:find ?e :in $ ?p0 :where [?e :ap/type :note] [?e :content ?p0]]"
 
       assert %{warnings: [warning]} = Repo.explain(Status)
       assert warning =~ "reads every record Ecto.Hosi.Test.Status shows"
 
-      assert %{datalog: [], warnings: []} = Repo.explain(from s in Status, where: s.id == ^a.id)
+      assert %{datalog: [], warnings: []} = Repo.explain(from(s in Status, where: s.id == ^a.id))
 
       join =
-        from s in Status,
+        from(s in Status,
           left_join: l in Like,
           on: l.status_id == s.id,
           where: like(s.content, "h%"),
           select: {s.id, l.id}
+        )
 
       assert %{datalog: [_], elixir: elixir, warnings: [warning]} = Repo.explain(join)
-      assert Enum.any?(elixir, &(&1 =~ "left join: reads the Ecto.Hosi.Test.Like records by status_id"))
+
+      assert Enum.any?(
+               elixir,
+               &(&1 =~ "left join: reads the Ecto.Hosi.Test.Like records by status_id")
+             )
+
       assert warning =~ "no condition of the query goes into Datalog"
       assert Repo.all(Status) == []
     end
@@ -598,7 +637,9 @@ defmodule Ecto.Hosi.ViewsTest do
   describe "follows" do
     test "one pair once" do
       [a, b] = [actor!(), actor!("b")]
-      {:ok, _} = %Following{} |> Following.changeset(%{from_id: a.id, to_id: b.id}) |> Repo.insert()
+
+      {:ok, _} =
+        %Following{} |> Following.changeset(%{from_id: a.id, to_id: b.id}) |> Repo.insert()
 
       assert {:error, cs} =
                %Following{} |> Following.changeset(%{from_id: a.id, to_id: b.id}) |> Repo.insert()

@@ -15,7 +15,7 @@ defmodule Ecto.Hosi.CustomIdTest do
 
     assert facts()[{p.id + Shifted.shift(), :"parcel/crate_id"}] == [c.id + Shifted.shift()]
     assert Repo.get(Parcel, p.id).crate_id == c.id
-    assert Repo.all(from p in Parcel, where: p.crate_id == ^c.id, select: p.id) == [p.id]
+    assert Repo.all(from(p in Parcel, where: p.crate_id == ^c.id, select: p.id)) == [p.id]
     assert {:ok, _} = p |> change(rank: 2) |> Repo.update()
     assert Repo.get(Parcel, p.id).rank == 2
     assert {:ok, _} = Repo.delete(Repo.get(Parcel, p.id))

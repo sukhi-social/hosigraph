@@ -56,6 +56,7 @@ defmodule Ecto.Hosi.Types do
   def dumpers(p, type) when p in [:time, :time_usec], do: [type, ns(&dump_time/1)]
   def dumpers(:decimal, type), do: [type, ns(&dump_decimal/1)]
   def dumpers(:map, type), do: [type, ns(&dump_json/1)]
+
   # the items of a list are dumped one by one by Ecto; the list stays a list here, and is made into
   # what is kept (`Ecto.Hosi.Store.normalize/3`)
   def dumpers({:array, _}, type), do: [type]
@@ -149,7 +150,9 @@ defmodule Ecto.Hosi.Types do
     with {:ok, items} when is_list(items) <- load_list(value) do
       {:ok,
        Enum.map(items, fn
-         nil -> nil
+         nil ->
+           nil
+
          item ->
            case Base.decode64(item) do
              {:ok, binary} -> binary

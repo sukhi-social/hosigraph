@@ -661,6 +661,22 @@ defmodule Ecto.Adapters.Hosi do
     :ok
   end
 
+  # What a row of insert_all came to, for the rows after it with the same conflict key: the record
+  # it met, or a new record (with the id it gives, or nil).
+  defp came_to({:conflict, id}, _given), do: {:record, id}
+  defp came_to(_found, given), do: {:new, given}
+
+  # A later row with the same conflict key that gives `given`: the same insert again when it is the
+  # record the first row met; otherwise refused, as `insert/6` refuses it.
+  defp same_record!(_meta, given, {:record, given}), do: :ok
+  defp same_record!(meta, given, {:record, id}), do: id_differs!(meta, given, id)
+
+  defp same_record!(_meta, _given, {:new, _}) do
+    raise ArgumentError,
+          "Ecto.Adapters.Hosi: two rows of the insert_all have the same conflict_target, and " <>
+            "the later one gives an id that the record of the first will not have"
+  end
+
   # A refused insert_all: a given id that is taken (also by a deleted record, until an erase) is
   # said as such, as for an insert; the claim in the write is the only check, to keep it one write.
   defp insert_all_rejected!(msg) do
@@ -683,12 +699,9 @@ defmodule Ecto.Adapters.Hosi do
         key = Conflict.key(view, values, on_conflict)
 
         if key && Map.has_key?(seen, key) do
-          # a row that gives another id than the one before it is not the same insert again
-          if given != nil and given != Map.fetch!(seen, key) do
-            raise ArgumentError,
-                  "Ecto.Adapters.Hosi: two rows of the insert_all have the same " <>
-                    "conflict_target and give different ids"
-          end
+          # a row that gives its id is about the record the row before it came to, or refused, in
+          # whichever order the rows are
+          if given != nil, do: same_record!(meta, given, Map.fetch!(seen, key))
 
           if nothing? do
             {:skip, seen}
@@ -698,10 +711,11 @@ defmodule Ecto.Adapters.Hosi do
                     "(two rows of the insert_all have the same conflict_target; ecto_hosi's limit)"
           end
         else
-          seen = if key, do: Map.put(seen, key, given), else: seen
+          found = Conflict.find(meta, view, values, on_conflict)
+          seen = if key, do: Map.put(seen, key, came_to(found, given)), else: seen
 
           # with a given id, the same rules as `insert/6`
-          case Conflict.find(meta, view, values, on_conflict) do
+          case found do
             {:conflict, id} when given != nil and id != given ->
               id_differs!(meta, given, id)
 

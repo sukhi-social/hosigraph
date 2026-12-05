@@ -24,7 +24,7 @@ defmodule Ecto.Hosi.BelongsToTest.Quote do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "bt_quote"
 
-  hosi_ref :author_id, on_delete: :keep
+  hosi_ref(:author_id, on_delete: :keep)
 
   schema "bt_quote" do
     field(:here, :boolean, default: true)
@@ -39,7 +39,11 @@ defmodule Ecto.Hosi.BelongsToTest.Shelf do
 
   schema "bt_shelf" do
     field(:here, :boolean, default: true)
-    has_many(:labels, Ecto.Hosi.BelongsToTest.Label, foreign_key: :shelf_id, on_delete: :delete_all)
+
+    has_many(:labels, Ecto.Hosi.BelongsToTest.Label,
+      foreign_key: :shelf_id,
+      on_delete: :delete_all
+    )
   end
 end
 

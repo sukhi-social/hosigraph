@@ -34,7 +34,9 @@ defmodule Ecto.Hosi.Explain do
         if excluded == [] do
           plan
         else
-          checked = "leaves out the records of the long not-in list(s) over #{Enum.map_join(excluded, ", ", &inspect/1)}"
+          checked =
+            "leaves out the records of the long not-in list(s) over #{Enum.map_join(excluded, ", ", &inspect/1)}"
+
           %{plan | elixir: [checked | plan.elixir]}
         end
 
@@ -46,8 +48,11 @@ defmodule Ecto.Hosi.Explain do
   defp one_view(view, source, fields, keys, query) do
     {datalog, found} =
       case source do
-        {:ids, ids} -> {[], "reads the record(s) #{inspect(ids)} by id and checks the view shows them"}
-        {:datalog, request} -> {[request], "reads the matching records to build the result"}
+        {:ids, ids} ->
+          {[], "reads the record(s) #{inspect(ids)} by id and checks the view shows them"}
+
+        {:datalog, request} ->
+          {[request], "reads the matching records to build the result"}
       end
 
     reads? = Enum.any?(fields, &match?({:field, f} when f != :id, &1))
@@ -88,8 +93,11 @@ defmodule Ecto.Hosi.Explain do
     joins =
       for {view, qual, field} <- plan.joins do
         case field do
-          nil -> "#{qual} join: reads every record #{inspect(view.module)} shows, and joins here"
-          field -> "#{qual} join: reads the #{inspect(view.module)} records by #{field}, and joins here"
+          nil ->
+            "#{qual} join: reads every record #{inspect(view.module)} shows, and joins here"
+
+          field ->
+            "#{qual} join: reads the #{inspect(view.module)} records by #{field}, and joins here"
         end
       end
 
@@ -100,9 +108,12 @@ defmodule Ecto.Hosi.Explain do
       ] ++
         Enum.reject(
           [
-            if(plan.where != nil or plan.conjuncts > 0, do: "checks the whole where again, as SQL means it"),
+            if(plan.where != nil or plan.conjuncts > 0,
+              do: "checks the whole where again, as SQL means it"
+            ),
             if(plan.pushed < plan.conjuncts,
-              do: "#{plan.conjuncts - plan.pushed} of #{plan.conjuncts} condition(s) are only checked here"
+              do:
+                "#{plan.conjuncts - plan.pushed} of #{plan.conjuncts} condition(s) are only checked here"
             ),
             if(query.group_bys != [], do: "group_by"),
             if(query.havings != [], do: "having"),
@@ -121,7 +132,8 @@ defmodule Ecto.Hosi.Explain do
 
     whole_joins =
       for {view, _, nil} <- plan.joins,
-          do: "reads every record #{inspect(view.module)} shows (a join with no field to look up by)"
+          do:
+            "reads every record #{inspect(view.module)} shows (a join with no field to look up by)"
 
     %{
       datalog: [plan.request],

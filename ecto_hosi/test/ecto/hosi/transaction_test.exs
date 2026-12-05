@@ -5,13 +5,17 @@ defmodule Ecto.Hosi.TransactionTest do
 
   defp user!(attrs \\ %{}) do
     %User{}
-    |> User.changeset(Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs))
+    |> User.changeset(
+      Map.merge(%{name: "n", email: "#{System.unique_integer([:positive])}@x"}, attrs)
+    )
     |> Repo.insert!()
   end
 
   # the facts of the rows, without hosigraph's own bookkeeping
   defp rows do
-    Map.reject(facts(), fn {{_, attr}, _} -> String.starts_with?(Atom.to_string(attr), "hosi.meta/") end)
+    Map.reject(facts(), fn {{_, attr}, _} ->
+      String.starts_with?(Atom.to_string(attr), "hosi.meta/")
+    end)
   end
 
   test "a commit keeps everything and returns the value" do

@@ -364,6 +364,36 @@ defmodule Ecto.Hosi.UuidIdsTest do
       end
     end
 
+    test "rows with one conflict key come to the same, in either order" do
+      ada = person!("ada")
+      other = free_id()
+      opts = [on_conflict: :nothing, conflict_target: :username]
+
+      # the row that gives ada's id is the same insert again, before or after the row that gives none
+      for rows <- [
+            [%{username: "ada"}, %{id: ada.id, username: "ada"}],
+            [%{id: ada.id, username: "ada"}, %{username: "ada"}]
+          ] do
+        assert {0, nil} = Repo.insert_all(UPerson, rows, opts)
+      end
+
+      # another id is refused in either order
+      for rows <- [
+            [%{username: "ada"}, %{id: other, username: "ada"}],
+            [%{id: other, username: "ada"}, %{username: "ada"}]
+          ] do
+        error = assert_raise Ecto.Hosi.Error, fn -> Repo.insert_all(UPerson, rows, opts) end
+        assert error.reason == {:id_differs, ada.id}
+      end
+
+      # a new record that the first row makes will not have the id the later row gives
+      assert_raise ArgumentError, ~r/will not have/, fn ->
+        Repo.insert_all(UPerson, [%{username: "bo"}, %{id: other, username: "bo"}], opts)
+      end
+
+      assert Repo.aggregate(UPerson, :count) == 1
+    end
+
     test "an integer Repo still refuses them" do
       start_repo(schemas: [UPerson, UProfile, UNote])
 
@@ -402,6 +432,30 @@ defmodule Ecto.Hosi.UuidIdsTest do
       # by field, too, an attribute that is not a field
       assert [%{value: owner}] = Repo.history(profile)[Ecto.Hosi.Model.owner()]
       assert owner == ada.id
+    end
+
+    # the khana makes the tuple of a hosi_tuple, and the stand-in keeps none
+    @tag :real_only
+    test "answer a reference that is a member of a tuple as UUID text" do
+      ada = person!("ada")
+
+      note =
+        Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+      author = ada.id
+      tuple = :"hosi/ap.attributed-to+ap.published"
+      assert [[^author, at]] = Repo.facts(note.id)[tuple]
+      assert is_integer(at)
+    end
+
+    test "take back the UUID text an id of the first kind is shown as" do
+      # a world may hold both kinds; this Repo shows an integer id as UUID text (Backend.app_id)
+      n = PublicId.new()
+      text = PublicId.uuid_text(n)
+
+      assert Repo.facts(text) == Repo.facts(n)
+      assert Repo.history(text) == Repo.history(n)
+      assert Repo.erase_account(text) == {:error, :stale}
     end
 
     test "refuse text that is not a UUIDv7, and text on an integer Repo" do

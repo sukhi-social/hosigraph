@@ -64,7 +64,12 @@ defmodule Ecto.Hosi.KeywordTest do
 
     test "!= and in" do
       assert titles(from(t in Ticket, where: t.state != "open", select: t.title)) == ["b", "c"]
-      assert titles(from(t in Ticket, where: t.state in ["open", "closed"], select: t.title)) == ["a", "c", "d"]
+
+      assert titles(from(t in Ticket, where: t.state in ["open", "closed"], select: t.title)) == [
+               "a",
+               "c",
+               "d"
+             ]
 
       states = ["pending"]
       assert titles(from(t in Ticket, where: t.state in ^states, select: t.title)) == ["b"]
@@ -85,8 +90,16 @@ defmodule Ecto.Hosi.KeywordTest do
     end
 
     test "update_all and delete_all" do
-      assert {2, _} = Repo.update_all(from(t in Ticket, where: t.state == "open"), set: [state: "closed"])
-      assert titles(from(t in Ticket, where: t.state == "closed", select: t.title)) == ["a", "c", "d"]
+      assert {2, _} =
+               Repo.update_all(from(t in Ticket, where: t.state == "open"),
+                 set: [state: "closed"]
+               )
+
+      assert titles(from(t in Ticket, where: t.state == "closed", select: t.title)) == [
+               "a",
+               "c",
+               "d"
+             ]
 
       assert {3, _} = Repo.delete_all(from(t in Ticket, where: t.state == "closed"))
       assert titles(from(t in Ticket, select: t.title)) == ["b"]
@@ -123,11 +136,15 @@ defmodule Ecto.Hosi.KeywordTest do
 
   describe "what the schema must say" do
     test "the field has to be a string" do
-      assert_raise ArgumentError, ~r/needs a :string field/, fn -> Ecto.Hosi.Model.build([BadKeyword]) end
+      assert_raise ArgumentError, ~r/needs a :string field/, fn ->
+        Ecto.Hosi.Model.build([BadKeyword])
+      end
     end
 
     test "the values have to be plain keyword names" do
-      assert_raise ArgumentError, ~r/keyword names/, fn -> Ecto.Hosi.Model.build([BadKeywordName]) end
+      assert_raise ArgumentError, ~r/keyword names/, fn ->
+        Ecto.Hosi.Model.build([BadKeywordName])
+      end
     end
   end
 end

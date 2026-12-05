@@ -9,8 +9,8 @@ defmodule Ecto.Hosi.Test.Table do
     quote do
       use Ecto.Hosi.View
       @field_source_mapper Ecto.Hosi.Test.Table.mapper(unquote(name))
-      hosi_where here: true
-      hosi_owner :nobody
+      hosi_where(here: true)
+      hosi_owner(:nobody)
     end
   end
 
@@ -61,8 +61,8 @@ defmodule Ecto.Hosi.Test.Post do
   use Ecto.Hosi.Test.Table, "post"
   import Ecto.Changeset
 
-  hosi_tuple :user_id, :inserted_at
-  hosi_ref :user_id, on_delete: :keep
+  hosi_tuple(:user_id, :inserted_at)
+  hosi_ref(:user_id, on_delete: :keep)
 
   schema "post" do
     field(:here, :boolean, default: true)
@@ -141,8 +141,8 @@ defmodule Ecto.Hosi.Test.Pair do
   use Ecto.Hosi.Test.Table, "pair"
   import Ecto.Changeset
 
-  hosi_unique [:a, :b], name: "pair_a_b_index"
-  hosi_unique :email, lower: [:email], where: [null: [:domain]], name: "pair_local_email_index"
+  hosi_unique([:a, :b], name: "pair_a_b_index")
+  hosi_unique(:email, lower: [:email], where: [null: [:domain]], name: "pair_local_email_index")
 
   schema "pair" do
     field(:here, :boolean, default: true)
@@ -163,6 +163,7 @@ end
 defmodule Ecto.Hosi.Test.Team do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "team"
+
   schema "team" do
     field(:here, :boolean, default: true)
     field(:name, :string)
@@ -172,7 +173,8 @@ end
 defmodule Ecto.Hosi.Test.Member do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "member"
-  hosi_ref :team_id, on_delete: :cascade
+  hosi_ref(:team_id, on_delete: :cascade)
+
   schema "member" do
     field(:here, :boolean, default: true)
     field(:name, :string)
@@ -183,7 +185,8 @@ end
 defmodule Ecto.Hosi.Test.Item do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "item"
-  hosi_ref :member_id, on_delete: :cascade
+  hosi_ref(:member_id, on_delete: :cascade)
+
   schema "item" do
     field(:here, :boolean, default: true)
     field(:name, :string)
@@ -194,8 +197,9 @@ end
 defmodule Ecto.Hosi.Test.Note do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "note"
-  hosi_ref :team_id, on_delete: :nilify
-  hosi_unique [:team_id, :name], name: "note_team_name_index"
+  hosi_ref(:team_id, on_delete: :nilify)
+  hosi_unique([:team_id, :name], name: "note_team_name_index")
+
   schema "note" do
     field(:here, :boolean, default: true)
     field(:name, :string)
@@ -206,7 +210,8 @@ end
 defmodule Ecto.Hosi.Test.Seat do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "seat"
-  hosi_ref :team_id, on_delete: :restrict, name: "seat_team_fk"
+  hosi_ref(:team_id, on_delete: :restrict, name: "seat_team_fk")
+
   schema "seat" do
     field(:here, :boolean, default: true)
     belongs_to(:team, Ecto.Hosi.Test.Team)
@@ -216,7 +221,8 @@ end
 defmodule Ecto.Hosi.Test.Entry do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "entry"
-  hosi_final :text
+  hosi_final(:text)
+
   schema "entry" do
     field(:here, :boolean, default: true)
     field(:text, :string)
@@ -233,7 +239,7 @@ defmodule Ecto.Hosi.Test.Ticket do
   import Ecto.Changeset
 
   # Elixir sees "open", hosigraph keeps :open
-  hosi_keyword :state, ["open", "pending", "closed"]
+  hosi_keyword(:state, ["open", "pending", "closed"])
   hosi_unique :slug
 
   schema "ticket" do
@@ -257,7 +263,7 @@ defmodule Ecto.Hosi.Test.Link do
   import Ecto.Changeset
 
   # the pair is hosigraph's own tuple, not a JSON text in a derived attribute
-  hosi_unique [:a, :b], tuple: true, name: "link_a_b_index"
+  hosi_unique([:a, :b], tuple: true, name: "link_a_b_index")
 
   schema "link" do
     field(:here, :boolean, default: true)
@@ -278,7 +284,7 @@ defmodule Ecto.Hosi.Test.BadKeyword do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "bad_keyword"
 
-  hosi_keyword :n, ["a", "b"]
+  hosi_keyword(:n, ["a", "b"])
 
   schema "bad_keyword" do
     field(:here, :boolean, default: true)
@@ -290,7 +296,7 @@ defmodule Ecto.Hosi.Test.BadKeywordName do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "bad_keyword_name"
 
-  hosi_keyword :n, ["fine", "not fine/at all"]
+  hosi_keyword(:n, ["fine", "not fine/at all"])
 
   schema "bad_keyword_name" do
     field(:here, :boolean, default: true)
@@ -302,7 +308,7 @@ defmodule Ecto.Hosi.Test.BadTuple do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "bad_tuple"
 
-  hosi_unique [:a, :b], tuple: true, lower: [:b]
+  hosi_unique([:a, :b], tuple: true, lower: [:b])
 
   schema "bad_tuple" do
     field(:here, :boolean, default: true)
@@ -338,8 +344,8 @@ defmodule Ecto.Hosi.Test.Parcel do
   use Ecto.Schema
   use Ecto.Hosi.Test.Table, "parcel"
 
-  hosi_tuple :crate_id, :rank
-  hosi_ref :crate_id, on_delete: :keep
+  hosi_tuple(:crate_id, :rank)
+  hosi_ref(:crate_id, on_delete: :keep)
 
   @primary_key {:id, Ecto.Hosi.Test.Shifted, read_after_writes: true}
   schema "parcel" do

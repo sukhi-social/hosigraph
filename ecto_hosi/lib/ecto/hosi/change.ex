@@ -30,7 +30,10 @@ defmodule Ecto.Hosi.Change do
   @doc "`facts` with what the unique rules derive from them."
   def add_derived(meta, facts) do
     derived = Derived.changes(meta.model, facts, %{})
-    Enum.reduce(derived, facts, fn {attr, v}, acc -> if is_nil(v), do: acc, else: Map.put(acc, attr, v) end)
+
+    Enum.reduce(derived, facts, fn {attr, v}, acc ->
+      if is_nil(v), do: acc, else: Map.put(acc, attr, v)
+    end)
   end
 
   defp empty?(nil), do: true
@@ -219,7 +222,9 @@ defmodule Ecto.Hosi.Change do
     end
 
     entity
-    |> Enum.reject(fn {attr, values} -> values == [] or match?(%{tuple: t} when t != nil, attrs[attr]) end)
+    |> Enum.reject(fn {attr, values} ->
+      values == [] or match?(%{tuple: t} when t != nil, attrs[attr])
+    end)
     |> Enum.min_by(fn {attr, _} -> {rank.(attr), attr} end, fn -> nil end)
     |> case do
       nil -> []

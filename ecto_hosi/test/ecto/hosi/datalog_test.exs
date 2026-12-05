@@ -73,9 +73,11 @@ defmodule Ecto.Hosi.DatalogTest do
       query = datalog(find: [b], where: [reachable(1, b)])
 
       # the stand-in says "unknown rule", Datalevin says "Missing rules var '%' in :in"
-      assert_raise Ecto.Hosi.Error, ~r/unknown rule reachable|Missing rules var|Unknown rule .reachable/, fn ->
-        datalog_rows(query)
-      end
+      assert_raise Ecto.Hosi.Error,
+                   ~r/unknown rule reachable|Missing rules var|Unknown rule .reachable/,
+                   fn ->
+                     datalog_rows(query)
+                   end
     end
   end
 
@@ -144,24 +146,37 @@ defmodule Ecto.Hosi.DatalogTest do
       ages = [25, 40]
 
       assert datalog_rows(
-               datalog(find: [n], where: [match(User, id: u, name: n), not match(User, id: u, age: ^young)])
+               datalog(
+                 find: [n],
+                 where: [match(User, id: u, name: n), not match(User, id: u, age: ^young)]
+               )
              ) == [["Ada"], ["Cy"]]
 
       assert datalog_rows(
-               datalog(find: [n], where: [match(User, id: u, name: n), not match(User, id: u, age: ^ages)])
+               datalog(
+                 find: [n],
+                 where: [match(User, id: u, name: n), not match(User, id: u, age: ^ages)]
+               )
              ) == [["Ada"]]
 
       none = []
 
       assert datalog_rows(
-               datalog(find: [n], where: [match(User, id: u, name: n), not match(User, id: u, age: ^none)])
+               datalog(
+                 find: [n],
+                 where: [match(User, id: u, name: n), not match(User, id: u, age: ^none)]
+               )
              ) == [["Ada"], ["Bob"], ["Cy"]]
 
-      assert datalog_rows(datalog(find: [n], where: [match(User, name: n, age: a), not (a > ^young)])) ==
+      assert datalog_rows(
+               datalog(find: [n], where: [match(User, name: n, age: a), not (a > ^young)])
+             ) ==
                [["Bob"]]
 
       assert_raise ArgumentError, ~r/needs a variable/, fn ->
-        datalog_rows(datalog(find: [n], where: [match(User, name: n), not match(User, age: ^young)]))
+        datalog_rows(
+          datalog(find: [n], where: [match(User, name: n), not match(User, age: ^young)])
+        )
       end
     end
 

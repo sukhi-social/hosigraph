@@ -3,7 +3,9 @@ defmodule Ecto.Hosi.RepoApi do
   # What `Ecto.Adapters.Hosi.__before_compile__/1` adds to a Repo (the larger ones have modules of
   # their own: `Facts`, `Account`, `Explain`, `Batch`).
 
-  alias Ecto.Hosi.{Backend, Check, Model, Query, Store, Types}
+  import Bitwise, only: [<<<: 2]
+
+  alias Ecto.Hosi.{Backend, Check, Model, PublicId, Query, Store, Types}
 
   def meta(repo), do: Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
 
@@ -122,11 +124,18 @@ defmodule Ecto.Hosi.RepoApi do
     end
   end
 
-  # A reference as the app sees an id (UUID text with `ids: :uuidv7`); any other value as it is kept.
+  # A reference as the app sees an id (UUID text with `ids: :uuidv7`), also as a member of a
+  # tuple; any other value as it is kept.
   defp app_value(meta, attr, value) do
     case meta.model.attrs[attr] do
-      %{ref: true} -> Backend.app_id(meta, value)
-      _ -> value
+      %{ref: true} ->
+        Backend.app_id(meta, value)
+
+      %{tuple: parts} when is_list(parts) and is_list(value) and length(parts) == length(value) ->
+        Enum.zip_with(parts, value, &app_value(meta, &1, &2))
+
+      _ ->
+        value
     end
   end
 
@@ -169,7 +178,7 @@ defmodule Ecto.Hosi.RepoApi do
 
   def entity_id(meta, text, caller) when is_binary(text) do
     with :uuidv7 <- Backend.ids(meta),
-         {:ok, id} <- Ecto.Hosi.UUIDv7.dump(text) do
+         {:ok, id} <- uuid_id(text) do
       id
     else
       _ -> not_an_entity!(meta, text, caller)
@@ -183,6 +192,21 @@ defmodule Ecto.Hosi.RepoApi do
   end
 
   def entity_id(meta, other, caller), do: not_an_entity!(meta, other, caller)
+
+  # A UUIDv7, or the UUID text a Repo with `ids: :uuidv7` shows an id of the first kind as (a world
+  # may hold both): what this Repo answers as an id, it takes back.
+  defp uuid_id(text) do
+    case Ecto.Hosi.UUIDv7.dump(text) do
+      {:ok, id} ->
+        {:ok, id}
+
+      :error ->
+        case PublicId.uuid_integer(text) do
+          {:ok, n} when n > 1 and n < 1 <<< 63 -> {:ok, n}
+          _ -> :error
+        end
+    end
+  end
 
   defp not_an_entity!(meta, other, caller) do
     takes =

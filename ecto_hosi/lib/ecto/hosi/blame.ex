@@ -30,7 +30,9 @@ defmodule Ecto.Hosi.Blame do
         parts = parts(meta, attr)
 
         # steps that write a part of the rule, and among them those that write just this value
-        touching = Enum.filter(written, fn {_, facts} -> Enum.any?(parts, &Map.has_key?(facts, &1)) end)
+        touching =
+          Enum.filter(written, fn {_, facts} -> Enum.any?(parts, &Map.has_key?(facts, &1)) end)
+
         exact = Enum.filter(touching, fn {_, facts} -> value_of(facts, attr, parts) == value end)
 
         # of two steps with one value, the later is the one that could not be added

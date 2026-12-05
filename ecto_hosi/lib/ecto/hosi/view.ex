@@ -106,7 +106,11 @@ defmodule Ecto.Hosi.View do
   defmacro hosi_where(conditions) do
     quote do
       for condition <- List.wrap(unquote(conditions)) do
-        Module.put_attribute(__MODULE__, :hosi_where, Ecto.Hosi.View.__where__(__MODULE__, condition))
+        Module.put_attribute(
+          __MODULE__,
+          :hosi_where,
+          Ecto.Hosi.View.__where__(__MODULE__, condition)
+        )
       end
     end
   end
@@ -243,7 +247,8 @@ defmodule Ecto.Hosi.View do
   """
   defmacro hosi_final(fields) do
     quote do
-      for field <- List.wrap(unquote(fields)), do: Module.put_attribute(__MODULE__, :hosi_final, field)
+      for field <- List.wrap(unquote(fields)),
+          do: Module.put_attribute(__MODULE__, :hosi_final, field)
     end
   end
 
@@ -254,7 +259,8 @@ defmodule Ecto.Hosi.View do
   """
   defmacro hosi_many(fields) do
     quote do
-      for field <- List.wrap(unquote(fields)), do: Module.put_attribute(__MODULE__, :hosi_many, field)
+      for field <- List.wrap(unquote(fields)),
+          do: Module.put_attribute(__MODULE__, :hosi_many, field)
     end
   end
 
@@ -265,7 +271,8 @@ defmodule Ecto.Hosi.View do
   """
   defmacro hosi_file(fields) do
     quote do
-      for field <- List.wrap(unquote(fields)), do: Module.put_attribute(__MODULE__, :hosi_file, field)
+      for field <- List.wrap(unquote(fields)),
+          do: Module.put_attribute(__MODULE__, :hosi_file, field)
     end
   end
 
@@ -310,7 +317,8 @@ defmodule Ecto.Hosi.View do
     Code.ensure_compiled!(vocabulary)
 
     unless function_exported?(vocabulary, :__hosi_vocabulary__, 0) do
-      raise ArgumentError, "#{inspect(module)}: #{inspect(vocabulary)} is not an Ecto.Hosi.Vocabulary"
+      raise ArgumentError,
+            "#{inspect(module)}: #{inspect(vocabulary)} is not an Ecto.Hosi.Vocabulary"
     end
 
     attributes = vocabulary.__hosi_vocabulary__().attributes
@@ -325,10 +333,18 @@ defmodule Ecto.Hosi.View do
 
     ecto_type =
       case {own_type, type} do
-        {nil, :ref} -> :id
-        {nil, :keyword} -> :string
-        {nil, type} -> type
-        {own, :ref} -> own
+        {nil, :ref} ->
+          :id
+
+        {nil, :keyword} ->
+          :string
+
+        {nil, type} ->
+          type
+
+        {own, :ref} ->
+          own
+
         {own, _} ->
           raise ArgumentError,
                 "#{inspect(module)}: only a reference can take type: #{inspect(own)} (#{field}); " <>

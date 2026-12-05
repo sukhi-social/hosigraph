@@ -57,7 +57,10 @@ defmodule Ecto.Hosi.TimeoutTest do
   defp run(:update_all, _row), do: Repo.update_all(Follow, [set: [to: 2]], timeout: 50)
   defp run(:delete_all, _row), do: Repo.delete_all(Follow, timeout: 50)
   defp run(:write_batch, _row), do: Repo.write_batch([insert: {:f, change(to: 2)}], timeout: 50)
-  defp run(:multi, _row), do: Multi.new() |> Multi.insert(:f, change(to: 2)) |> Repo.transaction(timeout: 50)
+
+  defp run(:multi, _row),
+    do: Multi.new() |> Multi.insert(:f, change(to: 2)) |> Repo.transaction(timeout: 50)
+
   defp run(:erase, row), do: Repo.erase([[:ids, [row.id]]], timeout: 50)
 
   for {what, after_} <- @writes do

@@ -141,7 +141,9 @@ defmodule Ecto.Hosi.TupleUniqueTest do
     end
 
     test "the rule says what it cannot do" do
-      assert_raise ArgumentError, ~r/plain combination/, fn -> Ecto.Hosi.Model.build([BadTuple]) end
+      assert_raise ArgumentError, ~r/plain combination/, fn ->
+        Ecto.Hosi.Model.build([BadTuple])
+      end
     end
   end
 end

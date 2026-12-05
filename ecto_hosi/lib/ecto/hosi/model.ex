@@ -35,7 +35,10 @@ defmodule Ecto.Hosi.Model do
     views = Map.new(modules, &{&1, view_of(&1)})
 
     vocabularies =
-      modules |> Enum.flat_map(& &1.__hosi__(:vocabulary)) |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+      modules
+      |> Enum.flat_map(& &1.__hosi__(:vocabulary))
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.uniq()
 
     check_prefixes!(vocabularies, views)
 
@@ -95,7 +98,10 @@ defmodule Ecto.Hosi.Model do
 
   @doc "The views that say a record has all of these types (so a delete may go through them)."
   def views_of(%__MODULE__{views: views}, types) do
-    for {_, view} <- Enum.sort(views), types != [], Enum.all?(types, &(&1 in view.record_types)), do: view
+    for {_, view} <- Enum.sort(views),
+        types != [],
+        Enum.all?(types, &(&1 in view.record_types)),
+        do: view
   end
 
   @doc "The tombstone a delete of a record with these types leaves, or nil."
@@ -175,8 +181,11 @@ defmodule Ecto.Hosi.Model do
     for {_field, attr} <- fields, do: check_name!(module, attr)
 
     case fields |> Enum.map(&elem(&1, 1)) |> then(&(&1 -- Enum.uniq(&1))) do
-      [] -> :ok
-      [twice | _] -> raise ArgumentError, "#{inspect(module)}: two fields are the attribute #{kw(twice)}"
+      [] ->
+        :ok
+
+      [twice | _] ->
+        raise ArgumentError, "#{inspect(module)}: two fields are the attribute #{kw(twice)}"
     end
 
     %{
@@ -301,8 +310,11 @@ defmodule Ecto.Hosi.Model do
 
       opts ->
         case Keyword.keys(opts) -- [:keep, :set, :mark] do
-          [] -> :ok
-          unknown -> raise ArgumentError, "#{inspect(module)}: hosi_tombstone: unknown #{inspect(unknown)}"
+          [] ->
+            :ok
+
+          unknown ->
+            raise ArgumentError, "#{inspect(module)}: hosi_tombstone: unknown #{inspect(unknown)}"
         end
 
         if view.record_types == [] do
@@ -399,7 +411,8 @@ defmodule Ecto.Hosi.Model do
   end
 
   defp vocabulary_declarations(vocabulary) do
-    for {name, %{attr: attr, type: type, opts: opts}} <- vocabulary.__hosi_vocabulary__().attributes do
+    for {name, %{attr: attr, type: type, opts: opts}} <-
+          vocabulary.__hosi_vocabulary__().attributes do
       by = "#{inspect(vocabulary)}.#{name}"
       card = if opts[:many], do: :many, else: :one
 
@@ -524,7 +537,8 @@ defmodule Ecto.Hosi.Model do
     end
 
     unless is_list(values) and values != [] and
-             Enum.all?(values, &(is_binary(&1) and &1 =~ @keyword)) and values == Enum.uniq(values) do
+             Enum.all?(values, &(is_binary(&1) and &1 =~ @keyword)) and
+             values == Enum.uniq(values) do
       raise ArgumentError,
             "#{by}: a keyword takes a list of distinct strings that are keyword names (letters, " <>
               "digits, _ - .; no / or spaces), got #{inspect(values)}"
@@ -536,12 +550,24 @@ defmodule Ecto.Hosi.Model do
   # How the values of a type are kept: two declarations of one attribute must keep them alike.
   defp encoding!(by, type) do
     case Ecto.Type.type(type) do
-      {:array, inner} -> {:array, encoding!(by, inner)}
-      t when t in [:id, :integer] -> :integer
-      t when t in [:time, :time_usec] -> :time
-      t when t in [:naive_datetime, :naive_datetime_usec, :utc_datetime, :utc_datetime_usec] -> :datetime
-      {:map, _} -> :map
-      t when t in [:string, :boolean, :float, :decimal, :date, :map, :binary, :uuid] -> t
+      {:array, inner} ->
+        {:array, encoding!(by, inner)}
+
+      t when t in [:id, :integer] ->
+        :integer
+
+      t when t in [:time, :time_usec] ->
+        :time
+
+      t when t in [:naive_datetime, :naive_datetime_usec, :utc_datetime, :utc_datetime_usec] ->
+        :datetime
+
+      {:map, _} ->
+        :map
+
+      t when t in [:string, :boolean, :float, :decimal, :date, :map, :binary, :uuid] ->
+        t
+
       other ->
         raise ArgumentError,
               "#{by}: Ecto.Adapters.Hosi does not support the Ecto type #{inspect(type)} " <>
@@ -558,10 +584,17 @@ defmodule Ecto.Hosi.Model do
 
         Enum.reduce(@spec_keys, acc, fn key, acc ->
           case {Map.fetch!(acc, key), Map.fetch!(next, key)} do
-            {_, nil} -> acc
-            {nil, value} -> Map.put(acc, key, value)
-            {same, same} -> acc
-            {one, other} -> conflict!(attr, declarations, "#{key} #{inspect(one)} and #{inspect(other)}")
+            {_, nil} ->
+              acc
+
+            {nil, value} ->
+              Map.put(acc, key, value)
+
+            {same, same} ->
+              acc
+
+            {one, other} ->
+              conflict!(attr, declarations, "#{key} #{inspect(one)} and #{inspect(other)}")
           end
         end)
       end)
@@ -646,7 +679,8 @@ defmodule Ecto.Hosi.Model do
         [rule] ->
           Enum.each(rule.attrs, fn a ->
             if attrs[a].card == :many do
-              raise ArgumentError, "#{rule.name}: a unique rule over a field with many values is not supported"
+              raise ArgumentError,
+                    "#{rule.name}: a unique rule over a field with many values is not supported"
             end
           end)
 
@@ -687,7 +721,13 @@ defmodule Ecto.Hosi.Model do
         Map.put(
           attrs,
           attr,
-          made_spec(attr, %{type: nil, enc: nil, card: :one, tuple: [key_attr, order_attr], made: :index})
+          made_spec(attr, %{
+            type: nil,
+            enc: nil,
+            card: :one,
+            tuple: [key_attr, order_attr],
+            made: :index
+          })
         )
     end
   end

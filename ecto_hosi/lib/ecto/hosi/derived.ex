@@ -31,8 +31,11 @@ defmodule Ecto.Hosi.Derived do
       end
 
       case Keyword.keys(opts) -- [:name, :lower, :where, :tuple] do
-        [] -> :ok
-        unknown -> raise ArgumentError, "#{inspect(module)}: hosi_unique: unknown #{inspect(unknown)}"
+        [] ->
+          :ok
+
+        unknown ->
+          raise ArgumentError, "#{inspect(module)}: hosi_unique: unknown #{inspect(unknown)}"
       end
 
       attrs = Enum.map(fields, to_attr)
@@ -148,7 +151,9 @@ defmodule Ecto.Hosi.Derived do
             "(tuple: true), which hosigraph checks itself (ecto_hosi's limit)"
   end
 
-  defp fold({v, attr}, lower) when is_binary(v), do: if(attr in lower, do: String.downcase(v), else: v)
+  defp fold({v, attr}, lower) when is_binary(v),
+    do: if(attr in lower, do: String.downcase(v), else: v)
+
   defp fold({v, _}, _), do: v
 
   defp holds?({:null, attr}, state), do: is_nil(state.(attr))

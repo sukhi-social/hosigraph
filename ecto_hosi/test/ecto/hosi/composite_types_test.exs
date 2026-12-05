@@ -52,9 +52,9 @@ defmodule Ecto.Hosi.CompositeTypesTest do
 
   test "where on the whole value matches" do
     doc = doc!()
-    assert [%{id: id}] = Repo.all(from d in Doc, where: d.tags == ^["one", "two"])
+    assert [%{id: id}] = Repo.all(from(d in Doc, where: d.tags == ^["one", "two"]))
     assert id == doc.id
-    assert [] == Repo.all(from d in Doc, where: d.tags == ^["two", "one"])
+    assert [] == Repo.all(from(d in Doc, where: d.tags == ^["two", "one"]))
   end
 
   test "update_all can set an array or a map column to a list parameter" do
@@ -63,7 +63,10 @@ defmodule Ecto.Hosi.CompositeTypesTest do
     items = [%{"k" => 1}]
 
     {1, _} =
-      Ecto.Query.from(d in Doc, where: d.id == ^doc.id, update: [set: [tags: ^tags, items: ^items]])
+      Ecto.Query.from(d in Doc,
+        where: d.id == ^doc.id,
+        update: [set: [tags: ^tags, items: ^items]]
+      )
       |> Repo.update_all([])
 
     got = Repo.get!(Doc, doc.id)
