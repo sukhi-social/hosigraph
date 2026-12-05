@@ -7,12 +7,12 @@ defmodule Ecto.Hosi.RepoApi do
 
   def meta(repo), do: Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
 
-
   @doc "The pre-0.3 migration status of this Repo's database."
   def migration_status(repo), do: repo |> meta() |> Backend.migration_status() |> Backend.ok!()
 
   @doc "Migrate pre-0.3 numeric application ids to 0.3 public ids, preserving their numbers."
-  def migrate_primary_ids(repo), do: repo |> meta() |> Backend.migrate_primary_ids() |> Backend.ok!()
+  def migrate_primary_ids(repo),
+    do: repo |> meta() |> Backend.migrate_primary_ids() |> Backend.ok!()
 
   ## ------------------------------------------------------------ Datalog
 
@@ -98,22 +98,35 @@ defmodule Ecto.Hosi.RepoApi do
 
   def facts(repo, struct_or_id) do
     meta = meta(repo)
-    id = entity_id(struct_or_id, "Repo.facts/1")
+    id = entity_id(meta, struct_or_id, "Repo.facts/1")
 
     case Backend.raw_entities(meta, [id]) |> Backend.ok!() do
-      [entity] -> entity
-      _ -> %{}
+      [entity] ->
+        Map.new(entity, fn {attr, values} ->
+          {attr, Enum.map(values, &app_value(meta, attr, &1))}
+        end)
+
+      _ ->
+        %{}
     end
   end
 
   def history(repo, struct_or_id) do
     meta = meta(repo)
-    id = entity_id(struct_or_id, "Repo.history/1")
+    id = entity_id(meta, struct_or_id, "Repo.history/1")
     events = Backend.history(meta, id) |> Backend.ok!()
 
     case struct_or_id do
       %schema{} -> by_field(meta, Model.view(meta.model, schema), events)
-      _ -> events
+      _ -> for e <- events, do: %{e | val: app_value(meta, e.attr, e.val)}
+    end
+  end
+
+  # A reference as the app sees an id (UUID text with `ids: :uuidv7`); any other value as it is kept.
+  defp app_value(meta, attr, value) do
+    case meta.model.attrs[attr] do
+      %{ref: true} -> Backend.app_id(meta, value)
+      _ -> value
     end
   end
 
@@ -125,7 +138,7 @@ defmodule Ecto.Hosi.RepoApi do
         value =
           if Map.has_key?(view.field_of, attr),
             do: element(meta, view.types[attr], attr, value),
-            else: value
+            else: app_value(meta, attr, value)
 
         %{seq: seq, kind: kind, value: value}
       end
@@ -148,20 +161,36 @@ defmodule Ecto.Hosi.RepoApi do
     end
   end
 
-  @doc "The public id of a struct or an integer (a schema's id may be a custom type)."
-  def entity_id(id, _caller) when is_integer(id), do: id
+  @doc """
+  The public id of a struct, of an integer (the id as ecto_hosi keeps it), or, with `ids: :uuidv7`,
+  of the UUID text the app sees (a schema's id may be a custom type).
+  """
+  def entity_id(_meta, id, _caller) when is_integer(id), do: id
 
-  def entity_id(%schema{id: id} = struct, caller) when not is_nil(id) do
-    if function_exported?(schema, :__schema__, 2),
-      do: dump1(schema.__schema__(:type, :id), id),
-      else: not_an_entity!(struct, caller)
+  def entity_id(meta, text, caller) when is_binary(text) do
+    with :uuidv7 <- Backend.ids(meta),
+         {:ok, id} <- Ecto.Hosi.UUIDv7.dump(text) do
+      id
+    else
+      _ -> not_an_entity!(meta, text, caller)
+    end
   end
 
-  def entity_id(other, caller), do: not_an_entity!(other, caller)
+  def entity_id(meta, %schema{id: id} = struct, caller) when not is_nil(id) do
+    if function_exported?(schema, :__schema__, 2),
+      do: dump1(schema.__schema__(:type, :id), id),
+      else: not_an_entity!(meta, struct, caller)
+  end
 
-  defp not_an_entity!(other, caller) do
-    raise ArgumentError,
-          "#{caller} takes a struct or its integer id (as ecto_hosi keeps it), got: #{inspect(other)}"
+  def entity_id(meta, other, caller), do: not_an_entity!(meta, other, caller)
+
+  defp not_an_entity!(meta, other, caller) do
+    takes =
+      if Backend.ids(meta) == :uuidv7,
+        do: "a struct, its id as UUID text (a UUIDv7), or its integer id (as ecto_hosi keeps it)",
+        else: "a struct or its integer id"
+
+    raise ArgumentError, "#{caller} takes #{takes}, got: #{inspect(other)}"
   end
 
   ## ------------------------------------------------------------ erase and clean

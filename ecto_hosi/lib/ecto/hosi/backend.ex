@@ -277,7 +277,8 @@ defmodule Ecto.Hosi.Backend do
   # host ids; hosigraph's internal numeric id never crosses this boundary. With `ids: :uuidv7` they
   # are chosen here for any backend, so that the ids a test double makes are UUIDv7 too.
 
-  defp ids(meta), do: Map.get(meta, :ids, :integer)
+  @doc "The kind of id a Repo makes: `:integer` (the default) or `:uuidv7`."
+  def ids(meta), do: Map.get(meta, :ids, :integer)
 
   defp public?(meta) do
     meta.backend == Hosi or

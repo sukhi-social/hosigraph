@@ -44,7 +44,7 @@ defmodule Ecto.Hosi.Account do
             "Repo.erase_account cannot be undone, so it does not run inside a transaction"
     end
 
-    id = RepoApi.entity_id(account, "Repo.erase_account/2")
+    id = RepoApi.entity_id(meta, account, "Repo.erase_account/2")
     entity = Backend.read_one(meta, id)
 
     if entity == %{} do
