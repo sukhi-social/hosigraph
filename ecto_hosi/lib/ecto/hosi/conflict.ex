@@ -206,6 +206,22 @@ defmodule Ecto.Hosi.Conflict do
     end
   end
 
+  @doc """
+  `find/4` for a row that gives its id (`ids: :uuidv7`). With `conflict_target: [:id]` the row
+  meets the record that has that id: `{:conflict, id}` when the view shows it, `{:elsewhere, id}`
+  when it does not (a tombstone keeps its id until an erase), `:none` when no record has it.
+  """
+  def find(meta, view, _values, {_, _, [:id]} = on_conflict, given) when given != nil do
+    known!(view, on_conflict)
+
+    case Backend.read_one(meta, given) do
+      entity when entity == %{} -> :none
+      entity -> if Model.member?(view, entity), do: {:conflict, given}, else: {:elsewhere, given}
+    end
+  end
+
+  def find(meta, view, values, on_conflict, _given), do: find(meta, view, values, on_conflict)
+
   # A target that names no attribute of the view would never match, and the row would be written
   # beside the one it was to meet.
   defp known!(view, {_, _, targets}) do

@@ -24,7 +24,7 @@ defmodule Ecto.Adapters.Hosi do
 
   The integer `:id` of a view is the record's adapter-generated public id. hosigraph's internal numeric id never crosses the ABI.
   With `ids: :uuidv7` it is a UUIDv7, seen as UUID text through `Ecto.Hosi.UUIDv7`, and an insert
-  may give its own.
+  (or a row of `insert_all`) may give its own.
 
   ## What works as in Ecto
 
@@ -149,13 +149,18 @@ defmodule Ecto.Adapters.Hosi do
       def explain(queryable, opts \\ []),
         do: Ecto.Hosi.Explain.explain(__MODULE__, queryable, opts)
 
-      @doc "The facts of one record (a struct, or its id), as hosigraph keeps them now."
+      @doc """
+      The facts of one record (a struct, or its id), as hosigraph keeps them now. A reference is
+      an id as the app sees it (UUID text with `ids: :uuidv7`); with `ids: :uuidv7` the id may be
+      given as UUID text.
+      """
       def facts(struct_or_id), do: Ecto.Hosi.RepoApi.facts(__MODULE__, struct_or_id)
 
       @doc """
       The past of one record, oldest first. For a struct, the changes of each field:
       `%{field => [%{seq: .., kind: :create | :delete, value: ..}]}` (an attribute that is not a
-      field of the view is under its own name). For an integer id, every event.
+      field of the view is under its own name). For an id, every event. A reference is an id as
+      the app sees it, and with `ids: :uuidv7` the id may be given as UUID text.
       """
       def history(struct_or_id), do: Ecto.Hosi.RepoApi.history(__MODULE__, struct_or_id)
 
@@ -179,7 +184,8 @@ defmodule Ecto.Adapters.Hosi do
 
       @doc """
       Erase an account: every record that has it as `hosi/owner`, then leave the account's own
-      record as a tombstone. See `Ecto.Hosi.Account`.
+      record as a tombstone. The account is a struct or its id (UUID text with `ids: :uuidv7`).
+      See `Ecto.Hosi.Account`.
       """
       def erase_account(account, opts \\ []),
         do: Ecto.Hosi.Account.erase(__MODULE__, account, opts)
@@ -355,7 +361,7 @@ defmodule Ecto.Adapters.Hosi do
     {given, fields} = given_id(meta, fields)
     values = field_values(meta, fields)
 
-    case Conflict.find(meta, view, values, on_conflict) do
+    case Conflict.find(meta, view, values, on_conflict, given) do
       # a given id says which record the insert is: a conflict with another is not its to resolve
       {:conflict, id} when given != nil and id != given ->
         id_differs!(meta, given, id)
@@ -600,7 +606,15 @@ defmodule Ecto.Adapters.Hosi do
             "Ecto.Adapters.Hosi insert_all takes plain values only (ecto_hosi's limit)"
     end
 
-    rows = Enum.map(rows, &field_values(meta, &1))
+    # each row as {given id or nil, values}: with `ids: :uuidv7` a row may give its id, as an
+    # insert may, and it is claimed in the write
+    rows =
+      for row <- rows do
+        {given, fields} = given_id(meta, row)
+        {given, field_values(meta, fields)}
+      end
+
+    distinct_given!(rows)
 
     if Conflict.raise?(on_conflict) do
       insert_all_plain(meta, view, rows, returning)
@@ -613,8 +627,9 @@ defmodule Ecto.Adapters.Hosi do
     ops =
       rows
       |> Enum.with_index(1)
-      |> Enum.flat_map(fn {values, n} ->
-        Change.create_ops(meta, [:tmp, n], Change.new(meta, view, values))
+      |> Enum.flat_map(fn {{given, values}, n} ->
+        Backend.claim([:tmp, n], given) ++
+          Change.create_ops(meta, [:tmp, n], Change.new(meta, view, values))
       end)
 
     if ops == [] do
@@ -627,12 +642,75 @@ defmodule Ecto.Adapters.Hosi do
           {length(ids), insert_all_returning(meta, view, ids, returning)}
 
         {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-          raise Ecto.Hosi.Error, message: "insert_all was rejected by hosigraph: " <> msg
+          insert_all_rejected!(msg)
 
         {:error, reason} ->
           raise Ecto.Hosi.Error, reason: reason
       end
     end
+  end
+
+  # Two rows that give one id would be one record twice: refused before anything is written.
+  defp distinct_given!(rows) do
+    given = for {id, _} <- rows, id != nil, do: id
+
+    if length(given) != length(Enum.uniq(given)) do
+      raise ArgumentError, "Ecto.Adapters.Hosi: two rows of the insert_all give the same id"
+    end
+
+    :ok
+  end
+
+  # What a row of insert_all that is the first with its conflict key does; with a given id, the
+  # same rules as `insert/6`.
+  defp planned(meta, _view, _values, given, _on_conflict, _nothing?, {:conflict, id})
+       when given != nil and id != given,
+       do: id_differs!(meta, given, id)
+
+  defp planned(meta, view, values, given, _on_conflict, _nothing?, {:elsewhere, _})
+       when given != nil,
+       do: {:new, Change.new(meta, view, values), given}
+
+  defp planned(_meta, _view, _values, _given, _on_conflict, true, {kind, _})
+       when kind in [:conflict, :elsewhere],
+       do: :skip
+
+  defp planned(_meta, _view, values, _given, _on_conflict, _nothing?, {:conflict, id}),
+    do: {:old, id, values}
+
+  defp planned(_meta, view, _values, _given, _on_conflict, _nothing?, {:elsewhere, id}),
+    do: Conflict.elsewhere!(view, id)
+
+  defp planned(meta, view, values, given, on_conflict, _nothing?, :none),
+    do: planned_new(meta, view, values, given, on_conflict)
+
+  # What a row of insert_all came to, for the rows after it with the same conflict key: the record
+  # it met, a record the view does not show, or a new record (with the id it gives, or nil).
+  defp came_to({:conflict, id}, _given), do: {:record, id}
+  defp came_to({:elsewhere, id}, _given), do: {:elsewhere, id}
+  defp came_to(_found, given), do: {:new, given}
+
+  # A later row with the same conflict key that gives `given`: the same insert again when it is the
+  # record the first row met; otherwise refused, as `insert/6` refuses it.
+  defp same_record!(_meta, given, {:record, given}), do: :ok
+  defp same_record!(meta, given, {:record, id}), do: id_differs!(meta, given, id)
+
+  defp same_record!(_meta, _given, {:new, _}) do
+    raise ArgumentError,
+          "Ecto.Adapters.Hosi: two rows of the insert_all have the same conflict_target, and " <>
+            "the later one gives an id that the record of the first will not have"
+  end
+
+  # A refused insert_all: a given id that is taken (also by a deleted record, until an erase) is
+  # said as such, as for an insert; the claim in the write is the only check, to keep it one write.
+  defp insert_all_rejected!(msg) do
+    if mentions?(msg, PublicId.attr()) do
+      raise Ecto.Hosi.Error,
+        reason: :id_taken,
+        message: "an id given to the insert_all is taken by another record: " <> msg
+    end
+
+    raise Ecto.Hosi.Error, message: "insert_all was rejected by hosigraph: " <> msg
   end
 
   # insert_all with on_conflict: each row is new, or collides with an existing record (the action
@@ -641,26 +719,33 @@ defmodule Ecto.Adapters.Hosi do
     nothing? = Conflict.nothing?(on_conflict)
 
     {actions, _seen} =
-      Enum.map_reduce(rows, %{}, fn values, seen ->
+      Enum.map_reduce(rows, %{}, fn {given, values}, seen ->
         key = Conflict.key(view, values, on_conflict)
+        prior = key && Map.get(seen, key)
 
-        if key && Map.has_key?(seen, key) do
-          if nothing? do
-            {:skip, seen}
-          else
-            raise ArgumentError,
-                  "Ecto.Adapters.Hosi: on_conflict cannot affect a record a second time " <>
-                    "(two rows of the insert_all have the same conflict_target; ecto_hosi's limit)"
-          end
-        else
-          seen = if key, do: Map.put(seen, key, true), else: seen
+        cond do
+          # a row that gives its id, after one that met a record the view does not show: the
+          # insert goes on as on its own (`insert/6`), and its claim or the unique is its error
+          given != nil and match?({:elsewhere, _}, prior) ->
+            {{:new, Change.new(meta, view, values), given}, seen}
 
-          case Conflict.find(meta, view, values, on_conflict) do
-            {kind, _} when kind in [:conflict, :elsewhere] and nothing? -> {:skip, seen}
-            {:conflict, id} -> {{:old, id, values}, seen}
-            {:elsewhere, id} -> Conflict.elsewhere!(view, id)
-            :none -> {planned_new(meta, view, values, on_conflict), seen}
-          end
+          prior != nil ->
+            # a row that gives its id is about the record the row before it came to, or refused,
+            # in whichever order the rows are
+            if given != nil, do: same_record!(meta, given, prior)
+
+            if nothing? do
+              {:skip, seen}
+            else
+              raise ArgumentError,
+                    "Ecto.Adapters.Hosi: on_conflict cannot affect a record a second time " <>
+                      "(two rows of the insert_all have the same conflict_target; ecto_hosi's limit)"
+            end
+
+          true ->
+            found = Conflict.find(meta, view, values, on_conflict, given)
+            seen = if key, do: Map.put(seen, key, came_to(found, given)), else: seen
+            {planned(meta, view, values, given, on_conflict, nothing?, found), seen}
         end
       end)
 
@@ -674,9 +759,10 @@ defmodule Ecto.Adapters.Hosi do
         :skip, n ->
           {[], n}
 
-        {:new, facts}, n ->
+        {:new, facts, given}, n ->
           n = n + 1
-          {[{Change.create_ops(meta, [:tmp, n], facts), [], {:new, n}}], n}
+          ops = Backend.claim([:tmp, n], given) ++ Change.create_ops(meta, [:tmp, n], facts)
+          {[{ops, [], {:new, n}}], n}
 
         {:old, id, values}, n ->
           {o, c} = Conflict.ops(meta, view, id, Map.fetch!(entities, id), values, on_conflict)
@@ -711,7 +797,7 @@ defmodule Ecto.Adapters.Hosi do
           raise Ecto.Hosi.Error, message: "a record changed while insert_all ran; try again"
 
         {:error, {_, kind, msg}} when kind in [:"write-rejected", :"unique-violation"] ->
-          raise Ecto.Hosi.Error, message: "insert_all was rejected by hosigraph: " <> msg
+          insert_all_rejected!(msg)
 
         {:error, reason} ->
           raise Ecto.Hosi.Error, reason: reason
@@ -720,12 +806,15 @@ defmodule Ecto.Adapters.Hosi do
   end
 
   # A row with no target under `:nothing` is skipped when it would break a unique value.
-  defp planned_new(meta, view, values, {:nothing, _, []}) do
+  # `:nothing` without a target passes over a row that breaks a unique, unless the row gives its
+  # id: the id is free here, so the violation is with another record (as `insert_new/6`)
+  defp planned_new(meta, view, values, nil, {:nothing, _, []}) do
     facts = Change.new(meta, view, values)
-    if __check_unique__(meta, view, facts, nil) == [], do: {:new, facts}, else: :skip
+    if __check_unique__(meta, view, facts, nil) == [], do: {:new, facts, nil}, else: :skip
   end
 
-  defp planned_new(meta, view, values, _on_conflict), do: {:new, Change.new(meta, view, values)}
+  defp planned_new(meta, view, values, given, _on_conflict),
+    do: {:new, Change.new(meta, view, values), given}
 
   @impl Ecto.Adapter.Schema
   def update(meta, row, fields, filters, returning, opts) do

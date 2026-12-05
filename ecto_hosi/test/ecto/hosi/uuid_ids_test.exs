@@ -150,6 +150,29 @@ defmodule Ecto.Hosi.UuidIdsTest do
     end
   end
 
+  test "insert with conflict_target: [:id] meets the record that has the given id" do
+    ada = person!("ada")
+    by_id = [conflict_target: [:id]]
+
+    assert {:ok, _} =
+             Repo.insert(%UPerson{id: ada.id, username: "ada"}, [on_conflict: :nothing] ++ by_id)
+
+    assert {:ok, _} =
+             Repo.insert(
+               %UPerson{id: ada.id, username: "ada2"},
+               [on_conflict: {:replace, [:username]}] ++ by_id
+             )
+
+    assert [%UPerson{username: "ada2"}] = Repo.all(UPerson)
+
+    free = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    assert {:ok, _} =
+             Repo.insert(%UPerson{id: free, username: "bo"}, [on_conflict: :nothing] ++ by_id)
+
+    assert Repo.get(UPerson, free).username == "bo"
+  end
+
   test "a deleted record's id stays taken until an erase" do
     ada = person!("ada")
     gone = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
@@ -257,6 +280,284 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
     assert_raise ArgumentError, ~r/cannot insert or change an id/, fn ->
       Repo.insert(%UPerson{id: given, username: "x"})
+    end
+  end
+
+  describe "insert_all with given ids" do
+    defp free_id, do: UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
+
+    test "keeps the ids it was given, beside rows that give none" do
+      [a, b] = [free_id(), free_id()]
+
+      assert {3, rows} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: a, username: "a"}, %{username: "n"}, %{id: b, username: "b"}],
+                 returning: [:id]
+               )
+
+      assert [^a, made, ^b] = Enum.map(rows, & &1.id)
+      assert made =~ @uuid
+      assert Repo.get(UPerson, a).username == "a"
+      assert Repo.get(UPerson, b).username == "b"
+
+      # and a reference may point at one
+      assert {1, _} =
+               Repo.insert_all(UProfile, [%{id: free_id(), person_id: a, display_name: "A"}])
+
+      assert [%{person_id: ^a}] = Repo.all(UProfile)
+    end
+
+    test "a taken id is refused as such, and nothing is written" do
+      taken = person!("ada").id
+      gone = person!("gone")
+      Repo.delete!(gone)
+
+      for id <- [taken, gone.id] do
+        error =
+          assert_raise Ecto.Hosi.Error, fn ->
+            Repo.insert_all(UPerson, [%{id: free_id(), username: "x"}, %{id: id, username: "y"}])
+          end
+
+        assert error.reason == :id_taken
+      end
+
+      assert Repo.get_by(UPerson, username: "x") == nil
+      assert Repo.get_by(UPerson, username: "y") == nil
+    end
+
+    test "two rows that give one id are refused before the write" do
+      id = free_id()
+
+      assert_raise ArgumentError, ~r/give the same id/, fn ->
+        Repo.insert_all(UPerson, [%{id: id, username: "a"}, %{id: id, username: "b"}])
+      end
+
+      assert Repo.all(UPerson) == []
+    end
+
+    test "with on_conflict, the same rules as an insert" do
+      ada = person!("ada")
+      person!("bo")
+
+      # the record that has the id: the same insert again (nothing to do, or its upsert)
+      assert {0, _} =
+               Repo.insert_all(UPerson, [%{id: ada.id, username: "ada"}],
+                 on_conflict: :nothing,
+                 conflict_target: :username
+               )
+
+      assert {1, _} =
+               Repo.insert_all(UPerson, [%{id: ada.id, username: "ada"}],
+                 on_conflict: {:replace, [:username]},
+                 conflict_target: :username
+               )
+
+      # another record: refused, and nothing is written
+      free = free_id()
+
+      for on_conflict <- [:nothing, {:replace, [:username]}] do
+        error =
+          assert_raise Ecto.Hosi.Error, fn ->
+            Repo.insert_all(
+              UPerson,
+              [%{id: free_id(), username: "cy"}, %{id: free, username: "ada"}],
+              on_conflict: on_conflict,
+              conflict_target: :username
+            )
+          end
+
+        assert error.reason == {:id_differs, ada.id}
+      end
+
+      # a new row with a given id is claimed as without on_conflict
+      assert {1, _} =
+               Repo.insert_all(UPerson, [%{id: free, username: "dee"}],
+                 on_conflict: :nothing,
+                 conflict_target: :username
+               )
+
+      assert Repo.get(UPerson, free).username == "dee"
+      assert Repo.get_by(UPerson, username: "cy") == nil
+      assert Repo.aggregate(UPerson, :count) == 3
+
+      # :nothing without a target does not pass over a unique broken by a row with its own id
+      assert_raise Ecto.Hosi.Error, fn ->
+        Repo.insert_all(UPerson, [%{id: free_id(), username: "bo"}], on_conflict: :nothing)
+      end
+    end
+
+    test "rows with one conflict key come to the same, in either order" do
+      ada = person!("ada")
+      other = free_id()
+      opts = [on_conflict: :nothing, conflict_target: :username]
+
+      # the row that gives ada's id is the same insert again, before or after the row that gives none
+      for rows <- [
+            [%{username: "ada"}, %{id: ada.id, username: "ada"}],
+            [%{id: ada.id, username: "ada"}, %{username: "ada"}]
+          ] do
+        assert {0, nil} = Repo.insert_all(UPerson, rows, opts)
+      end
+
+      # another id is refused in either order
+      for rows <- [
+            [%{username: "ada"}, %{id: other, username: "ada"}],
+            [%{id: other, username: "ada"}, %{username: "ada"}]
+          ] do
+        error = assert_raise Ecto.Hosi.Error, fn -> Repo.insert_all(UPerson, rows, opts) end
+        assert error.reason == {:id_differs, ada.id}
+      end
+
+      # a new record that the first row makes will not have the id the later row gives
+      assert_raise ArgumentError, ~r/will not have/, fn ->
+        Repo.insert_all(UPerson, [%{username: "bo"}, %{id: other, username: "bo"}], opts)
+      end
+
+      assert Repo.aggregate(UPerson, :count) == 1
+    end
+
+    test "a row skipped for a record the view does not show leaves a later id to its claim" do
+      # a tombstone keeps the username and its id, and UPerson does not show it
+      ada = person!("ada")
+      Repo.delete!(ada)
+
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert_all(UPerson, [%{username: "ada"}, %{id: ada.id, username: "ada"}],
+            on_conflict: :nothing,
+            conflict_target: :username
+          )
+        end
+
+      assert error.reason == :id_taken
+      assert Repo.all(UPerson) == []
+    end
+
+    test "conflict_target: [:id] meets the record that has the given id" do
+      ada = person!("ada")
+      gone = person!("gone")
+      Repo.delete!(gone)
+      free = free_id()
+      by_id = [conflict_target: [:id]]
+
+      # the record that has it: nothing to do, or its upsert
+      assert {0, nil} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: ada.id, username: "ada"}],
+                 [on_conflict: :nothing] ++ by_id
+               )
+
+      assert {1, _} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: ada.id, username: "ada2"}],
+                 [on_conflict: {:replace, [:username]}] ++ by_id
+               )
+
+      assert Repo.get(UPerson, ada.id).username == "ada2"
+
+      # a free id is a new record
+      assert {1, _} =
+               Repo.insert_all(
+                 UPerson,
+                 [%{id: free, username: "bo"}],
+                 [on_conflict: :nothing] ++ by_id
+               )
+
+      assert Repo.get(UPerson, free).username == "bo"
+
+      # a tombstone's id is taken
+      error =
+        assert_raise Ecto.Hosi.Error, fn ->
+          Repo.insert_all(
+            UPerson,
+            [%{id: gone.id, username: "cy"}],
+            [on_conflict: :nothing] ++ by_id
+          )
+        end
+
+      assert error.reason == :id_taken
+      assert Repo.aggregate(UPerson, :count) == 2
+    end
+
+    test "an integer Repo still refuses them" do
+      start_repo(schemas: [UPerson, UProfile, UNote])
+
+      assert_raise ArgumentError, ~r/cannot insert or change an id/, fn ->
+        Repo.insert_all(UPerson, [%{id: free_id(), username: "x"}])
+      end
+    end
+  end
+
+  describe "facts, history and erase_account by UUID text" do
+    test "take the id as the app sees it, in any case" do
+      ada = person!("ada")
+      profile = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+
+      for id <- [profile.id, String.upcase(profile.id)] do
+        assert Repo.facts(id) == Repo.facts(profile)
+        assert Repo.history(id) != []
+      end
+
+      assert {:ok, %{erased: [erased]}} = Repo.erase_account(String.upcase(ada.id))
+      assert erased == profile.id
+      assert Repo.get(UPerson, ada.id) == nil
+    end
+
+    test "answer references as UUID text" do
+      ada = person!("ada")
+      profile = Repo.insert!(%UProfile{person_id: ada.id, display_name: "Ada"})
+
+      facts = Repo.facts(profile.id)
+      assert facts[Ecto.Hosi.Model.owner()] == [ada.id]
+      assert Enum.count(facts, fn {_attr, values} -> values == [ada.id] end) == 2
+
+      refs = for %{val: v} <- Repo.history(profile.id), v == ada.id, do: v
+      assert length(refs) == 2
+
+      # by field, too, an attribute that is not a field
+      assert [%{value: owner}] = Repo.history(profile)[Ecto.Hosi.Model.owner()]
+      assert owner == ada.id
+    end
+
+    # the khana makes the tuple of a hosi_tuple, and the stand-in keeps none
+    @tag :real_only
+    test "answer a reference that is a member of a tuple as UUID text" do
+      ada = person!("ada")
+
+      note =
+        Repo.insert!(%UNote{author_id: ada.id, content: "hi", published_at: DateTime.utc_now()})
+
+      author = ada.id
+      tuple = :"hosi/ap.attributed-to+ap.published"
+      assert [[^author, at]] = Repo.facts(note.id)[tuple]
+      assert is_integer(at)
+    end
+
+    test "take back the UUID text an id of the first kind is shown as" do
+      # a world may hold both kinds; this Repo shows an integer id as UUID text (Backend.app_id)
+      n = PublicId.new()
+      text = PublicId.uuid_text(n)
+
+      assert Repo.facts(text) == Repo.facts(n)
+      assert Repo.history(text) == Repo.history(n)
+      assert Repo.erase_account(text) == {:error, :stale}
+    end
+
+    test "refuse text that is not a UUIDv7, and text on an integer Repo" do
+      assert_raise ArgumentError, ~r/its id as UUID text/, fn -> Repo.facts("nope") end
+
+      assert_raise ArgumentError, ~r/its id as UUID text/, fn ->
+        Repo.erase_account("0190a1b2-0000-4000-8000-000000000000")
+      end
+
+      start_repo(schemas: [UPerson, UProfile, UNote])
+
+      assert_raise ArgumentError, ~r/struct or its integer id/, fn ->
+        Repo.facts("0190a1b2-0000-7000-8000-000000000000")
+      end
     end
   end
 

@@ -205,8 +205,8 @@ schema "note" do
 end
 ```
 
-So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, or an insert step of
-`write_batch`, may give its own id (one PostgreSQL's `uuidv7()` made, say); one that a record has
+So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, a row of
+`insert_all`, or an insert step of `write_batch`, may give its own id (one PostgreSQL's `uuidv7()` made, say); one that a record has
 already is refused, and nothing is written. With `ids: :integer`, the default, an id is never given.
 The ids of one BEAM go up in the order they were made. `Ecto.Hosi.UUIDv7` takes only a UUIDv7.
 
@@ -217,6 +217,10 @@ conflict with another record is refused, so a success always means the record ha
 with `conflict_target` on a record the view shows, as `Ecto.Hosi.Error` `{:id_differs, id}`;
 otherwise `:nothing` does not pass over it, and it is the unique error an insert without
 `on_conflict` gives (a record the view does not show is not named).
+
+`Repo.facts`, `Repo.history` and `Repo.erase_account` take the id as UUID text too, so a caller
+that holds only the id (PostgreSQL's, say) need not load the record first. `facts` and `history`
+answer references as UUID text.
 
 `ids: :uuidv7` is one way: once a world has UUID ids, a Repo with `ids: :integer`, or an ecto_hosi
 before 0.3, cannot read them. Going back means making the world again.
