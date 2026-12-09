@@ -5007,11 +5007,61 @@ lostAckTest java jar = ("JVM lost write acknowledgement repairs the khana before
         check "the khana was caught up in place each time, not made again from every event" =<< doesFileExist sentinel
         checkEq "rebuild agrees" [] =<< verify h)
 
+-- | Issue #18: the JVM khana runs with a relaxed write-ahead log. Kill the JVM with SIGKILL in the
+-- middle of a stream of writes (no 'closeHosi' on the way), open the world again, and check what
+-- the promise says: every write that was acknowledged is there (from the khana or from the log),
+-- and 'verify' finds nothing. Whether the khana was caught up or made again may vary.
+-- The kill is a process kill: the operating system still has its page cache, so this does not
+-- cover a power cut between the log's fsync and LMDB's write.
+killStreamTest :: FilePath -> FilePath -> String -> Int -> Bool -> Test
+killStreamTest java jar label killAfter batched = ("the JVM is killed (SIGKILL) " ++ label ++ ": the world opens again, every acknowledged write is there, verify is clean", withTmp $ \dir -> do
+  (_, clock) <- newClock nov11
+  let pidFile = dir </> "jvm.pid"
+      wrapper = dir </> "java-wrapper.sh"
+      cfg = (backendCfg (KhanaDatalevinJvm wrapper jar)) { hcClock = clock }
+      name i = T.pack ("kill-" ++ show i)
+      op i = [Create (Tmp 1) "person/name" (Lit (VStr (name i))), Create (Tmp 1) "person/age" (Lit (VInt (fromIntegral i)))]
+  writeFile wrapper ("#!/bin/sh\necho $$ > " ++ show pidFile ++ "\nexec " ++ show java ++ " \"$@\"\n")   -- exec: the pid is the JVM's
+  callProcess "chmod" ["+x", wrapper]
+  h <- openHosiWith cfg (dir </> "db") schema
+  acked <- newIORef ([] :: [Int])
+  reached <- newEmptyMVar
+  done <- newEmptyMVar
+  let note i = do
+        modifyIORef' acked (i :)
+        n <- length <$> readIORef acked
+        when (n == killAfter) (putMVar reached ())
+      -- one write at a time, or batches of ten: each batch is a call of its own
+      writer
+        | batched = forM_ [0, 10 .. 990] $ \b -> do
+            rs <- writeMany h [op i | i <- [b .. b + 9]]
+            forM_ (zip [b ..] rs) $ \(i, r) -> either (const (pure ())) (const (note i)) r
+        | otherwise = forM_ [0 .. 999] $ \i -> write h (op i) >> note i
+  _ <- forkIO ((try writer :: IO (Either SomeException ())) >> putMVar done ())
+  takeMVar reached
+  pid <- takeWhile (/= '\n') <$> readFile pidFile
+  callProcess "kill" ["-9", pid]                                              -- no closeHosi, no :quit
+  takeMVar done                                                               -- the writer stops at its first failed call
+  ackedIds <- sort <$> readIORef acked
+  check "(some writes were acknowledged before the kill)" (length ackedIds >= killAfter)
+  _ <- try (closeHosi h) :: IO (Either SomeException ())                     -- only lets go of the lock; the JVM is gone
+  h2 <- openHosiWith cfg (dir </> "db") schema
+  rows <- query h2 "[:find ?n :where [?e :person/name ?n]]" []
+  let have = S.fromList [t | [VStr t] <- rows]
+  checkEq "every acknowledged write is there" [] [i | i <- ackedIds, not (S.member (name i) have)]
+  checkEq "verify" [] =<< verify h2
+  _ <- person h2 "after-the-kill" 999999
+  checkEq "and it takes writes again" [[VStr "after-the-kill"]] =<< query h2 "[:find ?n :where [?e :person/name ?n] [?e :person/age 999999]]" []
+  closeHosi h2)
+
 jvmTests :: FilePath -> FilePath -> [Test]
 jvmTests java jar =
   writeQueueTests (KhanaDatalevinJvm java jar) ++
   regionsTests (KhanaDatalevinJvm java jar) ++
   [ lostAckTest java jar | os /= "mingw32" ] ++
+  [ killStreamTest java jar "after 20 single writes" 20 False | os /= "mingw32" ] ++
+  [ killStreamTest java jar "after 7 single writes" 7 False | os /= "mingw32" ] ++
+  [ killStreamTest java jar "in the middle of batches of ten" 15 True | os /= "mingw32" ] ++
   [ ("fulltext: words are found (letters and digits, lower-cased; Han, kana and hangul by pairs); an erased note is found no more, and clean leaves its words in no file", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let cfg = (backendCfg (KhanaDatalevinJvm java jar)) { hcClock = clock }
