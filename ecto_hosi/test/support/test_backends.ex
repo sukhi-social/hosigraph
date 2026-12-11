@@ -94,3 +94,29 @@ defmodule Ecto.Hosi.Test.Unnamed do
   def write(conn, ops, opts \\ []), do: real().write(conn, ops, opts)
   def erase(conn, erasures, opts \\ []), do: real().erase(conn, erasures, opts)
 end
+
+defmodule Ecto.Hosi.Test.SlowClose do
+  @moduledoc false
+  # A backend that takes a while to close, as hosigraph does after a large write: `close(name, ms,
+  # pid)` before the Repo starts, and the connection called `name` takes `ms` to close, then sends
+  # `{:closed, name}` to `pid`. It answers every query with no rows.
+  use GenServer
+
+  def close(name, ms, pid), do: :persistent_term.put({__MODULE__, name}, {ms, pid})
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts[:name], name: opts[:name])
+  def query_many(_conn, queries), do: {:ok, Enum.map(queries, fn _ -> [] end)}
+
+  @impl true
+  def init(name) do
+    Process.flag(:trap_exit, true)
+    {:ok, name}
+  end
+
+  @impl true
+  def terminate(_reason, name) do
+    {ms, pid} = :persistent_term.get({__MODULE__, name})
+    Process.sleep(ms)
+    send(pid, {:closed, name})
+  end
+end

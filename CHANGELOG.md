@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* **ecto_hosi waits for hosigraph to close**: the Repo's supervisor now gives the connection a minute to close (`shutdown:`, in ms or `:infinity`), not a worker's 5 seconds. Closing finishes the khana's files; after writing about 70,000 records (khana-rkt, one CPU) it took 11 s, so it was killed, and the next open redid the work (44 s, not 3). `Repo.stop/1` waits 5 s unless given longer, and `Ecto.Migrator.with_repo/2` always 5 s: a caller that closes a Repo after a large write should stop it with a longer timeout.
+
 ## ecto_hosi 0.3.1 (2026-12-11)
 
 Only `ecto_hosi` changes; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.1`.
