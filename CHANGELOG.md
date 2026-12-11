@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* **ecto_hosi reads ids from `ecto-hosi/id`**: with public ids, a query's Datalog finds the id text itself (`[?e :ecto-hosi/id ?id]`), so hosigraph no longer reads each matching record to turn its entity into a public id. Ordered by `id` alone, with nothing to check on the records, only the records that `offset` and `limit` keep are read. On a store of 20,560 notes (dtlv, one CPU), `Repo.aggregate(Note, :count)` takes 0.6 s, not over 5 s, and the newest 20 public notes 0.7 s, not over 5 s.
+
 ## 0.3.0 (2026-12-05)
 
 * **`KhanaRacket`** (experimental): khana-rkt (Racket, on redb) as a khana inside the process, with no other process, behind the cabal flag `khana-racket` (`cabal build -f khana-racket --disable-shared`). Racket CS runs on a thread of its own and is called from any Haskell thread. The 67 tests that every backend runs pass on it. `fulltext` attributes are refused for now. [The guide](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).

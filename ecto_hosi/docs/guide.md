@@ -329,8 +329,10 @@ attribute, or a string where a keyword or a UUID is kept, raises (`check: false`
 
 ### Newest first
 
-`order_by` and `limit` are applied after every matching record is read. These two walk an index
-instead:
+`order_by` and `limit` are applied after every matching record is read, but for one case: ordered
+by `id` alone, with nothing to check on the records, only the records the `offset` and `limit`
+keep are read.
+To order by anything else, these two walk an index instead:
 
 ```elixir
 # the newest values of one attribute: {records, last}; the next page: after: last

@@ -280,6 +280,9 @@ defmodule Ecto.Hosi.Backend do
   @doc "The kind of id a Repo makes: `:integer` (the default) or `:uuidv7`."
   def ids(meta), do: Map.get(meta, :ids, :integer)
 
+  @doc "Whether the backend speaks public ids (`PublicId`), kept in `ecto-hosi/id`."
+  def public_ids?(meta), do: public?(meta)
+
   defp public?(meta) do
     meta.backend == Hosi or
       (Code.ensure_loaded?(meta.backend) and function_exported?(meta.backend, :public_ids?, 0) and

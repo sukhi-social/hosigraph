@@ -12,7 +12,7 @@ defmodule Ecto.Hosi.Reader do
   # that lists it; and a list handed in would be joined with the `not`, which asks "is there one of
   # these that it is not?" instead of "is it none of these?".
 
-  alias Ecto.Hosi.{Backend, Model, Store, Types}
+  alias Ecto.Hosi.{Backend, Model, PublicId, Store, Types}
 
   @cmp_ops [:==, :!=, :<, :<=, :>, :>=]
   @cmp_text %{==: "=", !=: "not=", <: "<", <=: "<=", >: ">", >=: ">="}
@@ -248,9 +248,25 @@ defmodule Ecto.Hosi.Reader do
         :error -> {datalog_ids(meta, view, expr, params), false}
       end
 
+    by_id? = Enum.all?(keys, fn {_, f} -> f == :id end)
+
     cond do
       fields == [:count] and not verify? and excluded == [] ->
         {1, [[length(ids)]]}
+
+      # Ordered by id alone, with nothing to check on the records: the ids say which records the
+      # offset and limit keep, so only those are read.
+      by_id? and not verify? and excluded == [] ->
+        ids =
+          ids
+          |> Enum.map(&%{id: &1})
+          |> sort(keys)
+          |> window(query, params)
+          |> Enum.map(& &1.id)
+
+        rows = rows(meta, view, ids, Enum.any?(fields, &entity_field?/1), false)
+        out = Enum.map(rows, fn row -> Enum.map(fields, &value(&1, row, view, meta)) end)
+        {length(out), out}
 
       true ->
         needs_entities? =
@@ -321,7 +337,7 @@ defmodule Ecto.Hosi.Reader do
     meta
     |> Backend.query(request(meta, view, expr, params))
     |> Backend.ok!()
-    |> Enum.map(fn [id] -> id end)
+    |> Enum.map(fn [id] -> PublicId.read!(id) end)
     |> Enum.sort()
   end
 
@@ -398,9 +414,17 @@ defmodule Ecto.Hosi.Reader do
     inputs = Enum.reverse(st.inputs)
     specs = Enum.map(inputs, &elem(&1, 0))
 
+    # Public ids are read from the attribute that holds them, so hosigraph has no entity numbers to
+    # turn into public ids: it reads each record for that, which is most of a large read's time. A
+    # record without one (an erase is taking it) does not match, as it is left out as an entity.
+    {find, named} =
+      if Backend.public_ids?(meta),
+        do: {"?id", ["[?e #{Model.kw(PublicId.attr())} ?id]"]},
+        else: {"?e", []}
+
     q =
-      "[:find ?e :in #{Enum.join(["$" | specs], " ")} " <>
-        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses, " ")}]"
+      "[:find #{find} :in #{Enum.join(["$" | specs], " ")} " <>
+        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses ++ named, " ")}]"
 
     %{q: q, inputs: Enum.map(inputs, &elem(&1, 1))}
   end

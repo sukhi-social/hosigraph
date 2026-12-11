@@ -136,6 +136,22 @@ defmodule Ecto.Hosi.ViewsTest do
       assert Repo.aggregate(Boost, :count) == 1
     end
 
+    test "ordered by id, the offset and limit keep the right records, read whole" do
+      a = actor!()
+      ids = for n <- 1..5, do: status!(a, content: "n#{n}").id
+      [i1, i2, i3, i4, i5] = Enum.sort(ids)
+
+      page = Repo.all(from s in Status, where: s.content != "x", order_by: [desc: s.id], limit: 2)
+      assert Enum.map(page, & &1.id) == [i5, i4]
+      assert Enum.all?(page, &(&1.content =~ ~r/^n\d$/))
+
+      asc = from s in Status, order_by: s.id, offset: 1, limit: 3, select: s.id
+      assert Repo.all(asc) == [i2, i3, i4]
+      assert Repo.all(from s in Status, offset: 4, select: s.id) == [i5]
+      all = Repo.all(from s in Status, order_by: [desc: s.id])
+      assert Enum.map(all, & &1.id) == [i5, i4, i3, i2, i1]
+    end
+
     test "a view of a record type changes only records of that type" do
       a = actor!()
 
@@ -574,7 +590,14 @@ defmodule Ecto.Hosi.ViewsTest do
       assert %{datalog: [%{q: q, inputs: [[:scalar, "hello"]]}], warnings: []} =
                Repo.explain(from s in Status, where: s.content == "hello")
 
-      assert q == "[:find ?e :in $ ?p0 :where [?e :ap/type :note] [?e :content ?p0]]"
+      # with public ids, the ids are read from the attribute that holds them
+      if Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi] == Hosi do
+        assert q ==
+                 "[:find ?id :in $ ?p0 :where [?e :ap/type :note] [?e :content ?p0] " <>
+                   "[?e :ecto-hosi/id ?id]]"
+      else
+        assert q == "[:find ?e :in $ ?p0 :where [?e :ap/type :note] [?e :content ?p0]]"
+      end
 
       assert %{warnings: [warning]} = Repo.explain(Status)
       assert warning =~ "reads every record Ecto.Hosi.Test.Status shows"
