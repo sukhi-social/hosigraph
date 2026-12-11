@@ -42,6 +42,44 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert id == note.id
   end
 
+  test "ordered by id with a limit, also in a world that holds an id of the first kind" do
+    ada = person!("ada")
+    at = DateTime.utc_now()
+    for c <- ~w(a b c d), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    newest = from n in UNote, order_by: [desc: n.id], limit: 2, select: n.content
+    assert Repo.all(newest) == ["d", "c"]
+    oldest = from n in UNote, order_by: n.id, offset: 1, limit: 2, select: n.content
+    assert Repo.all(oldest) == ["b", "c"]
+
+    # A note with an integer id, as a world from before ids: :uuidv7 has. Its number is below
+    # every UUIDv7's, but its decimal text sorts after their text ("1…" > "0…").
+    old = PublicId.new()
+    template = Repo.get_by!(UNote, content: "a")
+    real? = Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi] == Hosi
+    model = Ecto.Adapter.lookup_meta(Repo.get_dynamic_repo()).model
+    wire = fn id -> if real?, do: PublicId.wire(id), else: id end
+
+    value = fn attr, v ->
+      if match?(%{type: :ref}, model.attrs[attr]),
+        do: [:ref, wire.(PublicId.read!(v))],
+        else: v
+    end
+
+    facts =
+      for {attr, values} <- Repo.facts(template.id),
+          attr == :"hosi/owner" or not String.starts_with?(Atom.to_string(attr), "hosi/"),
+          attr != PublicId.attr(),
+          v <- values,
+          do: [:create, [:tmp, 1], attr, if(attr == :content, do: "old", else: value.(attr, v))]
+
+    direct_write([[:create, [:tmp, 1], PublicId.attr(), wire.(old)] | facts])
+
+    first = from n in UNote, order_by: n.id, limit: 1, select: n.content
+    assert Repo.all(first) == ["old"]
+    assert Repo.all(newest) == ["d", "c"]
+  end
+
   test "an insert keeps the id it was given, and a taken one is refused" do
     given = UUIDv7.load(PublicId.new(:uuidv7)) |> elem(1)
 

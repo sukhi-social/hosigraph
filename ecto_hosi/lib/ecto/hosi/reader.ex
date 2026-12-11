@@ -241,16 +241,28 @@ defmodule Ecto.Hosi.Reader do
     fields = Enum.map(query.select.fields, &select_field/1)
     {expr, excluded} = split_excluded(meta, where_expr(query), params)
     keys = order_keys(query)
+    by_id? = Enum.all?(keys, fn {_, f} -> f == :id end)
+    direct = direct_ids(expr, params)
+
+    window =
+      if direct == :error and by_id? and excluded == [] and fields != [:count],
+        do: ordered_ids(meta, view, expr, params, keys, query),
+        else: :error
 
     {ids, verify?} =
-      case direct_ids(expr, params) do
-        {:ok, ids} -> {ids, true}
-        :error -> {datalog_ids(meta, view, expr, params), false}
+      case {window, direct} do
+        {{:ok, ids}, _} -> {ids, false}
+        {_, {:ok, ids}} -> {ids, true}
+        _ -> {datalog_ids(meta, view, expr, params), false}
       end
 
-    by_id? = Enum.all?(keys, fn {_, f} -> f == :id end)
-
     cond do
+      # Datalog gave the window already, in order.
+      match?({:ok, _}, window) ->
+        rows = rows(meta, view, ids, Enum.any?(fields, &entity_field?/1), false)
+        out = Enum.map(rows, fn row -> Enum.map(fields, &value(&1, row, view, meta)) end)
+        {length(out), out}
+
       fields == [:count] and not verify? and excluded == [] ->
         {1, [[length(ids)]]}
 
@@ -333,6 +345,37 @@ defmodule Ecto.Hosi.Reader do
 
   defp direct_ids(_, _), do: :error
 
+  # With UUIDv7 ids, their text sorts as they do, so Datalog can order them and keep the window
+  # (`:order-by`, `:offset`, `:limit`): no more than the window comes back. A world may still hold
+  # integer ids, whose decimal text sorts otherwise; the same `where` is asked first whether it
+  # matches one (shorter than a UUID's 36 characters), and if so the window is made here instead.
+  defp ordered_ids(meta, view, expr, params, keys, query) do
+    limit = int(query.limit, params)
+    offset = int(query.offset, params) || 0
+
+    if meta.ids == :uuidv7 and Backend.public_ids?(meta) and is_integer(limit) and limit > 0 and
+         is_integer(offset) and offset >= 0 do
+      dir = with [{:desc, :id} | _] <- keys, do: :desc, else: (_ -> :asc)
+      short = request(meta, view, expr, params, ["[(count ?id) ?n] [(< ?n 36)]"], ":limit 1")
+
+      case meta |> Backend.query(short) |> Backend.ok!() do
+        [] ->
+          page = ":order-by [?id #{inspect(dir)}] :limit #{limit} :offset #{offset}"
+
+          {:ok,
+           meta
+           |> Backend.query(request(meta, view, expr, params, [], page))
+           |> Backend.ok!()
+           |> Enum.map(fn [id] -> PublicId.read!(id) end)}
+
+        _ ->
+          :error
+      end
+    else
+      :error
+    end
+  end
+
   defp datalog_ids(meta, view, expr, params) do
     meta
     |> Backend.query(request(meta, view, expr, params))
@@ -408,7 +451,7 @@ defmodule Ecto.Hosi.Reader do
     }
 
   # the Datalog request that finds the records of the view that the where matches
-  defp request(meta, view, expr, params) do
+  defp request(meta, view, expr, params, more \\ [], tail \\ "") do
     st = state(meta, view, params)
     {clauses, st} = if expr, do: comp(expr, st), else: {[], st}
     inputs = Enum.reverse(st.inputs)
@@ -424,7 +467,8 @@ defmodule Ecto.Hosi.Reader do
 
     q =
       "[:find #{find} :in #{Enum.join(["$" | specs], " ")} " <>
-        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses ++ named, " ")}]"
+        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses ++ named ++ more, " ")}" <>
+        if(tail == "", do: "]", else: " #{tail}]")
 
     %{q: q, inputs: Enum.map(inputs, &elem(&1, 1))}
   end
