@@ -332,7 +332,9 @@ attribute, or a string where a keyword or a UUID is kept, raises (`check: false`
 `order_by` and `limit` are applied after every matching record is read, but for one case: ordered
 by `id` alone, with nothing to check on the records, only the records the `offset` and `limit`
 keep are read. With `ids: :uuidv7` and a `limit`, Datalog itself orders the ids and keeps that
-window (`:order-by`, `:offset`, `:limit`), unless an integer id from before matches the `where`.
+window (`:order-by`, `:offset`, `:limit`), unless an integer id from before matches the `where`
+(asked in the same call, so from the same snapshot) or the engine refuses that Datalog.
+`Repo.explain/1` shows both requests.
 To order by anything else, these two walk an index instead:
 
 ```elixir

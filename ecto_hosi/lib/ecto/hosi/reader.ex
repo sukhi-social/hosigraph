@@ -222,14 +222,18 @@ defmodule Ecto.Hosi.Reader do
       view = view!(meta, query.from.source)
       {expr, excluded} = split_excluded(meta, where_expr(query), params)
 
+      fields = Enum.map(query.select.fields, &select_field/1)
+      keys = order_keys(query)
+
       source =
-        case direct_ids(expr, params) do
-          {:ok, ids} -> {:ids, ids}
-          :error -> {:datalog, request(meta, view, expr, params)}
+        case {direct_ids(expr, params),
+              window(meta, view, expr, params, query, keys, fields, excluded)} do
+          {{:ok, ids}, _} -> {:ids, ids}
+          {:error, {:ok, short, page}} -> {:window, [short, page]}
+          {:error, :error} -> {:datalog, request(meta, view, expr, params)}
         end
 
-      fields = Enum.map(query.select.fields, &select_field/1)
-      {:one_view, view, source, fields, order_keys(query), Enum.map(excluded, &elem(&1, 0))}
+      {:one_view, view, source, fields, keys, Enum.map(excluded, &elem(&1, 0))}
     else
       :hybrid
     end
@@ -245,9 +249,10 @@ defmodule Ecto.Hosi.Reader do
     direct = direct_ids(expr, params)
 
     window =
-      if direct == :error and by_id? and excluded == [] and fields != [:count],
-        do: ordered_ids(meta, view, expr, params, keys, query),
-        else: :error
+      case direct == :error and window(meta, view, expr, params, query, keys, fields, excluded) do
+        {:ok, short, page} -> window_ids(meta, short, page)
+        _ -> :error
+      end
 
     {ids, verify?} =
       case {window, direct} do
@@ -346,33 +351,33 @@ defmodule Ecto.Hosi.Reader do
   defp direct_ids(_, _), do: :error
 
   # With UUIDv7 ids, their text sorts as they do, so Datalog can order them and keep the window
-  # (`:order-by`, `:offset`, `:limit`): no more than the window comes back. A world may still hold
-  # integer ids, whose decimal text sorts otherwise; the same `where` is asked first whether it
-  # matches one (shorter than a UUID's 36 characters), and if so the window is made here instead.
-  defp ordered_ids(meta, view, expr, params, keys, query) do
+  # (`:order-by`, `:offset`, `:limit`): no more than the window comes back. That is for a query
+  # ordered by id alone, with a limit, and nothing to check on the records. `{:ok, short, page}`:
+  # the window, and whether the same `where` matches an integer id from before, whose decimal text
+  # sorts otherwise (it is shorter than a UUID's 36 characters).
+  defp window(meta, view, expr, params, query, keys, fields, excluded) do
     limit = int(query.limit, params)
     offset = int(query.offset, params) || 0
 
-    if meta.ids == :uuidv7 and Backend.public_ids?(meta) and is_integer(limit) and limit > 0 and
-         is_integer(offset) and offset >= 0 do
+    if meta.ids == :uuidv7 and Backend.public_ids?(meta) and fields != [:count] and
+         excluded == [] and Enum.all?(keys, fn {_, f} -> f == :id end) and is_integer(limit) and
+         limit > 0 and is_integer(offset) and offset >= 0 do
       dir = with [{:desc, :id} | _] <- keys, do: :desc, else: (_ -> :asc)
       short = request(meta, view, expr, params, ["[(count ?id) ?n] [(< ?n 36)]"], ":limit 1")
-
-      case meta |> Backend.query(short) |> Backend.ok!() do
-        [] ->
-          page = ":order-by [?id #{inspect(dir)}] :limit #{limit} :offset #{offset}"
-
-          {:ok,
-           meta
-           |> Backend.query(request(meta, view, expr, params, [], page))
-           |> Backend.ok!()
-           |> Enum.map(fn [id] -> PublicId.read!(id) end)}
-
-        _ ->
-          :error
-      end
+      page = ":order-by [?id #{inspect(dir)}] :limit #{limit} :offset #{offset}"
+      {:ok, short, request(meta, view, expr, params, [], page)}
     else
       :error
+    end
+  end
+
+  # Both are asked in one call, so they see one snapshot: a write between them could make an
+  # integer id match that the window has already left out. When an integer id matches, or the
+  # engine refuses this Datalog, the ids are ordered here as before.
+  defp window_ids(meta, short, page) do
+    case Backend.query_all(meta, [short, page]) do
+      {:ok, [[], rows]} -> {:ok, Enum.map(rows, fn [id] -> PublicId.read!(id) end)}
+      _ -> :error
     end
   end
 

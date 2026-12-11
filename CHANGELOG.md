@@ -3,7 +3,7 @@
 ## Unreleased
 
 * **ecto_hosi reads ids from `ecto-hosi/id`**: with public ids, a query's Datalog finds the id text itself (`[?e :ecto-hosi/id ?id]`), so hosigraph no longer reads each matching record to turn its entity into a public id. Ordered by `id` alone, with nothing to check on the records, only the records that `offset` and `limit` keep are read. On a store of 20,560 notes (dtlv, one CPU), `Repo.aggregate(Note, :count)` takes 0.6 s, not over 5 s, and the newest 20 public notes 0.7 s, not over 5 s.
-* **ecto_hosi orders UUIDv7 ids in Datalog**: with `ids: :uuidv7`, a query ordered by `id` alone with a `limit` asks Datalog for the window (`:order-by`, `:offset`, `:limit`), as UUID text sorts as the ids do. If an integer id from before matches the same `where` (its decimal text sorts otherwise), the ids are ordered in Elixir as before. The newest 20 public notes of 20,560 take 33 ms on dtlv, not 0.7 s.
+* **ecto_hosi orders UUIDv7 ids in Datalog**: with `ids: :uuidv7`, a query ordered by `id` alone with a `limit` asks Datalog for the window (`:order-by`, `:offset`, `:limit`), as UUID text sorts as the ids do. If an integer id from before matches the same `where` (its decimal text sorts otherwise; asked in the same call, so from the same snapshot), or the engine refuses that Datalog, the ids are ordered in Elixir as before. `Repo.explain/1` shows both requests. The newest 20 public notes of 20,560 take 33 ms on dtlv, not 0.7 s.
 
 ## 0.3.0 (2026-12-05)
 

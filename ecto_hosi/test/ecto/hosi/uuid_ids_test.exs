@@ -5,7 +5,7 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
   alias Ecto.Changeset
   alias Ecto.Hosi.{PublicId, UUIDv7}
-  alias Ecto.Hosi.Test.{UNote, UPerson, UProfile, UReport}
+  alias Ecto.Hosi.Test.{Slow, UNote, UPerson, UProfile, UReport}
 
   @uuid ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
 
@@ -78,6 +78,47 @@ defmodule Ecto.Hosi.UuidIdsTest do
     first = from n in UNote, order_by: n.id, limit: 1, select: n.content
     assert Repo.all(first) == ["old"]
     assert Repo.all(newest) == ["d", "c"]
+  end
+
+  defp real?, do: Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi] == Hosi
+
+  test "the window and the check for integer ids are one call, and a refused one reads as before" do
+    start_repo(ids: :uuidv7, hosi: Slow, schemas: [UPerson, UProfile, UNote, UReport])
+    ada = person!("ada")
+    at = DateTime.utc_now()
+    for c <- ~w(a b c d), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    newest = from n in UNote, order_by: [desc: n.id], limit: 2, select: n.content
+    oldest = from n in UNote, order_by: n.id, offset: 1, limit: 2, select: n.content
+    assert Repo.all(newest) == ["d", "c"]
+
+    # one call, so both see one snapshot
+    if real?() do
+      assert Enum.any?(Slow.asked(), fn texts ->
+               match?([_, _], texts) and Enum.any?(texts, &(&1 =~ "(count ?id)")) and
+                 Enum.any?(texts, &(&1 =~ ":order-by"))
+             end)
+    end
+
+    # an engine that does not know this Datalog
+    Slow.refuse(fn texts -> Enum.any?(texts, &(&1 =~ ":order-by")) end)
+    assert Repo.all(newest) == ["d", "c"]
+    assert Repo.all(oldest) == ["b", "c"]
+  end
+
+  test "explain says when Datalog keeps the window" do
+    plan = Repo.explain(from n in UNote, order_by: [desc: n.id], limit: 2)
+
+    if real?() do
+      assert [%{q: short}, %{q: page}] = plan.datalog
+      assert short =~ "[(< ?n 36)]"
+      assert page =~ ":order-by [?id :desc] :limit 2 :offset 0]"
+      assert Enum.any?(plan.elixir, &(&1 =~ "Datalog orders the ids"))
+      assert plan.warnings == []
+    else
+      assert [%{q: q}] = plan.datalog
+      refute q =~ ":order-by"
+    end
   end
 
   test "an insert keeps the id it was given, and a taken one is refused" do

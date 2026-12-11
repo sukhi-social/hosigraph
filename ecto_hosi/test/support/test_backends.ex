@@ -10,9 +10,20 @@ defmodule Ecto.Hosi.Test.Slow do
   def start_link(opts), do: real().start_link(opts)
   def public_ids?, do: real() == Hosi
 
+  # After `Slow.refuse(fun)`, a call of the calling process whose query texts `fun` takes is
+  # refused, as an engine refuses Datalog it does not know. `Slow.asked()`: the query texts of each
+  # call of the calling process, the first call first.
+  def refuse(fun), do: Process.put({__MODULE__, :refuse}, fun)
+  def asked, do: {__MODULE__, :asked} |> Process.get([]) |> Enum.reverse()
+
   # the first query of a real engine may take longer than `Hosi`'s own 5 seconds
   def query_many(conn, queries) do
+    texts = Enum.map(queries, & &1.q)
+    Process.put({__MODULE__, :asked}, [texts | Process.get({__MODULE__, :asked}, [])])
+    refused? = Process.get({__MODULE__, :refuse}, fn _ -> false end).(texts)
+
     case real() do
+      _ when refused? -> {:error, {:app, :refused, "refused"}}
       Hosi -> Hosi.request(conn, :"query-many", %{queries: queries}, 120_000)
       other -> other.query_many(conn, queries)
     end
