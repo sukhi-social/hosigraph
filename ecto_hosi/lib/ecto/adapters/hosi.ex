@@ -94,6 +94,9 @@ defmodule Ecto.Adapters.Hosi do
     * `:open` – more options for opening hosigraph (merged with the rest)
     * `:hosi` – the module that talks to hosigraph (default `Hosi`; `Ecto.Hosi.Fake` for tests)
     * `:timeout` – how long a write waits, in ms (default 15000)
+    * `:shutdown` – how long the Repo's supervisor waits for hosigraph to close, in ms or
+      `:infinity` (default 60000). Closing finishes the khana's files: after a large write that
+      can take several seconds, and a close cut short makes the next open redo the work
     * `:precheck_unique` – default `true`: before writing a unique value, ask whether it is taken,
       so the changeset error is exact. Set `false` to rely on hosigraph's own `unique` alone (one
       query less per write; the error is then worked out from hosigraph's message)
@@ -250,6 +253,10 @@ defmodule Ecto.Adapters.Hosi do
 
   defp join(repo) when is_atom(repo), do: join({repo, repo.get_dynamic_repo()})
 
+  # A worker's default is 5 seconds, then the supervisor kills it: shorter than closing takes
+  # after a large write (11 s after writing about 70 000 records, khana-rkt on one CPU).
+  @shutdown :timer.minutes(1)
+
   defp init_own(config) do
     repo = Keyword.fetch!(config, :repo)
     backend = Keyword.get(config, :hosi, Hosi)
@@ -262,7 +269,8 @@ defmodule Ecto.Adapters.Hosi do
     child_spec = %{
       id: name,
       start: {Ecto.Hosi.Start, :start_link, [backend, [open: open, name: name], name]},
-      type: :worker
+      type: :worker,
+      shutdown: Keyword.get(config, :shutdown, @shutdown)
     }
 
     meta = %{
