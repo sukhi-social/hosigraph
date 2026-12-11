@@ -135,18 +135,16 @@ defmodule Ecto.Hosi.Backend do
 
   @doc "One query; the rows of its answer."
   def query(meta, %{q: _} = req) do
-    req = req |> normalize_inputs(meta) |> with_columns()
+    with {:ok, [rows]} <- query_all(meta, [req]), do: {:ok, rows}
+  end
 
-    case meta.backend.query_many(meta.conn, [req]) do
-      {:ok, [rows]} ->
-        rows = Enum.reject(rows, &unnamed?(&1, req.columns))
+  @doc "Several queries in one call, answered from one snapshot; the rows of each answer."
+  def query_all(meta, reqs) do
+    reqs = Enum.map(reqs, &(&1 |> normalize_inputs(meta) |> with_columns()))
 
-        rows =
-          if public?(meta),
-            do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end),
-            else: rows
-
-        {:ok, rows}
+    case meta.backend.query_many(meta.conn, reqs) do
+      {:ok, answers} when length(answers) == length(reqs) ->
+        {:ok, Enum.zip_with(reqs, answers, &rows(meta, &1, &2))}
 
       {:ok, other} ->
         {:error, {:internal, nil, "unexpected query answer: " <> inspect(other)}}
@@ -154,6 +152,14 @@ defmodule Ecto.Hosi.Backend do
       {:error, _} = e ->
         e
     end
+  end
+
+  defp rows(meta, req, rows) do
+    rows = Enum.reject(rows, &unnamed?(&1, req.columns))
+
+    if public?(meta),
+      do: Enum.map(rows, fn row -> Enum.map(row, &decode_value/1) end),
+      else: rows
   end
 
   # A record found by the query whose public id is gone: an erase has taken its id, and hosigraph's
@@ -279,6 +285,9 @@ defmodule Ecto.Hosi.Backend do
 
   @doc "The kind of id a Repo makes: `:integer` (the default) or `:uuidv7`."
   def ids(meta), do: Map.get(meta, :ids, :integer)
+
+  @doc "Whether the backend speaks public ids (`PublicId`), kept in `ecto-hosi/id`."
+  def public_ids?(meta), do: public?(meta)
 
   defp public?(meta) do
     meta.backend == Hosi or

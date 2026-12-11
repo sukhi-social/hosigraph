@@ -48,7 +48,10 @@ defmodule Ecto.Hosi.Explain do
       case source do
         {:ids, ids} -> {[], "reads the record(s) #{inspect(ids)} by id and checks the view shows them"}
         {:datalog, request} -> {[request], "reads the matching records to build the result"}
+        {:window, requests} -> {requests, window_note()}
       end
+
+    window? = match?({:window, _}, source)
 
     reads? = Enum.any?(fields, &match?({:field, f} when f != :id, &1))
     count? = fields == [:count]
@@ -56,15 +59,15 @@ defmodule Ecto.Hosi.Explain do
 
     elixir =
       [
-        if(reads? or match?({:ids, _}, source), do: found),
+        if(reads? or window? or match?({:ids, _}, source), do: found),
         if(sorted?, do: "sorts the records (order_by)"),
-        if(query.limit || query.offset, do: "applies offset and limit"),
+        if((query.limit || query.offset) && not window?, do: "applies offset and limit"),
         if(count?, do: "counts the matching ids")
       ]
       |> Enum.reject(&is_nil/1)
 
     unrestricted =
-      if query.wheres == [] do
+      if query.wheres == [] and not window? do
         "reads every record #{inspect(view.module)} shows (the query has no where)"
       end
 
@@ -81,6 +84,12 @@ defmodule Ecto.Hosi.Explain do
 
     %{datalog: datalog, elixir: elixir, warnings: Enum.reject([unrestricted, paged], &is_nil/1)}
   end
+
+  defp window_note,
+    do:
+      "Datalog orders the ids and keeps the offset and limit, and only those records are read; " <>
+        "if an integer id from before matches (the first request), or the engine refuses " <>
+        "these, every match is found and ordered here"
 
   defp hybrid(plan, query) do
     first = Enum.map_join(plan.first, ", ", &inspect(&1.module))

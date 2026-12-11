@@ -12,7 +12,7 @@ defmodule Ecto.Hosi.Reader do
   # that lists it; and a list handed in would be joined with the `not`, which asks "is there one of
   # these that it is not?" instead of "is it none of these?".
 
-  alias Ecto.Hosi.{Backend, Model, Store, Types}
+  alias Ecto.Hosi.{Backend, Model, PublicId, Store, Types}
 
   @cmp_ops [:==, :!=, :<, :<=, :>, :>=]
   @cmp_text %{==: "=", !=: "not=", <: "<", <=: "<=", >: ">", >=: ">="}
@@ -222,14 +222,18 @@ defmodule Ecto.Hosi.Reader do
       view = view!(meta, query.from.source)
       {expr, excluded} = split_excluded(meta, where_expr(query), params)
 
+      fields = Enum.map(query.select.fields, &select_field/1)
+      keys = order_keys(query)
+
       source =
-        case direct_ids(expr, params) do
-          {:ok, ids} -> {:ids, ids}
-          :error -> {:datalog, request(meta, view, expr, params)}
+        case {direct_ids(expr, params),
+              window(meta, view, expr, params, query, keys, fields, excluded)} do
+          {{:ok, ids}, _} -> {:ids, ids}
+          {:error, {:ok, short, page}} -> {:window, [short, page]}
+          {:error, :error} -> {:datalog, request(meta, view, expr, params)}
         end
 
-      fields = Enum.map(query.select.fields, &select_field/1)
-      {:one_view, view, source, fields, order_keys(query), Enum.map(excluded, &elem(&1, 0))}
+      {:one_view, view, source, fields, keys, Enum.map(excluded, &elem(&1, 0))}
     else
       :hybrid
     end
@@ -241,16 +245,45 @@ defmodule Ecto.Hosi.Reader do
     fields = Enum.map(query.select.fields, &select_field/1)
     {expr, excluded} = split_excluded(meta, where_expr(query), params)
     keys = order_keys(query)
+    by_id? = Enum.all?(keys, fn {_, f} -> f == :id end)
+    direct = direct_ids(expr, params)
+
+    window =
+      case direct == :error and window(meta, view, expr, params, query, keys, fields, excluded) do
+        {:ok, short, page} -> window_ids(meta, short, page)
+        _ -> :error
+      end
 
     {ids, verify?} =
-      case direct_ids(expr, params) do
-        {:ok, ids} -> {ids, true}
-        :error -> {datalog_ids(meta, view, expr, params), false}
+      case {window, direct} do
+        {{:ok, ids}, _} -> {ids, false}
+        {_, {:ok, ids}} -> {ids, true}
+        _ -> {datalog_ids(meta, view, expr, params), false}
       end
 
     cond do
+      # Datalog gave the window already, in order.
+      match?({:ok, _}, window) ->
+        rows = rows(meta, view, ids, Enum.any?(fields, &entity_field?/1), false)
+        out = Enum.map(rows, fn row -> Enum.map(fields, &value(&1, row, view, meta)) end)
+        {length(out), out}
+
       fields == [:count] and not verify? and excluded == [] ->
         {1, [[length(ids)]]}
+
+      # Ordered by id alone, with nothing to check on the records: the ids say which records the
+      # offset and limit keep, so only those are read.
+      by_id? and not verify? and excluded == [] ->
+        ids =
+          ids
+          |> Enum.map(&%{id: &1})
+          |> sort(keys)
+          |> window(query, params)
+          |> Enum.map(& &1.id)
+
+        rows = rows(meta, view, ids, Enum.any?(fields, &entity_field?/1), false)
+        out = Enum.map(rows, fn row -> Enum.map(fields, &value(&1, row, view, meta)) end)
+        {length(out), out}
 
       true ->
         needs_entities? =
@@ -317,11 +350,42 @@ defmodule Ecto.Hosi.Reader do
 
   defp direct_ids(_, _), do: :error
 
+  # With UUIDv7 ids, their text sorts as they do, so Datalog can order them and keep the window
+  # (`:order-by`, `:offset`, `:limit`): no more than the window comes back. That is for a query
+  # ordered by id alone, with a limit, and nothing to check on the records. `{:ok, short, page}`:
+  # the window, and whether the same `where` matches an integer id from before, whose decimal text
+  # sorts otherwise (it is shorter than a UUID's 36 characters).
+  defp window(meta, view, expr, params, query, keys, fields, excluded) do
+    limit = int(query.limit, params)
+    offset = int(query.offset, params) || 0
+
+    if meta.ids == :uuidv7 and Backend.public_ids?(meta) and fields != [:count] and
+         excluded == [] and Enum.all?(keys, fn {_, f} -> f == :id end) and is_integer(limit) and
+         limit > 0 and is_integer(offset) and offset >= 0 do
+      dir = with [{:desc, :id} | _] <- keys, do: :desc, else: (_ -> :asc)
+      short = request(meta, view, expr, params, ["[(count ?id) ?n] [(< ?n 36)]"], ":limit 1")
+      page = ":order-by [?id #{inspect(dir)}] :limit #{limit} :offset #{offset}"
+      {:ok, short, request(meta, view, expr, params, [], page)}
+    else
+      :error
+    end
+  end
+
+  # Both are asked in one call, so they see one snapshot: a write between them could make an
+  # integer id match that the window has already left out. When an integer id matches, or the
+  # engine refuses this Datalog, the ids are ordered here as before.
+  defp window_ids(meta, short, page) do
+    case Backend.query_all(meta, [short, page]) do
+      {:ok, [[], rows]} -> {:ok, Enum.map(rows, fn [id] -> PublicId.read!(id) end)}
+      _ -> :error
+    end
+  end
+
   defp datalog_ids(meta, view, expr, params) do
     meta
     |> Backend.query(request(meta, view, expr, params))
     |> Backend.ok!()
-    |> Enum.map(fn [id] -> id end)
+    |> Enum.map(fn [id] -> PublicId.read!(id) end)
     |> Enum.sort()
   end
 
@@ -392,15 +456,24 @@ defmodule Ecto.Hosi.Reader do
     }
 
   # the Datalog request that finds the records of the view that the where matches
-  defp request(meta, view, expr, params) do
+  defp request(meta, view, expr, params, more \\ [], tail \\ "") do
     st = state(meta, view, params)
     {clauses, st} = if expr, do: comp(expr, st), else: {[], st}
     inputs = Enum.reverse(st.inputs)
     specs = Enum.map(inputs, &elem(&1, 0))
 
+    # Public ids are read from the attribute that holds them, so hosigraph has no entity numbers to
+    # turn into public ids: it reads each record for that, which is most of a large read's time. A
+    # record without one (an erase is taking it) does not match, as it is left out as an entity.
+    {find, named} =
+      if Backend.public_ids?(meta),
+        do: {"?id", ["[?e #{Model.kw(PublicId.attr())} ?id]"]},
+        else: {"?e", []}
+
     q =
-      "[:find ?e :in #{Enum.join(["$" | specs], " ")} " <>
-        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses, " ")}]"
+      "[:find #{find} :in #{Enum.join(["$" | specs], " ")} " <>
+        ":where #{Enum.join(member_clauses(meta, view, "?e") ++ clauses ++ named ++ more, " ")}" <>
+        if(tail == "", do: "]", else: " #{tail}]")
 
     %{q: q, inputs: Enum.map(inputs, &elem(&1, 1))}
   end

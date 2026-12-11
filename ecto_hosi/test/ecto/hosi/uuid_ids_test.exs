@@ -5,7 +5,7 @@ defmodule Ecto.Hosi.UuidIdsTest do
 
   alias Ecto.Changeset
   alias Ecto.Hosi.{PublicId, UUIDv7}
-  alias Ecto.Hosi.Test.{UNote, UPerson, UProfile, UReport}
+  alias Ecto.Hosi.Test.{Slow, UNote, UPerson, UProfile, UReport}
 
   @uuid ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
 
@@ -40,6 +40,85 @@ defmodule Ecto.Hosi.UuidIdsTest do
     assert Repo.all(from(n in UNote, where: n.id in ^[note.id], select: n.content)) == ["hi"]
     assert [%{id: id}] = Repo.highest_in(UNote, {:author_id, :published_at}, [ada.id], 5)
     assert id == note.id
+  end
+
+  test "ordered by id with a limit, also in a world that holds an id of the first kind" do
+    ada = person!("ada")
+    at = DateTime.utc_now()
+    for c <- ~w(a b c d), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    newest = from n in UNote, order_by: [desc: n.id], limit: 2, select: n.content
+    assert Repo.all(newest) == ["d", "c"]
+    oldest = from n in UNote, order_by: n.id, offset: 1, limit: 2, select: n.content
+    assert Repo.all(oldest) == ["b", "c"]
+
+    # A note with an integer id, as a world from before ids: :uuidv7 has. Its number is below
+    # every UUIDv7's, but its decimal text sorts after their text ("1…" > "0…").
+    old = PublicId.new()
+    template = Repo.get_by!(UNote, content: "a")
+    real? = Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi] == Hosi
+    model = Ecto.Adapter.lookup_meta(Repo.get_dynamic_repo()).model
+    wire = fn id -> if real?, do: PublicId.wire(id), else: id end
+
+    value = fn attr, v ->
+      if match?(%{type: :ref}, model.attrs[attr]),
+        do: [:ref, wire.(PublicId.read!(v))],
+        else: v
+    end
+
+    facts =
+      for {attr, values} <- Repo.facts(template.id),
+          attr == :"hosi/owner" or not String.starts_with?(Atom.to_string(attr), "hosi/"),
+          attr != PublicId.attr(),
+          v <- values,
+          do: [:create, [:tmp, 1], attr, if(attr == :content, do: "old", else: value.(attr, v))]
+
+    direct_write([[:create, [:tmp, 1], PublicId.attr(), wire.(old)] | facts])
+
+    first = from n in UNote, order_by: n.id, limit: 1, select: n.content
+    assert Repo.all(first) == ["old"]
+    assert Repo.all(newest) == ["d", "c"]
+  end
+
+  defp real?, do: Application.get_env(:ecto_hosi, Ecto.Hosi.Test.Repo)[:hosi] == Hosi
+
+  test "the window and the check for integer ids are one call, and a refused one reads as before" do
+    start_repo(ids: :uuidv7, hosi: Slow, schemas: [UPerson, UProfile, UNote, UReport])
+    ada = person!("ada")
+    at = DateTime.utc_now()
+    for c <- ~w(a b c d), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    newest = from n in UNote, order_by: [desc: n.id], limit: 2, select: n.content
+    oldest = from n in UNote, order_by: n.id, offset: 1, limit: 2, select: n.content
+    assert Repo.all(newest) == ["d", "c"]
+
+    # one call, so both see one snapshot
+    if real?() do
+      assert Enum.any?(Slow.asked(), fn texts ->
+               match?([_, _], texts) and Enum.any?(texts, &(&1 =~ "(count ?id)")) and
+                 Enum.any?(texts, &(&1 =~ ":order-by"))
+             end)
+    end
+
+    # an engine that does not know this Datalog
+    Slow.refuse(fn texts -> Enum.any?(texts, &(&1 =~ ":order-by")) end)
+    assert Repo.all(newest) == ["d", "c"]
+    assert Repo.all(oldest) == ["b", "c"]
+  end
+
+  test "explain says when Datalog keeps the window" do
+    plan = Repo.explain(from n in UNote, order_by: [desc: n.id], limit: 2)
+
+    if real?() do
+      assert [%{q: short}, %{q: page}] = plan.datalog
+      assert short =~ "[(< ?n 36)]"
+      assert page =~ ":order-by [?id :desc] :limit 2 :offset 0]"
+      assert Enum.any?(plan.elixir, &(&1 =~ "Datalog orders the ids"))
+      assert plan.warnings == []
+    else
+      assert [%{q: q}] = plan.datalog
+      refute q =~ ":order-by"
+    end
   end
 
   test "an insert keeps the id it was given, and a taken one is refused" do
