@@ -1,7 +1,7 @@
 defmodule EctoHosi.MixProject do
   use Mix.Project
 
-  @version "0.3.2"
+  @version "0.3.3"
   @source_url "https://github.com/sukhi-social/hosigraph/tree/main/ecto_hosi"
 
   def project do
