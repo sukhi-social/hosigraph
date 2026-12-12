@@ -16,14 +16,35 @@
 -- * a __Delete__ takes out exactly the fact it names, if it is there.  A Delete of a value that is not there does nothing.
 --
 -- An attribute the schema does not know is of cardinality one, as in the khana.
+--
+-- /All that is kept./  The khana is one of three things hosigraph keeps; spec/Hosigraph/Impl/Hosi.lean has them as one
+-- summary, @hosiS = khanaS × registryS × erasedS@.  'Kept' is that summary here, as plain values, and 'keptStep' folds one
+-- record into it:
+--
+-- * the __facts__, as above;
+-- * the __registry__ of public ids (Impl/Registry.lean, Design 3): a public id goes to the entity it was given to first
+--   (the smallest seq), and is never forgotten, a delete and an erase leave it;
+-- * the __erased__ ids (Impl/Erase.lean): a set that only grows.
+--
+-- The registry and the erased ids come out the same in whatever order the records are folded (the Lean @Comm@); the
+-- facts are folded oldest first.  An erase takes nothing out of the facts: 'nowFacts' and 'resolveNow' ask the erased ids
+-- first, as Erase.lean's @query@ does, and that is the fold of the events with the erased entities' left out ('visible').
+--
+-- In the real thing these live in three places (the khana's transaction, the primary-key index of the khana with a cache,
+-- the erase records under the manifest).  Where today's hosigraph does otherwise than 'Kept', the tests say so: an erase
+-- takes the entity's primary id out of the khana, so that id can be given again, which Design 3's registry would refuse.
 module Hosigraph.Internal.Fold
   ( Fact, manyIn, forwardStep, forwardFacts
+  , Rec(..), Kept(..), emptyKept, keptStep, keptOf
+  , visible, nowFacts, resolveNow, idOnce
   ) where
 
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import           Data.Word (Word64)
 
 import           Hosigraph.Internal.Event
+import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Types
 
 -- | One fact of the khana: an entity, an attribute, a value.
@@ -45,3 +66,55 @@ forwardStep schema s e = case evKind e of
 -- | The facts that a list of events (oldest first) makes, from none.
 forwardFacts :: Schema -> [Event] -> S.Set Fact
 forwardFacts schema = foldl' (forwardStep schema) S.empty
+
+-- ---------------------------------------------------------------------------
+-- All that is kept
+
+-- | One record of the log: an event, or an erase of some ids.
+data Rec = REvent !Event | RErase !Erase.EraseSet
+  deriving (Eq, Show)
+
+-- | What hosigraph keeps, as one value.
+data Kept = Kept
+  { kFacts    :: !(S.Set Fact)                       -- ^ the khana: every event folded in, erased entities' too
+  , kRegistry :: !(M.Map Value (Word64, HosiId))      -- ^ a public id, the seq that first gave it, and the entity it went to
+  , kErased   :: !Erase.EraseSet                     -- ^ the ids that are gone
+  } deriving (Eq, Show)
+
+emptyKept :: Kept
+emptyKept = Kept S.empty M.empty Erase.empty
+
+-- | One record folded in.  The primary-key attribute, if there is one, is what feeds the registry.  Of two bindings of one
+-- public id, the one with the smaller seq stays (then the smaller entity, as Registry.lean's @pick@ has it), so the
+-- registry does not depend on the order the records come in.
+keptStep :: Schema -> Maybe Keyword -> Kept -> Rec -> Kept
+keptStep schema pk k r = case r of
+  RErase set -> k { kErased = Erase.union set (kErased k) }
+  REvent e   -> k { kFacts = forwardStep schema (kFacts k) e
+                  , kRegistry = case pk of
+                      Just a | evKind e == KCreate, evAttr e == a -> M.insertWith min (evVal e) (evSeq e, evId e) (kRegistry k)
+                      _ -> kRegistry k }
+
+-- | The records (oldest first), folded from nothing.
+keptOf :: Schema -> Maybe Keyword -> [Rec] -> Kept
+keptOf schema pk = foldl' (keptStep schema pk) emptyKept
+
+-- | The events of the ids that are not erased (Erase.lean's @visible@).
+visible :: Erase.EraseSet -> [Event] -> [Event]
+visible erased = filter (not . (`Erase.member` erased) . evId)
+
+-- | What holds now: the erased ids first, then the facts.
+nowFacts :: Kept -> S.Set Fact
+nowFacts k = S.filter (\(i, _, _) -> not (Erase.member i (kErased k))) (kFacts k)
+
+-- | The entity a public id names now: the registry, then the erased ids.  An erased entity is named by no one.
+resolveNow :: Kept -> Value -> Maybe HosiId
+resolveNow k p = case M.lookup p (kRegistry k) of
+  Just (_, i) | not (Erase.member i (kErased k)) -> Just i
+  _ -> Nothing
+
+-- | Design 3's rule, read off the registry: a public id goes to one entity, ever.  Every other event passes.
+idOnce :: Maybe Keyword -> Kept -> Event -> Bool
+idOnce pk k e = case pk of
+  Just a | evKind e == KCreate, evAttr e == a -> maybe True ((== evId e) . snd) (M.lookup (evVal e) (kRegistry k))
+  _ -> True

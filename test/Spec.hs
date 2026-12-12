@@ -42,7 +42,7 @@ import qualified Hosigraph as P
 import qualified Hosigraph.Migration as Migration
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Backfill
-import           Hosigraph.Internal.Fold (forwardFacts, forwardStep)
+import           Hosigraph.Internal.Fold (forwardFacts, forwardStep, Rec(..), Kept(..), emptyKept, keptStep, keptOf, visible, nowFacts, resolveNow, idOnce)
 import           Hosigraph.Internal.Bin
 import           Hosigraph.Internal.BinaryFuse
 import           Hosigraph.Internal.Chunk
@@ -1087,6 +1087,25 @@ genBackEvents = do
     v <- VInt <$> choose (0, 2)             -- three values only, so that the same fact comes round again and again
     pure (Event (fromIntegral (s :: Int)) k i a v)
 
+-- | Records for 'Kept': the events of 'genBackEvents', some of them made into a public id given (@t/pid@) or an erase.
+genKeptRecs :: Gen [Rec]
+genKeptRecs = genBackEvents >>= mapM (\e -> frequency
+  [ (5, pure (REvent e))
+  , (2, (\p -> REvent e { evKind = KCreate, evAttr = "t/pid", evVal = VStr p }) <$> elements ["a", "b", "c"])
+  , (1, RErase . Erase.fromIds . pure <$> elements [10, 11, 12]) ])
+
+-- | What a host does, for the test of 'Kept' against the real thing: a new entity with a public id (one of a few, so
+-- they come round again) and an age; a new age; a tag put in or taken out; an erase.  The numbers pick among the
+-- entities that are not erased.
+data KeptMove = KNew Int Int | KAge Int Int | KTag Int Int | KErase Int deriving Show
+
+genKeptMove :: Gen KeptMove
+genKeptMove = frequency
+  [ (3, KNew <$> choose (0, 4) <*> choose (0, 99))
+  , (2, KAge <$> choose (0, 9) <*> choose (0, 99))
+  , (2, KTag <$> choose (0, 9) <*> choose (0, 2))
+  , (1, KErase <$> choose (0, 9)) ]
+
 readCacheTests :: [Test]
 readCacheTests =
   [ ("read cache: the same question is asked of the source once while the answer is fresh; another scope or key is another question", do
@@ -1314,6 +1333,33 @@ pureTests =
               Just why -> counterexample why False
               Nothing  -> go (snd (backStep backfillSchema b st)) sts
         in go emptyBack (splitBy sizes (reverse evs)))
+
+  , ("all that is kept: the registry and the erased ids come out the same in whatever order the records are folded (Impl/Hosi.lean, hosiS_comm) (QuickCheck)", prop 2000 $
+      forAll genKeptRecs $ \recs -> forAll (shuffle recs) $ \shuffled ->
+        let a = keptOf backfillSchema (Just "t/pid") recs
+            b = keptOf backfillSchema (Just "t/pid") shuffled
+        in (kRegistry a, kErased a) === (kRegistry b, kErased b))
+
+  , ("all that is kept: what holds now is the fold of the events with the erased entities' left out (Impl/Erase.lean, query_correct) (QuickCheck)", prop 2000 $
+      forAll genKeptRecs $ \recs ->
+        let k = keptOf backfillSchema (Just "t/pid") recs
+            evs = [ e | REvent e <- recs ]
+        in nowFacts k === forwardFacts backfillSchema (visible (kErased k) evs))
+
+  , ("all that is kept: a public id goes to the entity it was given to first, and stays its own after a delete and after an erase (Design 3's registry)", do
+      let pid = "t/pid"
+          give s i p = REvent (Event s KCreate i pid (VStr p))
+          k = keptOf backfillSchema (Just pid)
+                [ give 1 10 "a", give 2 11 "a", give 3 11 "b", REvent (Event 4 KDelete 11 pid (VStr "b"))
+                , RErase (Erase.fromIds [10]) ]
+      checkEq "the first giving stays, the second is not in the registry" (Just (1, 10)) (M.lookup (VStr "a") (kRegistry k))
+      checkEq "a delete leaves it" (Just (3, 11)) (M.lookup (VStr "b") (kRegistry k))
+      checkEq "an erased entity is named by no one" Nothing (resolveNow k (VStr "a"))
+      checkEq "a deleted public id still names its entity" (Just 11) (resolveNow k (VStr "b"))
+      check "the rule refuses to give it to another entity, after the erase too" (not (idOnce (Just pid) k (Event 6 KCreate 12 pid (VStr "a"))))
+      check "the rule lets it be given to its own entity again" (idOnce (Just pid) k (Event 6 KCreate 11 pid (VStr "b")))
+      check "a new public id passes" (idOnce (Just pid) k (Event 6 KCreate 12 pid (VStr "c")))
+      check "with no primary key, everything passes" (idOnce Nothing k (Event 6 KCreate 12 pid (VStr "a"))))
 
   , ("history: each chunk is asked the cheapest question first, and the first no is the answer (with no files: askChunk)", do
       let i = makeId 1000000000 7
@@ -4041,6 +4087,73 @@ hosiTests be =
         removePathForcibly kdir
         checkEq ("run " ++ show n ++ ", events " ++ show evs) (forwardFacts backfillSchema evs) got
       closeKhanaRuntime rt)
+
+  , ("all that is kept, as one value (Fold.Kept, Impl/Hosi.lean's hosiS), says what the real one says: the facts of now, the entity each public id names, the writes refused", do
+      (_, clock) <- newClock nov11
+      let pk = "person/public-id"
+          cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey pk TString) }
+          pids = [ VStr (T.pack ("u" ++ show j)) | j <- [0 .. 4 :: Int] ]
+          fold1 k e = keptStep schema (Just pk) k (REvent e)
+          erasedId k i = Erase.member i (kErased k)
+      forM_ [1 .. 8 :: Int] $ \n -> withTmp $ \dir -> withHosiCfg cfg dir $ \h -> do
+        moves <- generate (vectorOf 24 genKeptMove)
+        let go k _ made [] = pure (k, made)
+            go k s made (mv : rest) = do
+              let live = filter (not . erasedId k) made
+                  pick j = live !! (j `mod` length live)
+              case mv of
+                KNew j age
+                  -- an erased entity's public id is not given again here: today's hosigraph lets it be, Design 3 does not
+                  -- (the next test)
+                  | Just (_, i) <- M.lookup p (kRegistry k), erasedId k i -> go k s made rest
+                  | otherwise -> do
+                      r <- try (write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt (fromIntegral age)))]) :: IO (Either HosiError WriteReport)
+                      case (r, idOnce (Just pk) k (Event s KCreate 0 pk p)) of
+                        (Right rep, True) -> do
+                          let i = wrTemps rep M.! 1
+                          go (foldl' fold1 k [Event s KCreate i pk p, Event (s + 1) KCreate i "person/age" (VInt (fromIntegral age))]) (s + 2) (made ++ [i]) rest
+                        (Left (WriteUniqueViolation _ _ _), False) -> go k s made rest
+                        (got, want) -> throwIO (userError ("run " ++ show n ++ ", " ++ show mv ++ ": the rule says " ++ show want ++ ", the real one " ++ show got))
+                  where p = pids !! (j `mod` length pids)
+                KAge j age | not (null live) -> do
+                  let i = pick j
+                  _ <- write h [Create (Id i) "person/age" (Lit (VInt (fromIntegral age)))]
+                  go (fold1 k (Event s KCreate i "person/age" (VInt (fromIntegral age)))) (s + 1) made rest
+                KTag j t | not (null live) -> do
+                  let i = pick j
+                      v = VStr (T.pack ("t" ++ show (t `mod` 3)))
+                      kind = if S.member (i, "person/tag", v) (nowFacts k) then KDelete else KCreate
+                  _ <- write h [(if kind == KDelete then Delete else Create) (Id i) "person/tag" (Lit v)]
+                  go (fold1 k (Event s kind i "person/tag" v)) (s + 1) made rest
+                KErase j | not (null live) -> do
+                  let i = pick j
+                  _ <- erase h [EraseIds [i]]
+                  go (keptStep schema (Just pk) k (RErase (Erase.fromIds [i]))) s made rest
+                _ -> go k s made rest
+        (k, made) <- go emptyKept 1 [] moves
+        got <- S.fromList . concat <$> forM made (\i -> do
+          ent <- getEntity h i
+          pure [ (i, a, v) | (a, vs) <- M.toList ent, v <- vs ])
+        checkEq ("run " ++ show n ++ ", the facts of now, after " ++ show moves) (nowFacts k) got
+        checkEq ("run " ++ show n ++ ", the public ids, after " ++ show moves) (map (resolveNow k) pids) =<< lookupPrimaryIds h pids
+        checkEq "verify clean" [] =<< verify h)
+
+  , ("today an erase gives the public id back, so it can name another entity after; Design 3's registry (Fold.Kept) would refuse that", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let pk = "person/public-id"
+          cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey pk TString) }
+          p = VStr "u_a"
+      withHosiCfg cfg dir $ \h -> do
+        r1 <- write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 1))]
+        let a = wrTemps r1 M.! 1
+        _ <- erase h [EraseIds [a]]
+        let k = keptOf schema (Just pk) [REvent (Event 1 KCreate a pk p), REvent (Event 2 KCreate a "person/age" (VInt 1)), RErase (Erase.fromIds [a])]
+        checkEq "both: the erased entity is named by no one" [resolveNow k p] =<< lookupPrimaryIds h [p]
+        r2 <- write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 2))]
+        let b = wrTemps r2 M.! 1
+        checkEq "today: the id names the new entity" [Just b] =<< lookupPrimaryIds h [p]
+        check "Design 3: the registry keeps it for the erased entity, and the rule refuses the new one" (not (idOnce (Just pk) k (Event 3 KCreate b pk p)))
+        checkEq "verify clean" [] =<< verify h)
 
   , ("two khanas are compared page by page: the differences are exact, whatever the page", withTmp $ \dir -> do
       rt <- newKhanaRuntime be
