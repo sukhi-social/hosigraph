@@ -41,6 +41,8 @@ module Hosigraph.Internal.Events
   , BackupDone(..), backupEvents
     -- * Finding them again
   , history, historyTrace, historyTraceAfter, LookupTrace(..), Probe(..)
+    -- ** The questions a lookup asks each chunk, with no file of their own
+  , Skip(..), ChunkQuestions(..), zoneSkip, askChunk, traceOf
     -- * For whoever folds the events into "now"
   , lastSeq, eventsAfter, eventsAfterEach, BackStage(..), eventsBackEach, tailBatches, resetTailTo
     -- * Reading newest first, a step at a time, while writes go on
@@ -57,7 +59,7 @@ import qualified Data.Aeson.Types as AT
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import           Data.IORef
-import           Data.List (isPrefixOf, nub, partition, sortOn)
+import           Data.List (isPrefixOf, nub, sortOn)
 import qualified Data.Map.Strict as M
 import           Data.Maybe (catMaybes, isJust)
 import           Data.Ord (Down(..))
@@ -963,33 +965,68 @@ historyTraceAfter between k i = (attempt (4 :: Int) between <* stampRead k [(KCr
       (_, Just (_ :: HosiError))   -> True
       _                            -> False
 
--- | 'historyTrace' for one fixed view of the world.
+-- | 'historyTrace' for one fixed view of the world.  Every chunk is asked ('askChunk'), the ones that may hold the id
+-- give their events, and the tail gives its own.  The questions that read a file are the only thing here that is not
+-- 'askChunk' and 'traceOf'.
 historyIn :: Events -> HosiId -> (Manifest, TailState, Erased) -> IO ([Event], LookupTrace)
 historyIn k i (mf, ts, erased) = do
-  let month = idMonth i
-      chunks = mfChunks mf
-      sameMonth = [ c | c <- chunks, ceMonth c == month ]
-      inRange   = [ c | c <- sameMonth, ceMinId c <= i, i <= ceMaxId c ]
-      erasedIn c = maybe False (Erase.member i) (M.lookup (ceName c) (erByChunk erased))
-      (gone, live) = partition erasedIn inRange
-  -- the filters next: a chunk that says \"certainly not\" is never opened
-  filters <- forM live $ \c -> (,) c <$> filterFor k c
-  let maybeHere = [ c | (c, f) <- filters, filterMayHave f i ]
-  probes <- forM maybeHere $ \c -> do
-    cr <- readerFor k c
-    r <- lookupInChunk cr i
-    pure (ceName c, r)
-  let fromChunks = concat [ es | (_, Star es) <- probes ]
+  let qs = ChunkQuestions
+        { qFilter = \c -> (`filterMayHave` i) <$> filterFor k c
+        , qProbe  = \c -> readerFor k c >>= (`lookupInChunk` i) }
+  asked <- forM (mfChunks mf) $ \c -> (,) c <$> askChunk qs (erByChunk erased) i c
+  let fromChunks = concat [ es | (_, Right (Star es)) <- asked ]
       fromTail   = M.findWithDefault [] i (tsById ts)
-      trace = LookupTrace
-        { ltMonth = month, ltChunks = length chunks
-        , ltSkippedByMonth = length chunks - length sameMonth
-        , ltSkippedByRange = length sameMonth - length inRange
-        , ltSkippedByErase = length gone
-        , ltSkippedByFilter = length live - length maybeHere
-        , ltProbed = [ (n, length <$> r) | (n, r) <- probes ]
-        , ltTailEvents = length fromTail }
-  pure (sortOn evSeq (fromChunks ++ fromTail), trace)
+  pure (sortOn evSeq (fromChunks ++ fromTail), traceOf i asked (length fromTail))
+
+-- | Why a chunk was not opened for an id.  The questions are asked in this order, the cheapest first, and the first
+-- \"no\" is the answer.  The first three need no file at all; the filter reads a small part of one.
+--
+-- The design document asks the erase record last (\"filter → MPHF → key → invalidation\"); here it is asked before
+-- the filter, because it is in memory (docs/design-notes.md, 9.1).  Asked last, it would be asked of the events the
+-- probe found, not of the chunk.
+data Skip
+  = OtherMonth   -- ^ zone map: the chunk is of another creation month than the id
+  | OutOfRange   -- ^ zone map: the right month, but the id is outside the chunk's [min, max]
+  | ErasedHere   -- ^ the chunk's erase record has this id
+  | Filtered     -- ^ the chunk's filter said \"certainly not\" (the MPHF is not asked)
+  deriving (Eq, Show)
+
+-- | The two questions that read a chunk's files.  A history passes the ones that read them; a test can pass its own,
+-- and see which were asked.
+data ChunkQuestions m = ChunkQuestions
+  { qFilter :: ChunkEntry -> m Bool              -- ^ may the chunk hold the id, by its filter (one with no filter: yes)
+  , qProbe  :: ChunkEntry -> m (Probe [Event])   -- ^ 「星かな？」: open the chunk, ask its MPHF, the fingerprint and the key
+  }
+
+-- | The questions that need no file: the zone map in the manifest, then the erase record in memory (the records by
+-- chunk name).  'Nothing' when the chunk may hold the id: its filter is next.
+zoneSkip :: M.Map String Erase.EraseSet -> HosiId -> ChunkEntry -> Maybe Skip
+zoneSkip erased i c
+  | ceMonth c /= idMonth i                                     = Just OtherMonth
+  | i < ceMinId c || ceMaxId c < i                             = Just OutOfRange
+  | maybe False (Erase.member i) (M.lookup (ceName c) erased) = Just ErasedHere
+  | otherwise                                                  = Nothing
+
+-- | Ask one chunk about an id: 'zoneSkip' first, then the filter, then the probe.  A chunk turned away by one question
+-- is not asked the next.
+askChunk :: Monad m => ChunkQuestions m -> M.Map String Erase.EraseSet -> HosiId -> ChunkEntry -> m (Either Skip (Probe [Event]))
+askChunk qs erased i c = case zoneSkip erased i c of
+  Just why -> pure (Left why)
+  Nothing  -> do
+    may <- qFilter qs c
+    if may then Right <$> qProbe qs c else pure (Left Filtered)
+
+-- | The 'LookupTrace' of a lookup: what each chunk answered, counted, and how many events the tail gave.
+traceOf :: HosiId -> [(ChunkEntry, Either Skip (Probe [Event]))] -> Int -> LookupTrace
+traceOf i asked nTail = LookupTrace
+  { ltMonth = idMonth i, ltChunks = length asked
+  , ltSkippedByMonth  = skipped OtherMonth
+  , ltSkippedByRange  = skipped OutOfRange
+  , ltSkippedByErase  = skipped ErasedHere
+  , ltSkippedByFilter = skipped Filtered
+  , ltProbed = [ (ceName c, length <$> p) | (c, Right p) <- asked ]
+  , ltTailEvents = nTail }
+  where skipped why = length [ () | (_, Left w) <- asked, w == why ]
 
 -- ---------------------------------------------------------------------------
 -- For whoever folds the events into "now"

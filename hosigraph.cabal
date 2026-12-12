@@ -62,6 +62,7 @@ library
     Hosigraph.Internal.Chunk
     Hosigraph.Internal.Erase
     Hosigraph.Internal.Events
+    Hosigraph.Internal.Fold
     Hosigraph.Internal.Khana
     Hosigraph.Lru
     Hosigraph.Internal.Khana.Dtlv

@@ -1522,6 +1522,7 @@ backfillSince h dir since each = do
     (do st <- newIORef (emptyBack, 0 :: Int, 0 :: Int, Coverage since [] [])
         E.eventsBackEach (hEvents h) since $ \bs -> do
           (b, nEv, nFacts, _) <- readIORef st
+          forM_ (backOrder b (E.bsEvents bs)) $ \why -> throwIO (Corrupt ("backfillSince: " ++ why))
           let (facts, b') = backStep (hSchema h) b (E.bsEvents bs)
               cov = Coverage since [ m | (m, 0) <- M.toAscList (E.bsLeft bs) ] [ m | (m, n) <- M.toAscList (E.bsLeft bs), n > 0 ]
               nEv' = nEv + length (E.bsEvents bs)
@@ -1703,6 +1704,7 @@ liveBackfillStep lb = E.withEventsLock (hEvents h) $ do
   case next of
     Nothing -> pure Nothing
     Just (evs, st1) -> do
+      forM_ (backOrder (lsBack st1) evs) $ \why -> throwIO (Corrupt ("liveBackfillStep: " ++ why))
       let (facts, b') = backStep (hSchema h) (lsBack st1) evs
       applyFacts 2000 (forReplay (hcLegacyReplay (hCfg h)) (lbKhana lb)) facts
       -- the facts held are counted in the khana: the writes folded in since put facts in, and took some out

@@ -42,6 +42,7 @@ import qualified Hosigraph as P
 import qualified Hosigraph.Migration as Migration
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Backfill
+import           Hosigraph.Internal.Fold (forwardFacts, forwardStep, Rec(..), Kept(..), emptyKept, keptStep, keptOf, visible, nowFacts, resolveNow, idOnce)
 import           Hosigraph.Internal.Bin
 import           Hosigraph.Internal.BinaryFuse
 import           Hosigraph.Internal.Chunk
@@ -49,7 +50,7 @@ import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pulled(..), Query(..), Term(..), clauseVars, parseQuery)
 import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
-import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
+import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
 import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
@@ -1059,19 +1060,8 @@ pad6 :: Int -> String
 pad6 n = let s = show n in replicate (6 - length s) '0' ++ s
 
 -- | Tests that need no khana at all.
--- | Folding forward, as the khana does: a Create puts a value in (and, for cardinality one, takes the old one out);
--- a Delete takes out that very value, if it is there.  In the backfill tests "t/many" is the one attribute of
--- cardinality many; "t/one" and "t/loose" (which the schema does not know) are cardinality one.
-forwardFacts :: [Event] -> S.Set Fact
-forwardFacts = foldl' forwardStep S.empty
-
-forwardStep :: S.Set Fact -> Event -> S.Set Fact
-forwardStep s e = case evKind e of
-  KCreate | a == "t/many" -> S.insert f s
-          | otherwise     -> S.insert f (S.filter (\(i', a', _) -> (i', a') /= (i, a)) s)
-  KDelete                 -> S.delete f s
-  where f@(i, a, _) = (evId e, evAttr e, evVal e)
-
+-- | Folding forward, as the khana does, is 'forwardFacts' ("Hosigraph.Internal.Fold").  In the backfill tests "t/many"
+-- is the one attribute of cardinality many; "t/one" and "t/loose" (which the schema does not know) are cardinality one.
 backfillSchema :: Schema
 backfillSchema = M.fromList [("t/one", attr TLong), ("t/many", many (attr TLong))]
 
@@ -1096,6 +1086,25 @@ genBackEvents = do
     a <- elements ["t/one", "t/many", "t/loose"]
     v <- VInt <$> choose (0, 2)             -- three values only, so that the same fact comes round again and again
     pure (Event (fromIntegral (s :: Int)) k i a v)
+
+-- | Records for 'Kept': the events of 'genBackEvents', some of them made into a public id given (@t/pid@) or an erase.
+genKeptRecs :: Gen [Rec]
+genKeptRecs = genBackEvents >>= mapM (\e -> frequency
+  [ (5, pure (REvent e))
+  , (2, (\p -> REvent e { evKind = KCreate, evAttr = "t/pid", evVal = VStr p }) <$> elements ["a", "b", "c"])
+  , (1, RErase . Erase.fromIds . pure <$> elements [10, 11, 12]) ])
+
+-- | What a host does, for the test of 'Kept' against the real thing: a new entity with a public id (one of a few, so
+-- they come round again) and an age; a new age; a tag put in or taken out; an erase.  The numbers pick among the
+-- entities that are not erased.
+data KeptMove = KNew Int Int | KAge Int Int | KTag Int Int | KErase Int deriving Show
+
+genKeptMove :: Gen KeptMove
+genKeptMove = frequency
+  [ (3, KNew <$> choose (0, 4) <*> choose (0, 99))
+  , (2, KAge <$> choose (0, 9) <*> choose (0, 99))
+  , (2, KTag <$> choose (0, 9) <*> choose (0, 2))
+  , (1, KErase <$> choose (0, 9)) ]
 
 readCacheTests :: [Test]
 readCacheTests =
@@ -1260,7 +1269,7 @@ pureTests =
       forAll genBackEvents $ \evs -> forAll (listOf (choose (1, 6))) $ \sizes ->
         let flat = concat (backSteps (splitBy sizes (reverse evs)))
         in conjoin [ length flat === S.size (S.fromList flat)       -- a fact is put in once, and never taken out: what a step gives is final
-                   , S.fromList flat === forwardFacts evs ])
+                   , S.fromList flat === forwardFacts backfillSchema evs ])
 
   , ("live backfill: writes folded forward between any two steps give, at every moment, a part of now, and at the end all of it (QuickCheck)", prop 3000 $
       forAll genBackEvents $ \evs -> forAll (choose (0, length evs)) $ \cut -> forAll (listOf (choose (1, 6))) $ \sizes ->
@@ -1272,7 +1281,7 @@ pureTests =
               run held b done ws sts = case (ws, sts) of
                 ([], [])       -> [(held, done)]
                 (w : ws', _) | odd (length ws + length sts) || null sts ->
-                  let held' = foldl' forwardStep held w
+                  let held' = foldl' (forwardStep backfillSchema) held w
                   in (held, done) : run held' (backForward backfillSchema b w) (done ++ w) ws' sts
                 (_, st : sts') ->
                   let (fs, b') = backStep backfillSchema b st
@@ -1280,9 +1289,9 @@ pureTests =
                 (_ : _, [])    -> error "not reached: the writes go first when no step is left"
               moments = run S.empty emptyBack past writes steps
               (final, _) = last moments
-          in conjoin ([ counterexample ("moment " ++ show n) (property (held `S.isSubsetOf` forwardFacts done))
+          in conjoin ([ counterexample ("moment " ++ show n) (property (held `S.isSubsetOf` forwardFacts backfillSchema done))
                       | (n, (held, done)) <- zip [0 :: Int ..] moments ]
-                      ++ [ final === forwardFacts evs ]))
+                      ++ [ final === forwardFacts backfillSchema evs ]))
 
   , ("backfill: an older event does not override a newer one; a Delete holds back the older Create; one that takes out nothing does nothing", do
       let e s k a v = Event s k 10 a (VInt v)
@@ -1301,6 +1310,91 @@ pureTests =
       -- cardinality many: each value goes by its own newest word
       checkEq "many" [[(10, many', VInt 2)], [(10, many', VInt 1)]]
         (backSteps [[e 4 KCreate many' 2, e 3 KDelete many' 3], [e 2 KCreate many' 1, e 1 KCreate many' 3]]))
+
+  , ("backfill: the events must come newest first, each step older than the one before; backOrder names the first that does not", do
+      let e s = Event s KCreate 10 "t/one" (VInt 1)
+          after b st = snd (backStep backfillSchema b st)
+      checkEq "in order" Nothing (backOrder emptyBack [e 5, e 3, e 2])
+      checkEq "nothing to read" Nothing (backOrder emptyBack [])
+      check "going up inside a step" (isJust (backOrder emptyBack [e 2, e 3]))
+      check "the same seq twice" (isJust (backOrder emptyBack [e 3, e 3]))
+      checkEq "the next step is older" Nothing (backOrder (after emptyBack [e 5, e 4]) [e 3, e 1])
+      check "the next step is newer" (isJust (backOrder (after emptyBack [e 5, e 4]) [e 6]))
+      check "the next step goes back into the one before" (isJust (backOrder (after emptyBack [e 5, e 3]) [e 4]))
+      check "an empty step forgets nothing" (isJust (backOrder (after (after emptyBack [e 5, e 3]) []) [e 4]))
+      -- writes folded in while the reading goes on are newer than all of it: they do not move how far back it has come
+      checkEq "backForward does not move it" Nothing
+        (backOrder (backForward backfillSchema (after emptyBack [e 5, e 3]) [e 9]) [e 2]))
+
+  , ("backfill: a reading newest first, in any steps, passes backOrder at every step (QuickCheck)", prop 1000 $
+      forAll genBackEvents $ \evs -> forAll (listOf (choose (1, 6))) $ \sizes ->
+        let go _ [] = property True
+            go b (st : sts) = case backOrder b st of
+              Just why -> counterexample why False
+              Nothing  -> go (snd (backStep backfillSchema b st)) sts
+        in go emptyBack (splitBy sizes (reverse evs)))
+
+  , ("all that is kept: the registry and the erased ids come out the same in whatever order the records are folded (Impl/Hosi.lean, hosiS_comm) (QuickCheck)", prop 2000 $
+      forAll genKeptRecs $ \recs -> forAll (shuffle recs) $ \shuffled ->
+        let a = keptOf backfillSchema (Just "t/pid") recs
+            b = keptOf backfillSchema (Just "t/pid") shuffled
+        in (kRegistry a, kErased a) === (kRegistry b, kErased b))
+
+  , ("all that is kept: what holds now is the fold of the events with the erased entities' left out (Impl/Erase.lean, query_correct) (QuickCheck)", prop 2000 $
+      forAll genKeptRecs $ \recs ->
+        let k = keptOf backfillSchema (Just "t/pid") recs
+            evs = [ e | REvent e <- recs ]
+        in nowFacts k === forwardFacts backfillSchema (visible (kErased k) evs))
+
+  , ("all that is kept: a public id goes to the entity it was given to first, and stays its own after a delete and after an erase (Design 3's registry)", do
+      let pid = "t/pid"
+          give s i p = REvent (Event s KCreate i pid (VStr p))
+          k = keptOf backfillSchema (Just pid)
+                [ give 1 10 "a", give 2 11 "a", give 3 11 "b", REvent (Event 4 KDelete 11 pid (VStr "b"))
+                , RErase (Erase.fromIds [10]) ]
+      checkEq "the first giving stays, the second is not in the registry" (Just (1, 10)) (M.lookup (VStr "a") (kRegistry k))
+      checkEq "a delete leaves it" (Just (3, 11)) (M.lookup (VStr "b") (kRegistry k))
+      checkEq "an erased entity is named by no one" Nothing (resolveNow k (VStr "a"))
+      checkEq "a deleted public id still names its entity" (Just 11) (resolveNow k (VStr "b"))
+      check "the rule refuses to give it to another entity, after the erase too" (not (idOnce (Just pid) k (Event 6 KCreate 12 pid (VStr "a"))))
+      check "the rule lets it be given to its own entity again" (idOnce (Just pid) k (Event 6 KCreate 11 pid (VStr "b")))
+      check "a new public id passes" (idOnce (Just pid) k (Event 6 KCreate 12 pid (VStr "c")))
+      check "with no primary key, everything passes" (idOnce Nothing k (Event 6 KCreate 12 pid (VStr "a"))))
+
+  , ("history: each chunk is asked the cheapest question first, and the first no is the answer (with no files: askChunk)", do
+      let i = makeId 1000000000 7
+          c = manifestChunk { ceMonth = idMonth i, ceMinId = i - 5, ceMaxId = i + 5 }
+          name = ceName c
+          star = Star [Event 1 KCreate i "t/one" (VInt 1)]
+          none = M.empty
+      seen <- newIORef []
+      let qs may found = Ev.ChunkQuestions
+            { Ev.qFilter = \ch -> modifyIORef seen (("filter " ++ ceName ch) :) >> pure may
+            , Ev.qProbe  = \ch -> modifyIORef seen (("probe " ++ ceName ch) :) >> pure found }
+          ask may found erased ch = do
+            writeIORef seen []
+            r <- Ev.askChunk (qs may found) erased i ch
+            asked <- reverse <$> readIORef seen
+            pure (r, asked)
+      checkEq "another month: no file is read" (Left Ev.OtherMonth, []) =<< ask True star none c { ceMonth = (1999, 1) }
+      checkEq "outside the id range: no file is read" (Left Ev.OutOfRange, []) =<< ask True star none c { ceMinId = i + 1 }
+      checkEq "erased in this chunk: no file is read, though the filter would say yes and the probe find it" (Left Ev.ErasedHere, [])
+        =<< ask True star (M.fromList [(name, Erase.fromIds [i])]) c
+      checkEq "erased in another chunk only: this one is asked as usual" (Right star, ["filter " ++ name, "probe " ++ name])
+        =<< ask True star (M.fromList [("another", Erase.fromIds [i])]) c
+      checkEq "the filter says no: the chunk is not opened" (Left Ev.Filtered, ["filter " ++ name]) =<< ask False star none c
+      checkEq "the filter says maybe: the probe answers" (Right NotStar, ["filter " ++ name, "probe " ++ name])
+        =<< ask True NotStar none c
+      -- what each chunk answered, counted as the LookupTrace counts it
+      let e1 = Event 1 KCreate i "t/one" (VInt 1)
+          e2 = Event 2 KCreate i "t/one" (VInt 2)
+          answers = [ (c { ceName = n }, r)
+                    | (n, r) <- [ ("a", Left Ev.OtherMonth), ("b", Left Ev.Filtered), ("c", Right (Star [e1, e2]))
+                                , ("d", Left Ev.OtherMonth), ("e", Right LookAlike), ("f", Left Ev.ErasedHere) ] ]
+          t = Ev.traceOf i answers 3
+      checkEq "the trace" ((6, 2, 0, 1, 1), [("c", Star 2), ("e", LookAlike)], 3)
+        ( (Ev.ltChunks t, Ev.ltSkippedByMonth t, Ev.ltSkippedByRange t, Ev.ltSkippedByErase t, Ev.ltSkippedByFilter t)
+        , Ev.ltProbed t, Ev.ltTailEvents t ))
 
   , ("mphf: any set of distinct keys maps onto [0,n) exactly once (QuickCheck)", prop 300 $
       forAll (resize 400 (listOf arbitrary)) $ \(ks0 :: [Word64]) ->
@@ -3979,6 +4073,87 @@ hosiTests be =
           Right (k, _)              -> closeKhana k >> throwIO (userError "the failing step should have stopped it")
         checkEq "the half-built khana is gone" False =<< doesPathExist (dir </> "bf")
         checkEq "the world is as it was" [] =<< verify h)
+
+  , ("the khana holds what the pure fold of the same events gives (Hosigraph.Internal.Fold, Spec.fold in the Lean spec)", withTmp $ \dir -> do
+      rt <- newKhanaRuntime be
+      forM_ [1 .. 25 :: Int] $ \n -> do
+        -- the attributes the schema knows only: the khana has no attribute "t/loose"
+        evs <- generate (filter ((/= "t/loose") . evAttr) <$> genBackEvents)
+        let kdir = dir </> ("k" ++ show n)
+        k <- openKhana rt be kdir backfillSchema
+        applyEvents k evs
+        got <- S.fromList . map (\d -> (dE d, dA d, dV d)) <$> khanaDatoms k
+        closeKhana k
+        removePathForcibly kdir
+        checkEq ("run " ++ show n ++ ", events " ++ show evs) (forwardFacts backfillSchema evs) got
+      closeKhanaRuntime rt)
+
+  , ("all that is kept, as one value (Fold.Kept, Impl/Hosi.lean's hosiS), says what the real one says: the facts of now, the entity each public id names, the writes refused", do
+      (_, clock) <- newClock nov11
+      let pk = "person/public-id"
+          cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey pk TString) }
+          pids = [ VStr (T.pack ("u" ++ show j)) | j <- [0 .. 4 :: Int] ]
+          fold1 k e = keptStep schema (Just pk) k (REvent e)
+          erasedId k i = Erase.member i (kErased k)
+      forM_ [1 .. 8 :: Int] $ \n -> withTmp $ \dir -> withHosiCfg cfg dir $ \h -> do
+        moves <- generate (vectorOf 24 genKeptMove)
+        let go k _ made [] = pure (k, made)
+            go k s made (mv : rest) = do
+              let live = filter (not . erasedId k) made
+                  pick j = live !! (j `mod` length live)
+              case mv of
+                KNew j age
+                  -- an erased entity's public id is not given again here: today's hosigraph lets it be, Design 3 does not
+                  -- (the next test)
+                  | Just (_, i) <- M.lookup p (kRegistry k), erasedId k i -> go k s made rest
+                  | otherwise -> do
+                      r <- try (write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt (fromIntegral age)))]) :: IO (Either HosiError WriteReport)
+                      case (r, idOnce (Just pk) k (Event s KCreate 0 pk p)) of
+                        (Right rep, True) -> do
+                          let i = wrTemps rep M.! 1
+                          go (foldl' fold1 k [Event s KCreate i pk p, Event (s + 1) KCreate i "person/age" (VInt (fromIntegral age))]) (s + 2) (made ++ [i]) rest
+                        (Left (WriteUniqueViolation _ _ _), False) -> go k s made rest
+                        (got, want) -> throwIO (userError ("run " ++ show n ++ ", " ++ show mv ++ ": the rule says " ++ show want ++ ", the real one " ++ show got))
+                  where p = pids !! (j `mod` length pids)
+                KAge j age | not (null live) -> do
+                  let i = pick j
+                  _ <- write h [Create (Id i) "person/age" (Lit (VInt (fromIntegral age)))]
+                  go (fold1 k (Event s KCreate i "person/age" (VInt (fromIntegral age)))) (s + 1) made rest
+                KTag j t | not (null live) -> do
+                  let i = pick j
+                      v = VStr (T.pack ("t" ++ show (t `mod` 3)))
+                      kind = if S.member (i, "person/tag", v) (nowFacts k) then KDelete else KCreate
+                  _ <- write h [(if kind == KDelete then Delete else Create) (Id i) "person/tag" (Lit v)]
+                  go (fold1 k (Event s kind i "person/tag" v)) (s + 1) made rest
+                KErase j | not (null live) -> do
+                  let i = pick j
+                  _ <- erase h [EraseIds [i]]
+                  go (keptStep schema (Just pk) k (RErase (Erase.fromIds [i]))) s made rest
+                _ -> go k s made rest
+        (k, made) <- go emptyKept 1 [] moves
+        got <- S.fromList . concat <$> forM made (\i -> do
+          ent <- getEntity h i
+          pure [ (i, a, v) | (a, vs) <- M.toList ent, v <- vs ])
+        checkEq ("run " ++ show n ++ ", the facts of now, after " ++ show moves) (nowFacts k) got
+        checkEq ("run " ++ show n ++ ", the public ids, after " ++ show moves) (map (resolveNow k) pids) =<< lookupPrimaryIds h pids
+        checkEq "verify clean" [] =<< verify h)
+
+  , ("today an erase gives the public id back, so it can name another entity after; Design 3's registry (Fold.Kept) would refuse that", withTmp $ \dir -> do
+      (_, clock) <- newClock nov11
+      let pk = "person/public-id"
+          cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey pk TString) }
+          p = VStr "u_a"
+      withHosiCfg cfg dir $ \h -> do
+        r1 <- write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 1))]
+        let a = wrTemps r1 M.! 1
+        _ <- erase h [EraseIds [a]]
+        let k = keptOf schema (Just pk) [REvent (Event 1 KCreate a pk p), REvent (Event 2 KCreate a "person/age" (VInt 1)), RErase (Erase.fromIds [a])]
+        checkEq "both: the erased entity is named by no one" [resolveNow k p] =<< lookupPrimaryIds h [p]
+        r2 <- write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 2))]
+        let b = wrTemps r2 M.! 1
+        checkEq "today: the id names the new entity" [Just b] =<< lookupPrimaryIds h [p]
+        check "Design 3: the registry keeps it for the erased entity, and the rule refuses the new one" (not (idOnce (Just pk) k (Event 3 KCreate b pk p)))
+        checkEq "verify clean" [] =<< verify h)
 
   , ("two khanas are compared page by page: the differences are exact, whatever the page", withTmp $ \dir -> do
       rt <- newKhanaRuntime be
