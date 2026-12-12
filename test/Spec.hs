@@ -42,6 +42,7 @@ import qualified Hosigraph as P
 import qualified Hosigraph.Migration as Migration
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Backfill
+import           Hosigraph.Internal.Fold (forwardFacts, forwardStep)
 import           Hosigraph.Internal.Bin
 import           Hosigraph.Internal.BinaryFuse
 import           Hosigraph.Internal.Chunk
@@ -49,7 +50,7 @@ import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pulled(..), Query(..), Term(..), clauseVars, parseQuery)
 import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
-import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
+import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
 import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
@@ -1059,19 +1060,8 @@ pad6 :: Int -> String
 pad6 n = let s = show n in replicate (6 - length s) '0' ++ s
 
 -- | Tests that need no khana at all.
--- | Folding forward, as the khana does: a Create puts a value in (and, for cardinality one, takes the old one out);
--- a Delete takes out that very value, if it is there.  In the backfill tests "t/many" is the one attribute of
--- cardinality many; "t/one" and "t/loose" (which the schema does not know) are cardinality one.
-forwardFacts :: [Event] -> S.Set Fact
-forwardFacts = foldl' forwardStep S.empty
-
-forwardStep :: S.Set Fact -> Event -> S.Set Fact
-forwardStep s e = case evKind e of
-  KCreate | a == "t/many" -> S.insert f s
-          | otherwise     -> S.insert f (S.filter (\(i', a', _) -> (i', a') /= (i, a)) s)
-  KDelete                 -> S.delete f s
-  where f@(i, a, _) = (evId e, evAttr e, evVal e)
-
+-- | Folding forward, as the khana does, is 'forwardFacts' ("Hosigraph.Internal.Fold").  In the backfill tests "t/many"
+-- is the one attribute of cardinality many; "t/one" and "t/loose" (which the schema does not know) are cardinality one.
 backfillSchema :: Schema
 backfillSchema = M.fromList [("t/one", attr TLong), ("t/many", many (attr TLong))]
 
@@ -1260,7 +1250,7 @@ pureTests =
       forAll genBackEvents $ \evs -> forAll (listOf (choose (1, 6))) $ \sizes ->
         let flat = concat (backSteps (splitBy sizes (reverse evs)))
         in conjoin [ length flat === S.size (S.fromList flat)       -- a fact is put in once, and never taken out: what a step gives is final
-                   , S.fromList flat === forwardFacts evs ])
+                   , S.fromList flat === forwardFacts backfillSchema evs ])
 
   , ("live backfill: writes folded forward between any two steps give, at every moment, a part of now, and at the end all of it (QuickCheck)", prop 3000 $
       forAll genBackEvents $ \evs -> forAll (choose (0, length evs)) $ \cut -> forAll (listOf (choose (1, 6))) $ \sizes ->
@@ -1272,7 +1262,7 @@ pureTests =
               run held b done ws sts = case (ws, sts) of
                 ([], [])       -> [(held, done)]
                 (w : ws', _) | odd (length ws + length sts) || null sts ->
-                  let held' = foldl' forwardStep held w
+                  let held' = foldl' (forwardStep backfillSchema) held w
                   in (held, done) : run held' (backForward backfillSchema b w) (done ++ w) ws' sts
                 (_, st : sts') ->
                   let (fs, b') = backStep backfillSchema b st
@@ -1280,9 +1270,9 @@ pureTests =
                 (_ : _, [])    -> error "not reached: the writes go first when no step is left"
               moments = run S.empty emptyBack past writes steps
               (final, _) = last moments
-          in conjoin ([ counterexample ("moment " ++ show n) (property (held `S.isSubsetOf` forwardFacts done))
+          in conjoin ([ counterexample ("moment " ++ show n) (property (held `S.isSubsetOf` forwardFacts backfillSchema done))
                       | (n, (held, done)) <- zip [0 :: Int ..] moments ]
-                      ++ [ final === forwardFacts evs ]))
+                      ++ [ final === forwardFacts backfillSchema evs ]))
 
   , ("backfill: an older event does not override a newer one; a Delete holds back the older Create; one that takes out nothing does nothing", do
       let e s k a v = Event s k 10 a (VInt v)
@@ -1301,6 +1291,29 @@ pureTests =
       -- cardinality many: each value goes by its own newest word
       checkEq "many" [[(10, many', VInt 2)], [(10, many', VInt 1)]]
         (backSteps [[e 4 KCreate many' 2, e 3 KDelete many' 3], [e 2 KCreate many' 1, e 1 KCreate many' 3]]))
+
+  , ("backfill: the events must come newest first, each step older than the one before; backOrder names the first that does not", do
+      let e s = Event s KCreate 10 "t/one" (VInt 1)
+          after b st = snd (backStep backfillSchema b st)
+      checkEq "in order" Nothing (backOrder emptyBack [e 5, e 3, e 2])
+      checkEq "nothing to read" Nothing (backOrder emptyBack [])
+      check "going up inside a step" (isJust (backOrder emptyBack [e 2, e 3]))
+      check "the same seq twice" (isJust (backOrder emptyBack [e 3, e 3]))
+      checkEq "the next step is older" Nothing (backOrder (after emptyBack [e 5, e 4]) [e 3, e 1])
+      check "the next step is newer" (isJust (backOrder (after emptyBack [e 5, e 4]) [e 6]))
+      check "the next step goes back into the one before" (isJust (backOrder (after emptyBack [e 5, e 3]) [e 4]))
+      check "an empty step forgets nothing" (isJust (backOrder (after (after emptyBack [e 5, e 3]) []) [e 4]))
+      -- writes folded in while the reading goes on are newer than all of it: they do not move how far back it has come
+      checkEq "backForward does not move it" Nothing
+        (backOrder (backForward backfillSchema (after emptyBack [e 5, e 3]) [e 9]) [e 2]))
+
+  , ("backfill: a reading newest first, in any steps, passes backOrder at every step (QuickCheck)", prop 1000 $
+      forAll genBackEvents $ \evs -> forAll (listOf (choose (1, 6))) $ \sizes ->
+        let go _ [] = property True
+            go b (st : sts) = case backOrder b st of
+              Just why -> counterexample why False
+              Nothing  -> go (snd (backStep backfillSchema b st)) sts
+        in go emptyBack (splitBy sizes (reverse evs)))
 
   , ("mphf: any set of distinct keys maps onto [0,n) exactly once (QuickCheck)", prop 300 $
       forAll (resize 400 (listOf arbitrary)) $ \(ks0 :: [Word64]) ->
@@ -3979,6 +3992,20 @@ hosiTests be =
           Right (k, _)              -> closeKhana k >> throwIO (userError "the failing step should have stopped it")
         checkEq "the half-built khana is gone" False =<< doesPathExist (dir </> "bf")
         checkEq "the world is as it was" [] =<< verify h)
+
+  , ("the khana holds what the pure fold of the same events gives (Hosigraph.Internal.Fold, Spec.fold in the Lean spec)", withTmp $ \dir -> do
+      rt <- newKhanaRuntime be
+      forM_ [1 .. 25 :: Int] $ \n -> do
+        -- the attributes the schema knows only: the khana has no attribute "t/loose"
+        evs <- generate (filter ((/= "t/loose") . evAttr) <$> genBackEvents)
+        let kdir = dir </> ("k" ++ show n)
+        k <- openKhana rt be kdir backfillSchema
+        applyEvents k evs
+        got <- S.fromList . map (\d -> (dE d, dA d, dV d)) <$> khanaDatoms k
+        closeKhana k
+        removePathForcibly kdir
+        checkEq ("run " ++ show n ++ ", events " ++ show evs) (forwardFacts backfillSchema evs) got
+      closeKhanaRuntime rt)
 
   , ("two khanas are compared page by page: the differences are exact, whatever the page", withTmp $ \dir -> do
       rt <- newKhanaRuntime be
