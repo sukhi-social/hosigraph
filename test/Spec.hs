@@ -1315,6 +1315,41 @@ pureTests =
               Nothing  -> go (snd (backStep backfillSchema b st)) sts
         in go emptyBack (splitBy sizes (reverse evs)))
 
+  , ("history: each chunk is asked the cheapest question first, and the first no is the answer (with no files: askChunk)", do
+      let i = makeId 1000000000 7
+          c = manifestChunk { ceMonth = idMonth i, ceMinId = i - 5, ceMaxId = i + 5 }
+          name = ceName c
+          star = Star [Event 1 KCreate i "t/one" (VInt 1)]
+          none = M.empty
+      seen <- newIORef []
+      let qs may found = Ev.ChunkQuestions
+            { Ev.qFilter = \ch -> modifyIORef seen (("filter " ++ ceName ch) :) >> pure may
+            , Ev.qProbe  = \ch -> modifyIORef seen (("probe " ++ ceName ch) :) >> pure found }
+          ask may found erased ch = do
+            writeIORef seen []
+            r <- Ev.askChunk (qs may found) erased i ch
+            asked <- reverse <$> readIORef seen
+            pure (r, asked)
+      checkEq "another month: no file is read" (Left Ev.OtherMonth, []) =<< ask True star none c { ceMonth = (1999, 1) }
+      checkEq "outside the id range: no file is read" (Left Ev.OutOfRange, []) =<< ask True star none c { ceMinId = i + 1 }
+      checkEq "erased in this chunk: no file is read, though the filter would say yes and the probe find it" (Left Ev.ErasedHere, [])
+        =<< ask True star (M.fromList [(name, Erase.fromIds [i])]) c
+      checkEq "erased in another chunk only: this one is asked as usual" (Right star, ["filter " ++ name, "probe " ++ name])
+        =<< ask True star (M.fromList [("another", Erase.fromIds [i])]) c
+      checkEq "the filter says no: the chunk is not opened" (Left Ev.Filtered, ["filter " ++ name]) =<< ask False star none c
+      checkEq "the filter says maybe: the probe answers" (Right NotStar, ["filter " ++ name, "probe " ++ name])
+        =<< ask True NotStar none c
+      -- what each chunk answered, counted as the LookupTrace counts it
+      let e1 = Event 1 KCreate i "t/one" (VInt 1)
+          e2 = Event 2 KCreate i "t/one" (VInt 2)
+          answers = [ (c { ceName = n }, r)
+                    | (n, r) <- [ ("a", Left Ev.OtherMonth), ("b", Left Ev.Filtered), ("c", Right (Star [e1, e2]))
+                                , ("d", Left Ev.OtherMonth), ("e", Right LookAlike), ("f", Left Ev.ErasedHere) ] ]
+          t = Ev.traceOf i answers 3
+      checkEq "the trace" ((6, 2, 0, 1, 1), [("c", Star 2), ("e", LookAlike)], 3)
+        ( (Ev.ltChunks t, Ev.ltSkippedByMonth t, Ev.ltSkippedByRange t, Ev.ltSkippedByErase t, Ev.ltSkippedByFilter t)
+        , Ev.ltProbed t, Ev.ltTailEvents t ))
+
   , ("mphf: any set of distinct keys maps onto [0,n) exactly once (QuickCheck)", prop 300 $
       forAll (resize 400 (listOf arbitrary)) $ \(ks0 :: [Word64]) ->
         let ks = S.toList (S.fromList ks0)
