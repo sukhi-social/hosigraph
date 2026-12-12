@@ -525,10 +525,10 @@ end
 
 defmodule Ecto.Hosi.Fake.Datalog do
   @moduledoc false
-  # A small Datalog evaluator over `{e, attr, v}` facts: patterns, predicates, `not-join`, `or-join`,
+  # A small Datalog evaluator over `{e, attr, v}` facts: patterns, predicates, `not`, `not-join`, `or-join`,
   # rule calls (recursive ones to a fixed point), and the inputs scalar / coll / rules.
 
-  @special ["not-join", "or-join", "or", "and"]
+  @special ["not", "not-join", "or-join", "or", "and"]
 
   def run(%{q: text} = req, facts) do
     inputs = Map.get(req, :inputs, [])
@@ -625,6 +625,10 @@ defmodule Ecto.Hosi.Fake.Datalog do
   defp eval_clause([[{:symbol, op} | args]], b, _ctx) do
     [x, y] = Enum.map(args, &value(&1, b))
     if predicate(op, x, y), do: [b], else: []
+  end
+
+  defp eval_clause([{:symbol, "not"} | clauses], b, ctx) do
+    if eval_clauses(clauses, [b], ctx) == [], do: [b], else: []
   end
 
   defp eval_clause([{:symbol, "not-join"}, vars, clauses | more], b, ctx) do

@@ -17,7 +17,7 @@ defmodule Ecto.Hosi.Hybrid do
   # `Repo.datalog/1`
   # when that matters.
 
-  alias Ecto.Hosi.{Backend, Eval, Model, Reader, Store, Types}
+  alias Ecto.Hosi.{Backend, Eval, Model, PublicId, Reader, Store, Types}
 
   @cmp_text %{==: "=", !=: "not=", <: "<", <=: "<=", >: ">", >=: ">="}
   @flip %{==: :==, !=: :!=, <: :>, <=: :>=, >: :<, >=: :<=}
@@ -126,6 +126,7 @@ defmodule Ecto.Hosi.Hybrid do
       params: params,
       span: length(bindings),
       views: attrs_of,
+      meta: meta,
       model: meta.model,
       negated: false
     }
@@ -218,7 +219,7 @@ defmodule Ecto.Hosi.Hybrid do
 
   defp push({:is_nil, _, [f]}, st) do
     {:field, ix, field} = classify(f, st)
-    {["(not-join [?e#{ix}] [?e#{ix} #{Model.kw(attr(ix, field, st))} _])"], st}
+    {["(not [?e#{ix} #{Model.kw(attr(ix, field, st))} _])"], st}
   end
 
   defp push({:in, _, [l, r]}, st) do
@@ -254,12 +255,21 @@ defmodule Ecto.Hosi.Hybrid do
   defp push(other, _st), do: throw({:no_push, other})
 
   # the field is one of the values
+  # (a public id is bound on its attribute: see `Ecto.Hosi.Reader`)
+  defp one_of(ix, :id, values, %{negated: false} = st) do
+    if Backend.public_ids?(st.meta) do
+      texts = Enum.map(values, fn [:"hosi/ref", text] -> text end)
+      {var, st} = input(:coll, texts, st)
+      {["[?e#{ix} #{Model.kw(PublicId.attr())} #{var}]"], st}
+    else
+      {var, st} = input(:coll, values, st)
+      {["[(= ?e#{ix} #{var})]"], st}
+    end
+  end
+
   defp one_of(ix, f, values, %{negated: false} = st) do
     {var, st} = input(:coll, values, st)
-
-    if f == :id,
-      do: {["[(= ?e#{ix} #{var})]"], st},
-      else: {["[?e#{ix} #{Model.kw(attr(ix, f, st))} #{var}]"], st}
+    {["[?e#{ix} #{Model.kw(attr(ix, f, st))} #{var}]"], st}
   end
 
   # (too long to write into the query: it is only checked here, after the read)
@@ -307,6 +317,17 @@ defmodule Ecto.Hosi.Hybrid do
   end
 
   defp field_vs_value(_op, _ix, _f, nil, _st), do: throw({:no_push, :nil_value})
+
+  defp field_vs_value(:==, ix, :id, v, %{negated: false} = st) do
+    if Backend.public_ids?(st.meta) do
+      [:"hosi/ref", text] = Store.id_out(v)
+      {var, st} = input(:scalar, text, st)
+      {["[?e#{ix} #{Model.kw(PublicId.attr())} #{var}]"], st}
+    else
+      {var, st} = input(:scalar, Store.id_out(v), st)
+      {["[(= ?e#{ix} #{var})]"], st}
+    end
+  end
 
   defp field_vs_value(op, ix, f, v, st) do
     {lv, clauses, st} = field_var(ix, f, st)
