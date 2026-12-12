@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## ecto_hosi 0.3.3 (2026-12-12)
 
-* **ecto_hosi reads less for three common queries** (public ids; `ecto_hosi` only). `id == x` and `id in xs` among other conditions bind the id attribute (in joins too), so the query starts from those records instead of comparing every record of the view. Ordered by `id` with a `limit`, whether an integer id from before exists is read from the store's greatest id, not by looking for one among all matches; a store that holds any such id orders in Elixir. `is_nil` is a `not`, not a `not-join`. On a store of 27,185 notes (dtlv), the id list with one more condition takes 9 ms, not 2.5 s, a join of boosts and notes by 40 ids 15 ms, not 4 s, and the local public page's `is_nil` 0.3 s, not 1.7 s.
+Only `ecto_hosi` changes; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.3`.
+
+* **ecto_hosi reads less for three common queries** (public ids). `id == x` and `id in xs` among other conditions bind the id attribute (in joins too), so the query starts from those records instead of comparing every record of the view. Ordered by `id` with a `limit`, whether an integer id from before exists is read from the store's greatest id, not by looking for one among all matches; a store that holds any such id orders in Elixir. `is_nil` is a `not`, not a `not-join`. On a store of 27,185 notes (dtlv), the id list with one more condition takes 9 ms, not 2.5 s, a join of boosts and notes by 40 ids 15 ms, not 4 s, and the local public page's `is_nil` 0.3 s, not 1.7 s.
 
 ## ecto_hosi 0.3.2 (2026-12-12)
 
