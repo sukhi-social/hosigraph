@@ -88,7 +88,7 @@ defmodule Ecto.Hosi.Explain do
   defp window_note,
     do:
       "Datalog orders the ids and keeps the offset and limit, and only those records are read; " <>
-        "if an integer id from before matches (the first request), or the engine refuses " <>
+        "if the store holds an integer id from before (the first request), or the engine refuses " <>
         "these, every match is found and ordered here"
 
   defp hybrid(plan, query) do

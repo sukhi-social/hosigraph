@@ -229,7 +229,7 @@ defmodule Ecto.Hosi.Reader do
         case {direct_ids(expr, params),
               window(meta, view, expr, params, query, keys, fields, excluded)} do
           {{:ok, ids}, _} -> {:ids, ids}
-          {:error, {:ok, short, page}} -> {:window, [short, page]}
+          {:error, {:ok, newest, page}} -> {:window, [newest, page]}
           {:error, :error} -> {:datalog, request(meta, view, expr, params)}
         end
 
@@ -250,7 +250,7 @@ defmodule Ecto.Hosi.Reader do
 
     window =
       case direct == :error and window(meta, view, expr, params, query, keys, fields, excluded) do
-        {:ok, short, page} -> window_ids(meta, short, page)
+        {:ok, newest, page} -> window_ids(meta, newest, page)
         _ -> :error
       end
 
@@ -352,9 +352,11 @@ defmodule Ecto.Hosi.Reader do
 
   # With UUIDv7 ids, their text sorts as they do, so Datalog can order them and keep the window
   # (`:order-by`, `:offset`, `:limit`): no more than the window comes back. That is for a query
-  # ordered by id alone, with a limit, and nothing to check on the records. `{:ok, short, page}`:
-  # the window, and whether the same `where` matches an integer id from before, whose decimal text
-  # sorts otherwise (it is shorter than a UUID's 36 characters).
+  # ordered by id alone, with a limit, and nothing to check on the records. `{:ok, newest, page}`:
+  # the window, and the greatest id text of the store. An integer id from before sorts otherwise,
+  # and its decimal text starts with 1 to 9, above any UUIDv7 (which starts with 0): a greatest
+  # text that starts with 0 says there is none. That is one step in the index; asking whether the
+  # same `where` matches one reads every match.
   defp window(meta, view, expr, params, query, keys, fields, excluded) do
     limit = int(query.limit, params)
     offset = int(query.offset, params) || 0
@@ -363,21 +365,34 @@ defmodule Ecto.Hosi.Reader do
          excluded == [] and Enum.all?(keys, fn {_, f} -> f == :id end) and is_integer(limit) and
          limit > 0 and is_integer(offset) and offset >= 0 do
       dir = with [{:desc, :id} | _] <- keys, do: :desc, else: (_ -> :asc)
-      short = request(meta, view, expr, params, ["[(count ?id) ?n] [(< ?n 36)]"], ":limit 1")
+      newest = %{
+        q:
+          "[:find ?id :in $ :where [?e #{Model.kw(PublicId.attr())} ?id] " <>
+            ":order-by [?id :desc] :limit 1]",
+        inputs: []
+      }
+
       page = ":order-by [?id #{inspect(dir)}] :limit #{limit} :offset #{offset}"
-      {:ok, short, request(meta, view, expr, params, [], page)}
+      {:ok, newest, request(meta, view, expr, params, [], page)}
     else
       :error
     end
   end
 
-  # Both are asked in one call, so they see one snapshot: a write between them could make an
-  # integer id match that the window has already left out. When an integer id matches, or the
-  # engine refuses this Datalog, the ids are ordered here as before.
-  defp window_ids(meta, short, page) do
-    case Backend.query_all(meta, [short, page]) do
-      {:ok, [[], rows]} -> {:ok, Enum.map(rows, fn [id] -> PublicId.read!(id) end)}
-      _ -> :error
+  # Both are asked in one call, so they see one snapshot: a write between them could add an
+  # integer id that the window has already left out. When the store may hold one, or the engine
+  # refuses this Datalog, the ids are ordered here as before.
+  defp window_ids(meta, newest, page) do
+    case Backend.query_all(meta, [newest, page]) do
+      {:ok, [greatest, rows]} ->
+        case greatest do
+          [["0" <> _]] -> {:ok, Enum.map(rows, fn [id] -> PublicId.read!(id) end)}
+          [] -> {:ok, []}
+          _ -> :error
+        end
+
+      _ ->
+        :error
     end
   end
 
@@ -511,7 +526,8 @@ defmodule Ecto.Hosi.Reader do
 
   defp comp({:is_nil, _, [f]}, st) do
     {:field, field} = classify(f, st.params)
-    {["(not-join [?e] [?e #{Model.kw(nil_field!(field))} _])"], st}
+    # (`not` says the same as `not-join [?e]` here, and Datalevin plans it far better)
+    {["(not [?e #{Model.kw(nil_field!(field))} _])"], st}
   end
 
   defp comp({:in, _, [l, r]}, st) do
@@ -561,19 +577,40 @@ defmodule Ecto.Hosi.Reader do
     {["[?e #{Model.kw(f)} #{var}]"], st}
   end
 
+  # `id == x` with other conditions: see one_of/3
+  defp field_vs_value(:==, :id, v, %{negated: false} = st) do
+    if Backend.public_ids?(st.meta) do
+      {var, st} = input(:scalar, public_text(st, v), st)
+      {["[?e #{Model.kw(PublicId.attr())} #{var}]"], st}
+    else
+      {var, st} = input(:scalar, store(st, :id, v), st)
+      {["[(= ?e #{var})]"], st}
+    end
+  end
+
   defp field_vs_value(op, f, v, st) do
     {lv, clauses, st} = field_var(f, st)
     {var, st} = input(:scalar, store(st, f, v), st)
     {clauses ++ ["[(#{@cmp_text[op]} #{lv} #{var})]"], st}
   end
 
+  # A public id is a value of an attribute, and binding it there starts from its index. `(= ?e ?p)`
+  # instead reads every record of the view and compares each with the list.
+  defp one_of(:id, values, %{negated: false} = st) do
+    if Backend.public_ids?(st.meta) do
+      texts = Enum.map(values, fn [:"hosi/ref", text] -> text end)
+      {var, st} = input(:coll, texts, st)
+      {["[?e #{Model.kw(PublicId.attr())} #{var}]"], st}
+    else
+      {var, st} = input(:coll, values, st)
+      {["[(= ?e #{var})]"], st}
+    end
+  end
+
   # the field is one of the values
   defp one_of(f, values, %{negated: false} = st) do
     {var, st} = input(:coll, values, st)
-
-    if f == :id,
-      do: {["[(= ?e #{var})]"], st},
-      else: {["[?e #{Model.kw(f)} #{var}]"], st}
+    {["[?e #{Model.kw(f)} #{var}]"], st}
   end
 
   defp one_of(f, values, st) do
@@ -615,6 +652,11 @@ defmodule Ecto.Hosi.Reader do
   end
 
   defp store(st, f, v), do: Store.out(st.model, f, v)
+
+  defp public_text(st, v) do
+    [:"hosi/ref", text] = store(st, :id, v)
+    text
+  end
 
   defp field_var(:id, st), do: {"?e", [], st}
 

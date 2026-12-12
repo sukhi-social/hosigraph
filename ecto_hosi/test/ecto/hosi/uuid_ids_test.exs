@@ -95,7 +95,7 @@ defmodule Ecto.Hosi.UuidIdsTest do
     # one call, so both see one snapshot
     if real?() do
       assert Enum.any?(Slow.asked(), fn texts ->
-               match?([_, _], texts) and Enum.any?(texts, &(&1 =~ "(count ?id)")) and
+               match?([_, _], texts) and Enum.any?(texts, &(&1 =~ ":order-by [?id :desc] :limit 1]")) and
                  Enum.any?(texts, &(&1 =~ ":order-by"))
              end)
     end
@@ -110,14 +110,63 @@ defmodule Ecto.Hosi.UuidIdsTest do
     plan = Repo.explain(from n in UNote, order_by: [desc: n.id], limit: 2)
 
     if real?() do
-      assert [%{q: short}, %{q: page}] = plan.datalog
-      assert short =~ "[(< ?n 36)]"
+      assert [%{q: newest}, %{q: page}] = plan.datalog
+      assert newest =~ ":order-by [?id :desc] :limit 1]"
       assert page =~ ":order-by [?id :desc] :limit 2 :offset 0]"
       assert Enum.any?(plan.elixir, &(&1 =~ "Datalog orders the ids"))
       assert plan.warnings == []
     else
       assert [%{q: q}] = plan.datalog
       refute q =~ ":order-by"
+    end
+  end
+
+  test "ids among other conditions are bound on the id attribute, and is_nil is a not" do
+    ada = person!("ada")
+    at = DateTime.utc_now()
+
+    [a, b, _c] =
+      for c <- ~w(a b c), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    among = from n in UNote, where: n.id in ^[a.id, b.id] and n.content != "a", select: n.content
+    assert Repo.all(among) == ["b"]
+    one = from n in UNote, where: n.id == ^a.id and n.content == "a", select: n.content
+    assert Repo.all(one) == ["a"]
+
+    # (the stand-in has no public ids, so it keeps the old clause)
+    if real?() do
+      for query <- [among, one] do
+        assert [%{q: q}] = Repo.explain(query).datalog
+        assert q =~ "[?e :ecto-hosi/id ?p0]"
+        refute q =~ "(= ?e"
+      end
+    end
+
+    assert [%{q: q}] = Repo.explain(from n in UNote, where: is_nil(n.content)).datalog
+    assert q =~ "(not [?e :content _])"
+  end
+
+  test "a join binds ids among its conditions on the id attribute too" do
+    ada = person!("ada")
+    at = DateTime.utc_now()
+
+    [a, b] =
+      for c <- ~w(a b), do: Repo.insert!(%UNote{author_id: ada.id, content: c, published_at: at})
+
+    joined =
+      from n in UNote,
+        join: p in UPerson,
+        on: p.id == n.author_id,
+        where: n.id in ^[a.id, b.id] and p.id == ^ada.id,
+        order_by: n.id,
+        select: n.content
+
+    assert Repo.all(joined) == ["a", "b"]
+
+    if real?() do
+      assert [%{q: q} | _] = Repo.explain(joined).datalog
+      assert q =~ ":ecto-hosi/id ?p"
+      refute q =~ "(= ?e"
     end
   end
 
