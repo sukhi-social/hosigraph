@@ -447,7 +447,14 @@ sealNow k = do
   -- a seal that swapped its manifest in and then failed to empty the tail leaves those events in the tail: they are in
   -- chunks already, so they are not copied again (as 'openEvents' and 'backPlan' leave them out, by seq)
   let evs = [ e | e <- tailEvents ts, evSeq e > mfSealedSeq mf ]
-  if null evs then pure Nothing else do
+  if null evs
+    then do
+      -- nothing new to seal; if the tail still holds only sealed events, finish emptying it now
+      unless (null (tailEvents ts)) $ do
+        resetTail (xTail k) []
+        writeIORef (xTailSt k) emptyTailState
+      pure Nothing
+    else do
     let groups = M.toList (M.map reverse (M.fromListWith (++) [ ((evKind e, idMonth (evId e)), [e]) | e <- reverse evs ]))
     entries <- forM (zip [mfNextChunk mf ..] groups) $ \(n, ((kind, month), es)) -> do
       let name = chunkName n kind month
