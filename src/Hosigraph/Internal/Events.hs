@@ -68,6 +68,7 @@ import           Data.Word
 import           System.Directory
 import           System.FilePath (addTrailingPathSeparator, takeDirectory, (</>))
 
+import           Hosigraph.Internal.Bin (build)
 import           Hosigraph.Internal.BinaryFuse (BinaryFuse)
 import           Hosigraph.Internal.Chunk
 import qualified Hosigraph.Internal.Erase as Erase
@@ -1088,9 +1089,12 @@ readGroup k erased after g = do
   where
     -- a world sealed before 'sealNow' skipped the events it had sealed already may hold one event in two chunks; the
     -- copies are the same event, side by side once sorted, and are read once.  Two different events with one seq stay.
-    once (a : b : rest) | a == b = once (b : rest)
+    -- "The same" is by their bytes, not by '==': 0.0 and -0.0 are equal but different events, and NaN is not equal to
+    -- its own copy.
+    once (a : b : rest) | sameBytes a b = once (b : rest)
     once (a : rest)              = a : once rest
     once []                      = []
+    sameBytes a b = evSeq a == evSeq b && build (putEvent a) == build (putEvent b)
 
 -- | One step of 'eventsBackEach'.
 data BackStage = BackStage
