@@ -1121,7 +1121,9 @@ backPlan k since = do
   mf <- readIORef (xManifest k)
   batches <- tailBatches k
   lastS <- lastSeq k
-  let allTail  = [ e | b <- batches, e <- b ]
+  -- a tail that a seal already copied into chunks (the seal swapped the manifest in, then failed to empty the tail) is
+  -- left out here as 'openEvents' leaves it out, by seq: the chunks have those events, and one reading takes each once
+  let allTail  = [ e | b <- batches, not (null b), evSeq (last b) > mfSealedSeq mf, e <- b ]
       inScope  = [ c | c <- mfChunks mf, ceMonth c >= since ]
       tailEvs  = sortOn (Down . evSeq) [ e | e <- allTail, idMonth (evId e) >= since ]
       left0    = M.unionWith (+) (M.fromListWith (+) [ (ceMonth c, 1) | c <- inScope ])
