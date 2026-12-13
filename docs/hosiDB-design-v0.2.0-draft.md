@@ -118,6 +118,7 @@ Delete is a freeze and keeps the history. To remove data for real, use the separ
 
 - **Invalidation record**: the system does not change the chunk. It adds "the ranges of removed IDs" and "a bitmap of single IDs" in a sidecar. The record holds only IDs, no content. A range suits a bulk job such as "everything of this user". A bitmap suits single deletes.
 - **Read order**: filter → MPHF → key check → invalidation check. Until the cleaning run, the filter and the MPHF still react to a removed key, but the last check rejects it.
+  The prototype asks the invalidation record earlier, right after the zone map: zone map → invalidation check → filter → MPHF → key check. The record is in memory, so a removed ID is turned away with no file read. The answer is the same. Asked first, the record is asked of the chunk (does this chunk hold a removed ID?); asked last, it would be asked of the events the key check found. See [design-notes](design-notes.md), 9.1.
 - **Cleaning (GC)**: it rewrites only the chunks that overlap an invalidated range. The unit is kind × month, so the touched area is small. It writes the new chunk and the manifest, swaps them, and then drops the old ones. It also builds the filter and the MPHF again, only for the rewritten chunks.
 - **When you want removal at once**: there is a way to run the cleaning by hand, now.
 - **Note on S3**: if bucket versioning is on, old versions stay. The Erase is complete only after the old versions are deleted.
