@@ -443,9 +443,11 @@ seal k = withEventsLock k (sealNow k)
 sealNow :: Events -> IO (Maybe SealReport)
 sealNow k = do
   ts <- readIORef (xTailSt k)
-  let evs = tailEvents ts
+  mf <- readIORef (xManifest k)
+  -- a seal that swapped its manifest in and then failed to empty the tail leaves those events in the tail: they are in
+  -- chunks already, so they are not copied again (as 'openEvents' and 'backPlan' leave them out, by seq)
+  let evs = [ e | e <- tailEvents ts, evSeq e > mfSealedSeq mf ]
   if null evs then pure Nothing else do
-    mf <- readIORef (xManifest k)
     let groups = M.toList (M.map reverse (M.fromListWith (++) [ ((evKind e, idMonth (evId e)), [e]) | e <- reverse evs ]))
     entries <- forM (zip [mfNextChunk mf ..] groups) $ \(n, ((kind, month), es)) -> do
       let name = chunkName n kind month
@@ -1075,7 +1077,13 @@ readGroup k erased after g = do
           Nothing -> const False
           Just s  -> (`Erase.member` s)
     filter (\e -> evSeq e > after && not (goneHere (evId e))) <$> readChunkEvents cr
-  pure (sortOn evSeq (concat evs))
+  pure (once (sortOn evSeq (concat evs)))
+  where
+    -- a world sealed before 'sealNow' skipped the events it had sealed already may hold one event in two chunks; the
+    -- copies are the same event, side by side once sorted, and are read once.  Two different events with one seq stay.
+    once (a : b : rest) | a == b = once (b : rest)
+    once (a : rest)              = a : once rest
+    once []                      = []
 
 -- | One step of 'eventsBackEach'.
 data BackStage = BackStage
