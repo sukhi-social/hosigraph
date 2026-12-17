@@ -15,23 +15,30 @@ Nothing here is used by the Haskell library or khana-rkt yet. IO, the store on d
 | Core/Store.lean | hosi/core/store.sara | Store (empty, absorb, read), absorbAll, build, direct, chunks (Merge) |
 | Core/Kept.lean | hosi/core/kept.sara | Kept (log, st, folded), init, write, writeUncertain, catchUp, caughtUp?, inv? |
 | Core/Lattice.lean | hosi/core/lattice.sara | catchUpFrom, idem? |
+| (none) | hosi/core/tree3.sara | A balanced (AVL) tree keyed by three Ints: tput, tget?, tpairs, ofSorted, and unionWith (merge two trees, combining equal keys) |
 | Spec/Basic.lean | hosi/spec/basic.sara | Card, Schema, Op, idAttr |
 | Spec/Khana.lean | hosi/spec/khana.sara | step, fold (the reference for correctness) |
 | Impl/Event.lean | hosi/impl/event.sara | Ev (DoOp, Erase), record (seq, Ev), opsOf, stampFrom, seqs? |
-| Impl/Khana.lean | hosi/impl/khana.sara | Lww (max of Cell), cellOf, lwwS, holds?, khanaS |
+| Impl/Khana.lean | hosi/impl/khana.sara | Lww (max of Cell), cellOf, lwwS, holds? (slotMax), khanaS |
 | Impl/Erase.lean | hosi/impl/erase.sara | Ids (union), erasedS, visible, query? |
 | Impl/Registry.lean | hosi/impl/registry.sara | pick, First, firstOf, regS, registryS |
 | Impl/Hosi.lean | hosi/impl/hosi.sara | hosiS, idOnce, Hosi (kept, next), writeH, uncertainH, recover, ready?, answer?, resolve? |
 | Impl/Lattice.lean | hosi/impl/lattice.sara | recoverFrom |
 | Impl/Merge.lean | hosi/impl/merge.sara | oneValued, worldA, worldB (a conflict example) |
 
-The Lean functions Lww, Ids and First get a type name in sara (`type Lww := …`) and are kept as a list of only the entries that differ from the default.
-Equality ignores the order of that list (lwwEq?, idsEq?, firstEq?, and sameSet? in hosi/check.sara).
+The Lean functions Lww, Ids and First are kept as a tree (core/tree3.sara) of only the entries that differ from the default:
+`Tree (Int | Int)` for Lww (key: entity, attribute, create seq) and for First (key: public id), and `Tree ()` for Ids (key: entity).
+They have no type name of their own, because in stage0 `type Lww := Tree …` would make a new, unrelated type.
+Joining two of them (Lww: max, First: pick, Ids: union) is `unionWith`: row by row when one side is much smaller, otherwise a linear merge and one balanced build.
+Equality does not depend on the shape of the tree (lwwEq?, idsEq?, firstEq?, and sameSet? in hosi/check.sara).
+A lookup or a put is O(log n), so folding n events is O(n log n) (131,072 events: about 1 s).
 
 ## Tests
 
 - hosi/tests/core.sara: run_append, pair_run, foldl_eq, Kept's Inv, catchUp, catchUpFrom 0, absorbing again breaks under addition, cover, grows
 - hosi/tests/hosi.sara: answers, lww_correct, idOnce refuses / lets the same entity through, writeUncertain then recover, recover_from_start, rebuild_cover, resolves, snapshot, merge laws, collide
+
+- hosi/tests/tree.sara: tree shape and order (ascending, descending, scrambled), replace, slotMax against a plain scan, join (row by row, linear, and the dispatcher), First (pick's three cases) and Ids (union, visible, equality) against list answers
 
 Every entry is `Up ()` when it holds.
 

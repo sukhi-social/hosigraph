@@ -56,7 +56,7 @@ opOnly := _ -> (n | o) |-> o;
 
 (* answers: 店への問い合わせ = 消した実体を除いたイベントの Spec.fold *)
 answers : u'() +| d'();
-answers := ( m1.1 -> map keyOf -> keep (answer? sch m1)
+answers := ( m1.1 -> rows -> map keyOf -> keep (answer? sch m1)
            | log1 -> opsOf -> visible (log1 -> run erasedS) -> map opOnly -> fold sch ) -> sameSet?;
 
 (* lww_correct: 事実のイベントだけを畳んだ Lww の成り立つ事実 = Spec.fold *)
@@ -106,11 +106,11 @@ snapshot := (h1 -> logOf | ((5 | 1 | 9) -> cr | h1) -> w -> logOf) -> (a | b) |-
 };
 
 (* merge: 合わせ方は入れ替えても、組み方を変えても、二度でも同じ *)
-xa : Lww;
+xa : Tree (Int | Int);
 xa := log1 -> splitAt 3 -> (a | b) |-> a -> run khanaS;
-xb : Lww;
+xb : Tree (Int | Int);
 xb := log1 -> splitAt 3 -> (a | b) |-> b -> splitAt 3 -> (c | d) |-> c -> run khanaS;
-xc : Lww;
+xc : Tree (Int | Int);
 xc := log1 -> splitAt 6 -> (a | b) |-> b -> run khanaS;
 
 mergeLaws : u'() +| d'();

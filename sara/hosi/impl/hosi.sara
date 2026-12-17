@@ -17,7 +17,7 @@ use hosi.impl.erase;
 use hosi.impl.registry;
 
 (* hosiS の値: khana、台帳、消した ID *)
-type HosiM := (Lww | (First | Int*));
+type HosiM := (Tree (Int | Int) | (Tree (Int | Int) | Tree ()));
 
 (* hosigraph が持つものすべて: 一つの要約 *)
 hosiS : Summary (Int | Ev) HosiM;

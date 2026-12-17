@@ -4,40 +4,48 @@
    問い合わせは、まず消した集まりを見て、それから khana を見る(query)。
    消した実体の事実は、khana に残っていても見えない。 *)
 use hosi.core.summary;
+use hosi.core.tree3;
 use hosi.spec.basic;
 use hosi.impl.event;
 use hosi.impl.khana;
 
-addId : (Int | Int*) => Int*;
-addId := _ -> (x | xs) |-> x -> in xs? -> { Up |-> xs ; Down |-> (x | xs) -> (:) };
+(* Ids は、型としては Tree ()。鍵は (実体 | 0 | 0)、値は ()。
+   (stage0 では type Ids := Tree () と書くと別の型になるので、別名は置かない) *)
+
+(* 実体 e を消したか *)
+hasId? : Int => Tree () => u'() +| d'();
+hasId? e := _ -> tget (e | 0 | 0)?;
+
+keepUnit : (() | ()) => ();
+keepUnit := _ -> (a | b) |-> a;
 
 (* 和集合 *)
-union : (Int* | Int*) => Int*;
-union := _ -> (x | y) |-> y -> fold_left x addId;
+union : (Tree () | Tree ()) => Tree ();
+union := unionWith keepUnit;
 
-erasedOf : (Int | Ev) => Int*;
-erasedOf := _ -> (n | ev) |-> ev -> { DoOp |-> <> ; Erase(x) |-> <x> };
+erasedOf : (Int | Ev) => Tree ();
+erasedOf := _ -> (n | ev) |-> ev -> { DoOp |-> tip ; Erase(x) |-> tip -> tput (x | 0 | 0) () };
 
-erasedS : Summary (Int | Ev) Int*;
-erasedS := (<> | union | erasedOf) -> Summary.Summary;
+erasedS : Summary (Int | Ev) (Tree ());
+erasedS := (tip | union | erasedOf) -> Summary.Summary;
 
 (* 消した実体のイベントを除く(Lean の visible) *)
-seen : Int* => (Int | Op) => u'(Int | Op) +| d'();
-seen xs := _ -> r |-> r.2 -> eidOf -> in xs? -> { Up |-> () -> inD ; Down |-> r -> inU };
+seen : Tree () => (Int | Op) => u'(Int | Op) +| d'();
+seen xs := _ -> r |-> r.2 -> eidOf -> e |-> xs -> hasId e? -> { Up |-> () -> inD ; Down |-> r -> inU };
 
-visible : Int* => [(Int | Op)* => (Int | Op)*];
+visible : Tree () => [(Int | Op)* => (Int | Op)*];
 visible xs := _ -> keep (seen xs);
 
 (* 問い合わせ: 消した集まりが先、それから khana(Lean の query) *)
-query? : Schema => Lww => Int* => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
-query? s khana erased := _ -> k |-> k.1 -> in erased? -> { Up |-> k -> inD ; Down |-> k -> holds? s khana };
+query? : Schema => Tree (Int | Int) => Tree () => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
+query? s khana erased := _ -> k |-> erased -> hasId k.1? -> { Up |-> k -> inD ; Down |-> k -> holds? s khana };
 
-(* 集まりとして等しいか *)
-notIn : Int* => Int => u'() +| d'();
-notIn ys := _ -> x |-> x -> in ys? -> { Up |-> () -> inD ; Down |-> () -> inU };
+(* 集まりとして等しいか。鍵の順の (鍵 | ()) を、片方ずつ、もう片方で引く *)
+notIn : Tree () => ((Int | Int | Int) | ()) => u'() +| d'();
+notIn ys := _ -> row |-> ys -> tget row.1? -> { Up |-> () -> inD ; Down |-> () -> inU };
 
-idsEq? : (Int* | Int*) => u'() +| d'();
-idsEq? := _ -> (x | y) |-> x -> find (notIn y)? -> {
+idsEq? : (Tree () | Tree ()) => u'() +| d'();
+idsEq? := _ -> (x | y) |-> x -> tpairs -> find (notIn y)? -> {
   Up |-> () -> inD ;
-  Down |-> y -> find (notIn x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+  Down |-> y -> tpairs -> find (notIn x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
 };
