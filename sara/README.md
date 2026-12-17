@@ -27,7 +27,7 @@ Nothing here is used by the Haskell library or khana-rkt yet. IO, the store on d
 | Impl/Merge.lean | hosi/impl/merge.sara | oneValued, worldA, worldB (a conflict example) |
 
 The Lean functions Lww, Ids and First are kept as a tree (core/tree3.sara) of only the entries that differ from the default:
-`Tree (Int | Int)` for Lww (key: entity, attribute, create seq) and for First (key: public id), and `Tree ()` for Ids (key: entity).
+`Tree (Int | Int)` for Lww (key: entity, attribute, value; the cell holds the sequence numbers) and for First (key: public id), and `Tree ()` for Ids (key: entity).
 They have no type name of their own, because in stage0 `type Lww := Tree …` would make a new, unrelated type.
 Joining two of them (Lww: max, First: pick, Ids: union) is `unionWith`: row by row when one side is much smaller, otherwise a linear merge and one balanced build.
 Equality does not depend on the shape of the tree (lwwEq?, idsEq?, firstEq?, and sameSet? in hosi/check.sara).
@@ -35,8 +35,8 @@ A lookup or a put is O(log n), so folding n events is O(n log n) (131,072 events
 
 ## Tests
 
-- hosi/tests/core.sara: run_append, pair_run, foldl_eq, Kept's Inv, catchUp, catchUpFrom 0, absorbing again breaks under addition, cover, grows
-- hosi/tests/hosi.sara: answers, lww_correct, idOnce refuses / lets the same entity through, writeUncertain then recover, recover_from_start, rebuild_cover, resolves, snapshot, merge laws, collide
+- hosi/tests/core.sara: run_append, pair_run, foldl_eq, Kept's Inv, a negative folded is refused, catchUp, catchUpFrom 0, absorbing again breaks under addition, cover, grows
+- hosi/tests/hosi.sara: answers, lww_correct, idOnce refuses / lets the same entity through, writeUncertain then recover, Ready needs next ≥ 1, recover_from_start, rebuild_cover, resolves, snapshot, merge laws, collide
 
 - hosi/tests/tree.sara: tree shape and order (ascending, descending, scrambled), replace, slotMax against a plain scan, join (row by row, linear, and the dispatcher), First (pick's three cases) and Ids (union, visible, equality) against list answers
 

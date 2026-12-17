@@ -1,7 +1,7 @@
 (* hosi.core.kept: Core/Kept.lean を写したもの。
 
    持っている記録の列 log と、そのうち頭の folded 個を吸った st。
-   Inv: folded は log の長さ以下で、read st = run (log の頭 folded 個)。
+   Inv: folded は 0 以上 log の長さ以下で(Lean では Nat)、read st = run (log の頭 folded 個)。
    CaughtUp: folded = log の長さ。 *)
 use hosi.core.summary;
 use hosi.core.store;
@@ -30,5 +30,6 @@ caughtUp? := _ -> { Kept(log | st | n) |-> { (n = (log -> length))? -> () -> inU
 (* Inv を調べる。M の等しさは、外から eq で渡す *)
 inv? : Summary E M => Store E M T => ((M | M) => u'() +| d'()) => [Kept E T => u'() +| d'()];
 inv? s v eq := _ -> { Kept(log | st | n) |->
-  { (n > (log -> length))? -> () -> inD ;
+  { (n < 0)? -> () -> inD ;
+    (n > (log -> length))? -> () -> inD ;
     else -> (st -> readOf v | log -> take n -> run s) -> eq } };

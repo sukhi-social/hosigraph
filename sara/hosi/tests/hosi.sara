@@ -86,6 +86,13 @@ recovered := h2 -> recover v -> ready? hosiS v hosiEq?;
 sameAsWrite : u'() +| d'();
 sameAsWrite := ( h2 -> recover v -> readH v | ((1 | 1 | 502) -> cr | (4 | 1 | 503) -> cr) -> (b | c) |-> <b, c> -> fold_left h1 w -> readH v ) -> hosiEq?;
 
+(* Inv の 1 ≤ next: 空の記録でも、next = 0 なら Ready ではない。next = 1 なら Ready(init_ready) *)
+zeroNext : u'() +| d'();
+zeroNext := (v -> init | 0) -> Hosi.Hosi -> ready? hosiS v hosiEq? -> {
+  Up |-> () -> inD ;
+  Down |-> v -> hosiInit -> ready? hosiS v hosiEq?
+};
+
 (* recover_from_start: 0 から吸い直しても Ready で、同じ店(Idem) *)
 fromStart : u'() +| d'();
 fromStart := h1 -> recoverFrom v 0 -> ready? hosiS v hosiEq?;
@@ -130,4 +137,4 @@ collide := (worldA -> run lwwS | worldB -> run lwwS) -> join -> facts oneValued 
   { ((x -> length | n1 | n2) = (2 | 1 | 1))? -> () -> inU ; else -> () -> inD };
 
 main := ( answers | lwwCorrect | refuse | again | notCaught | stillInv | recovered | sameAsWrite
-        | fromStart | cover | resolves | snapshot | mergeLaws | collide );
+        | zeroNext | fromStart | cover | resolves | snapshot | mergeLaws | collide );

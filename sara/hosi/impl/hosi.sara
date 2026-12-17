@@ -51,7 +51,10 @@ keptOf := _ -> { Hosi(k | n) |-> k };
 readH : Store (Int | Ev) M T => [Hosi T => M];
 readH v := _ -> { Hosi(k | n) |-> k -> { Kept(log | st | f) |-> st -> readOf v } };
 
-(* 書く(Lean の Write)。決まりを店で調べ、通れば次の seq で記録して吸う(上)。通らなければ、そのまま(下) *)
+(* 書く(Lean の Write)。決まりを店で調べ、通れば次の seq で記録して吸う(上)。通らなければ、そのまま(下)
+   前提: h は Ready(追いついている)。uncertainH のあとは、先に recover する。
+   追いついていないまま書くと、folded が log の頭と合わなくなり Inv が崩れる。
+   Lean も同じで、write_ready は Ready のときだけ Inv を保つと言う *)
 writeH : Store (Int | Ev) M T => ((M | Ev) => u'() +| d'()) => Ev => [Hosi T => u'(Hosi T) +| d'(Hosi T)];
 writeH v rule ev := _ -> h |-> h -> { Hosi(k | n) |-> (h -> readH v | ev) -> rule -> {
   Up |-> (k -> write v (n | ev) | n + 1) -> Hosi.Hosi -> inU ;
@@ -66,12 +69,12 @@ uncertainH ev := _ -> { Hosi(k | n) |-> (k -> writeUncertain (n | ev) | n + 1) -
 recover : Store (Int | Ev) M T => [Hosi T => Hosi T];
 recover v := _ -> { Hosi(k | n) |-> (k -> catchUp v | n) -> Hosi.Hosi };
 
-(* Ready: Inv かつ追いついている。Inv は Kept の Inv と、seq の決まり *)
+(* Ready: Inv かつ追いついている。Inv は Kept の Inv と、seq の決まりと、1 ≤ next *)
 ready? : Summary (Int | Ev) M => Store (Int | Ev) M T => ((M | M) => u'() +| d'()) => [Hosi T => u'() +| d'()];
-ready? s v eq := _ -> { Hosi(k | n) |-> k -> inv? s v eq -> {
+ready? s v eq := _ -> { Hosi(k | n) |-> { (n < 1)? -> () -> inD ; else -> k -> inv? s v eq -> {
   Up |-> k -> caughtUp? -> { Up |-> k -> { Kept(log | st | f) |-> log -> seqs? n } ; Down |-> () -> inD } ;
   Down |-> () -> inD
-} };
+} } };
 
 (* hosiS の値の等しさ *)
 hosiEq? : (HosiM | HosiM) => u'() +| d'();

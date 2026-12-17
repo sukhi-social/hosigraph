@@ -52,6 +52,10 @@ k := v -> init -> write v 3 -> write v 7 -> writeUncertain 9 -> writeUncertain 2
 keptInv : u'() +| d'();
 keptInv := k -> inv? maxS v eqI;
 
+(* folded は Lean では Nat。負の folded は Inv を満たさない *)
+negFolded : u'() +| d'();
+negFolded := (<> | v -> emptyOf | 0 - 1) -> Kept.Kept -> inv? maxS v eqI -> { Up |-> () -> inD ; Down |-> () -> inU };
+
 (* catchUp_inv、catchUp_caughtUp、read_now: 追いつけば、店は記録全部の要約 *)
 caught : u'() +| d'();
 caught := k -> catchUp v -> c |-> c -> caughtUp? -> {
@@ -75,4 +79,4 @@ cover := (<<1, 5>, <9>, <5, 2>, <9, 1>> -> chunks v (times maxS) | xs ++ ys -> r
 grows : u'() +| d'();
 grows := xs ++ ys -> grows? xs -> { Up |-> ys -> grows? xs -> { Up |-> () -> inD ; Down |-> () -> inU } ; Down |-> () -> inD };
 
-main := ( runAppend | pairRun | foldlEq | keptInv | caught | fromZero | notIdem | cover | grows );
+main := ( runAppend | pairRun | foldlEq | keptInv | negFolded | caught | fromZero | notIdem | cover | grows );
