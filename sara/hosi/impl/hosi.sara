@@ -1,0 +1,93 @@
+(* hosi.impl.hosi: Impl/Hosi.lean を写したもの。組み立て。
+
+   記録の列(P1)            impl.event、core.history
+   ビューを一つの店に(P2)  core.store: khana × 台帳 × 消した ID を、一つの要約 hosiS に
+   その間の folded         core.kept
+   決まり(rule)は店を見てから、記録に足す
+
+   M は (Lww | (First | Ids))。khana、台帳、消した ID の順。 *)
+use hosi.core.summary;
+use hosi.core.store;
+use hosi.core.history;
+use hosi.core.kept;
+use hosi.spec.basic;
+use hosi.impl.event;
+use hosi.impl.khana;
+use hosi.impl.erase;
+use hosi.impl.registry;
+
+(* hosiS の値: khana、台帳、消した ID *)
+type HosiM := (Lww | (First | Int*));
+
+(* hosigraph が持つものすべて: 一つの要約 *)
+hosiS : Summary (Int | Ev) HosiM;
+hosiS := khanaS -> pair (registryS -> pair erasedS);
+
+(* 決まり idOnce: 公開 ID を名乗る create は、その ID がまだ誰にも結ばれていないか、同じ実体に結ばれているときだけ *)
+idOnce : (HosiM | Ev) => u'() +| d'();
+idOnce := _ -> (m | ev) |-> ev -> {
+  DoOp(o) |-> o -> {
+    Create(e | a | p) |-> {
+      (a = idAttr)? -> (m.2).1 -> firstAt p? -> {
+        Up(si) |-> { (si.2 = e)? -> () -> inU ; else -> () -> inD } ;
+        Down |-> () -> inU
+      } ;
+      else -> () -> inU
+    } ;
+    Delete |-> () -> inU
+  } ;
+  Erase |-> () -> inU
+};
+
+type Hosi T := Hosi ( kept: Kept (Int | Ev) T | next: Int );
+
+hosiInit : Store (Int | Ev) M T => Hosi T;
+hosiInit v := (v -> init | 1) -> Hosi.Hosi;
+
+keptOf : Hosi T => Kept (Int | Ev) T;
+keptOf := _ -> { Hosi(k | n) |-> k };
+
+(* 店を読む *)
+readH : Store (Int | Ev) M T => [Hosi T => M];
+readH v := _ -> { Hosi(k | n) |-> k -> { Kept(log | st | f) |-> st -> readOf v } };
+
+(* 書く(Lean の Write)。決まりを店で調べ、通れば次の seq で記録して吸う(上)。通らなければ、そのまま(下) *)
+writeH : Store (Int | Ev) M T => ((M | Ev) => u'() +| d'()) => Ev => [Hosi T => u'(Hosi T) +| d'(Hosi T)];
+writeH v rule ev := _ -> h |-> h -> { Hosi(k | n) |-> (h -> readH v | ev) -> rule -> {
+  Up |-> (k -> write v (n | ev) | n + 1) -> Hosi.Hosi -> inU ;
+  Down |-> h -> inD
+} };
+
+(* 書いたが、吸えたか分からない(Lean の writeUncertain) *)
+uncertainH : Ev => [Hosi T => Hosi T];
+uncertainH ev := _ -> { Hosi(k | n) |-> (k -> writeUncertain (n | ev) | n + 1) -> Hosi.Hosi };
+
+(* 吸っていない分を吸う。記録は変えない(Lean の recover) *)
+recover : Store (Int | Ev) M T => [Hosi T => Hosi T];
+recover v := _ -> { Hosi(k | n) |-> (k -> catchUp v | n) -> Hosi.Hosi };
+
+(* Ready: Inv かつ追いついている。Inv は Kept の Inv と、seq の決まり *)
+ready? : Summary (Int | Ev) M => Store (Int | Ev) M T => ((M | M) => u'() +| d'()) => [Hosi T => u'() +| d'()];
+ready? s v eq := _ -> { Hosi(k | n) |-> k -> inv? s v eq -> {
+  Up |-> k -> caughtUp? -> { Up |-> k -> { Kept(log | st | f) |-> log -> seqs? n } ; Down |-> () -> inD } ;
+  Down |-> () -> inD
+} };
+
+(* hosiS の値の等しさ *)
+hosiEq? : (HosiM | HosiM) => u'() +| d'();
+hosiEq? := _ -> (x | y) |-> (x.1 | y.1) -> lwwEq? -> {
+  Up |-> ((x.2).1 | (y.2).1) -> firstEq? -> { Up |-> ((x.2).2 | (y.2).2) -> idsEq? ; Down |-> () -> inD } ;
+  Down |-> () -> inD
+};
+
+(* 問い合わせ(Lean の answers の左辺): 消した ID、それから khana *)
+answer? : Schema => HosiM => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
+answer? s m := _ -> query? s m.1 (m.2).2;
+
+(* 公開 ID を引く(Lean の resolves の左辺) *)
+resolve? : HosiM => [Int => u'Int +| d'()];
+resolve? m := _ -> p |-> (m.2).1 -> firstAt p? -> { Up(si) |-> si.2 -> inU ; Down |-> () -> inD };
+
+(* 記録の列 *)
+logOf : Hosi T => (Int | Ev)*;
+logOf := _ -> { Hosi(k | n) |-> k -> { Kept(log | st | f) |-> log } };

@@ -1,0 +1,13 @@
+(* hosi.impl.lattice: Impl/Lattice.lean を写したもの。
+
+   Lww(max)、Ids(和集合)、First(pick)は、どれも二度かけても変わらない(Idem)。
+   だから hosiS も Idem で、もう吸った所から吸い直しても(recoverFrom)、
+   重なったかたまりから作り直しても(rebuild_cover)、同じ店になる。 *)
+use hosi.core.store;
+use hosi.core.kept;
+use hosi.core.lattice;
+use hosi.impl.hosi;
+
+(* j から吸い直す(Lean の recoverFrom)。j = 0 なら、全部をもう一度 *)
+recoverFrom : Store (Int | Ev) M T => Int => [Hosi T => Hosi T];
+recoverFrom v j := _ -> { Hosi(k | n) |-> (k -> catchUpFrom v j | n) -> Hosi.Hosi };

@@ -1,0 +1,10 @@
+(* hosi.check: テストで使う、集まりとしての等しさ。順番と重なりは見ない *)
+
+missingIn : A* => A => u'() +| d'();
+missingIn ys := _ -> x |-> x -> in ys? -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+sameSet? : (A* | A*) => u'() +| d'();
+sameSet? := _ -> (x | y) |-> x -> find (missingIn y)? -> {
+  Up |-> () -> inD ;
+  Down |-> y -> find (missingIn x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+};

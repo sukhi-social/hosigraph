@@ -1,0 +1,34 @@
+(* hosi.core.kept: Core/Kept.lean を写したもの。
+
+   持っている記録の列 log と、そのうち頭の folded 個を吸った st。
+   Inv: folded は log の長さ以下で、read st = run (log の頭 folded 個)。
+   CaughtUp: folded = log の長さ。 *)
+use hosi.core.summary;
+use hosi.core.store;
+use hosi.core.history;
+
+type Kept E T := Kept ( log: E* | st: T | folded: Int );
+
+init : Store E M T => Kept E T;
+init v := (<> | v -> emptyOf | 0) -> Kept.Kept;
+
+(* 書いて、すぐ吸う *)
+write : Store E M T => E => [Kept E T => Kept E T];
+write v e := _ -> { Kept(log | st | n) |-> (log ++ <e> | (st | e) -> absorb1 v | n + 1) -> Kept.Kept };
+
+(* 書いたが、吸えたか分からない(落ちた、途中で切れた) *)
+writeUncertain : E => [Kept E T => Kept E T];
+writeUncertain e := _ -> { Kept(log | st | n) |-> (log ++ <e> | st | n) -> Kept.Kept };
+
+(* まだ吸っていない分を吸う *)
+catchUp : Store E M T => [Kept E T => Kept E T];
+catchUp v := _ -> { Kept(log | st | n) |-> (log | log -> skip n -> absorbAll v st | log -> length) -> Kept.Kept };
+
+caughtUp? : Kept E T => u'() +| d'();
+caughtUp? := _ -> { Kept(log | st | n) |-> { (n = (log -> length))? -> () -> inU ; else -> () -> inD } };
+
+(* Inv を調べる。M の等しさは、外から eq で渡す *)
+inv? : Summary E M => Store E M T => ((M | M) => u'() +| d'()) => [Kept E T => u'() +| d'()];
+inv? s v eq := _ -> { Kept(log | st | n) |->
+  { (n > (log -> length))? -> () -> inD ;
+    else -> (st -> readOf v | log -> take n -> run s) -> eq } };

@@ -1,0 +1,78 @@
+(* Core の定理を、小さな要約で確かめる。どの成分も Up () なら合っている。
+   出力: main = (Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up ()) *)
+use hosi.core.summary;
+use hosi.core.store;
+use hosi.core.history;
+use hosi.core.kept;
+use hosi.core.lattice;
+
+(* 足し算と、大きいほう(Idem で Comm) *)
+addS : Summary Int Int;
+addS := (0 | fn [ (a | b) |-> a + b ] | fn [ x |-> x ]) -> Summary.Summary;
+
+maxS : Summary Int Int;
+maxS := (0 | fn [ (a | b) |-> { (a > b)? -> a ; else -> b } ] | fn [ x |-> x ]) -> Summary.Summary;
+
+eqI : (Int | Int) => u'() +| d'();
+eqI := _ -> (a | b) |-> { (a = b)? -> () -> inU ; else -> () -> inD };
+
+eqP : ((Int | Int) | (Int | Int)) => u'() +| d'();
+eqP := _ -> (a | b) |-> { (a = b)? -> () -> inU ; else -> () -> inD };
+
+xs : Int*;
+xs := <3, 1, 4>;
+ys : Int*;
+ys := <1, 5, 9, 2>;
+
+(* run_append: run (xs ++ ys) = run xs * run ys *)
+runAppend : u'() +| d'();
+runAppend := (xs ++ ys -> run addS | (xs -> run addS | ys -> run addS) -> times addS) -> eqI;
+
+(* pair_run: 並べた要約の run は、それぞれの run を並べたもの *)
+pairRun : u'() +| d'();
+pairRun := (xs -> run (addS -> pair maxS) | (xs -> run addS | xs -> run maxS)) -> eqP;
+
+(* foldl_eq: 畳み込みは ofStep の run を、初めの状態に当てたもの *)
+st : (Int | Int) => Int;
+st := _ -> (s | e) |-> s * 10 + e;
+
+stepL : (Int | Int) => Int;
+stepL := _ -> (e | s) |-> (s | e) -> st;
+
+foldlEq : u'() +| d'();
+foldlEq := (xs -> fold_left 7 stepL | 7 -> (xs -> run (st -> ofStep))) -> eqI;
+
+v : Store Int Int Int;
+v := maxS -> direct;
+
+k : Kept Int Int;
+k := v -> init -> write v 3 -> write v 7 -> writeUncertain 9 -> writeUncertain 2;
+
+(* write_inv、writeUncertain_inv: 書いても、吸えたか分からなくても Inv *)
+keptInv : u'() +| d'();
+keptInv := k -> inv? maxS v eqI;
+
+(* catchUp_inv、catchUp_caughtUp、read_now: 追いつけば、店は記録全部の要約 *)
+caught : u'() +| d'();
+caught := k -> catchUp v -> c |-> c -> caughtUp? -> {
+  Up |-> (c -> { Kept(log | s | n) |-> s } | k -> { Kept(log | s | n) |-> log } -> run maxS) -> eqI ;
+  Down |-> () -> inD
+};
+
+(* catchUpFrom_zero: Idem なら、0 から吸い直しても Inv *)
+fromZero : u'() +| d'();
+fromZero := k -> catchUp v -> catchUpFrom v 0 -> inv? maxS v eqI;
+
+(* 足し算は Idem でないので、吸い直すと Inv が崩れる(catchUpFrom に Idem が要る理由) *)
+notIdem : u'() +| d'();
+notIdem := addS -> direct -> va |-> va -> init -> write va 3 -> write va 4 -> catchUpFrom va 0 -> inv? addS va eqI -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+(* Merge.chunks と cover: 重なったかたまりでも、max なら全部の要約 *)
+cover : u'() +| d'();
+cover := (<<1, 5>, <9>, <5, 2>, <9, 1>> -> chunks v (times maxS) | xs ++ ys -> run maxS) -> eqI;
+
+(* Grows: 後ろに足すだけ *)
+grows : u'() +| d'();
+grows := xs ++ ys -> grows? xs -> { Up |-> ys -> grows? xs -> { Up |-> () -> inD ; Down |-> () -> inU } ; Down |-> () -> inD };
+
+main := ( runAppend | pairRun | foldlEq | keptInv | caught | fromZero | notIdem | cover | grows );

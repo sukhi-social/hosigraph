@@ -1,0 +1,43 @@
+(* hosi.impl.erase: Impl/Erase.lean を写したもの。
+
+   消した実体の集まり Ids。かけ算は和集合なので、入れ替えても二度かけても同じ。
+   問い合わせは、まず消した集まりを見て、それから khana を見る(query)。
+   消した実体の事実は、khana に残っていても見えない。 *)
+use hosi.core.summary;
+use hosi.spec.basic;
+use hosi.impl.event;
+use hosi.impl.khana;
+
+addId : (Int | Int*) => Int*;
+addId := _ -> (x | xs) |-> x -> in xs? -> { Up |-> xs ; Down |-> (x | xs) -> (:) };
+
+(* 和集合 *)
+union : (Int* | Int*) => Int*;
+union := _ -> (x | y) |-> y -> fold_left x addId;
+
+erasedOf : (Int | Ev) => Int*;
+erasedOf := _ -> (n | ev) |-> ev -> { DoOp |-> <> ; Erase(x) |-> <x> };
+
+erasedS : Summary (Int | Ev) Int*;
+erasedS := (<> | union | erasedOf) -> Summary.Summary;
+
+(* 消した実体のイベントを除く(Lean の visible) *)
+seen : Int* => (Int | Op) => u'(Int | Op) +| d'();
+seen xs := _ -> r |-> r.2 -> eidOf -> in xs? -> { Up |-> () -> inD ; Down |-> r -> inU };
+
+visible : Int* => [(Int | Op)* => (Int | Op)*];
+visible xs := _ -> keep (seen xs);
+
+(* 問い合わせ: 消した集まりが先、それから khana(Lean の query) *)
+query? : Schema => Lww => Int* => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
+query? s khana erased := _ -> k |-> k.1 -> in erased? -> { Up |-> k -> inD ; Down |-> k -> holds? s khana };
+
+(* 集まりとして等しいか *)
+notIn : Int* => Int => u'() +| d'();
+notIn ys := _ -> x |-> x -> in ys? -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+idsEq? : (Int* | Int*) => u'() +| d'();
+idsEq? := _ -> (x | y) |-> x -> find (notIn y)? -> {
+  Up |-> () -> inD ;
+  Down |-> y -> find (notIn x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+};

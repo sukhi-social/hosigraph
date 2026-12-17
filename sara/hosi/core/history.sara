@@ -1,0 +1,22 @@
+(* hosi.core.history: Core/History.lean を写したもの。
+
+   P1: 歴史(記録の列)は、後ろに足すだけで育つ。前にあったものは変わらない。
+   Lean の Grows w w' は「w が w' の頭」。ここでは、それを調べる関数にする。 *)
+
+(* w' が w の後ろに足しただけのものか(w <+: w') *)
+grows? : A* => A* => u'A* +| d'A*;
+rec grows? w := _ -> w2 |-> w -> (:)? -> {
+  Up(h | t) |-> w2 -> (:)? -> {
+    Up(h2 | t2) |-> { (h = h2)? -> t2 -> grows? t -> { Up |-> w2 -> inU ; Down |-> w2 -> inD } ; else -> w2 -> inD } ;
+    Down |-> w2 -> inD
+  } ;
+  Down |-> w2 -> inU
+};
+
+(* 頭の n 個(Lean の take) *)
+take : Int => A* => A*;
+take n := _ -> splitAt n -> (a | b) |-> a;
+
+(* 頭の n 個を除いた残り(Lean の drop) *)
+skip : Int => A* => A*;
+skip n := _ -> splitAt n -> (a | b) |-> b;

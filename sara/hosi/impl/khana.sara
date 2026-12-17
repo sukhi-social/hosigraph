@@ -1,0 +1,88 @@
+(* hosi.impl.khana: Impl/Khana.lean を写したもの。
+
+   khana を、事実ごとの小さな値(Cell)の集まり Lww にする。Cell は (stamp | createSeq)。
+   - create (seq n) は (2n+1 | n)、delete (seq n) は (2n | 0)
+   - 合わせるときは、成分ごとに大きいほう(max)
+   stamp が奇数なら、最後のイベントは create。1 値の属性では、createSeq がいちばん新しい値だけが成り立つ。
+   max は入れ替えても、二度かけても同じ。だから、どの順で、どう分けて畳んでも同じ khana になる。
+
+   Lean の Lww は EId → Attr → Val → Cell の関数。ここでは (0 | 0) でない所だけを列で持つ。 *)
+use hosi.core.summary;
+use hosi.spec.basic;
+use hosi.impl.event;
+
+(* Lean の Lww。鍵 (e | a | v) ごとの Cell (stamp | createSeq) *)
+type Lww := ((Int | Int | Int) | (Int | Int))*;
+
+(* 鍵 (e | a | v) と Cell の組の列。ない鍵は (0 | 0) *)
+cellAt : (Int | Int | Int) => Lww => (Int | Int);
+cellAt k := _ -> lookup k? -> { Up(c) |-> c ; Down |-> (0 | 0) };
+
+maxI : (Int | Int) => Int;
+maxI := _ -> (a | b) |-> { (a > b)? -> a ; else -> b };
+
+otherKey : (Int | Int | Int) => ((Int | Int | Int) | (Int | Int)) => u'((Int | Int | Int) | (Int | Int)) +| d'();
+otherKey k := _ -> row |-> { (row.1 = k)? -> () -> inD ; else -> row -> inU };
+
+(* 一つの鍵を、max で入れる *)
+put : ((Int | Int | Int) | (Int | Int)) => Lww => Lww;
+put row := _ -> x |-> x -> cellAt row.1 -> old |->
+  ((row.1 | ((old.1 | (row.2).1) -> maxI | (old.2 | (row.2).2) -> maxI)) | x -> keep (otherKey row.1)) -> (:);
+
+putStep : (((Int | Int | Int) | (Int | Int)) | Lww) => Lww;
+putStep := _ -> (row | x) |-> x -> put row;
+
+(* Lww のかけ算(Lean の Lww.join) *)
+join : (Lww | Lww) => Lww;
+join := _ -> (x | y) |-> y -> fold_left x putStep;
+
+(* 一つのイベントの Cell(Lean の cellOf) *)
+cellOf : (Int | Op) => Lww;
+cellOf := _ -> (n | o) |-> o -> {
+  Create(e | a | v) |-> <((e | a | v) | (2 * n + 1 | n))> ;
+  Delete(e | a | v) |-> <((e | a | v) | (2 * n | 0))>
+};
+
+lwwS : Summary (Int | Op) Lww;
+lwwS := (<> | join | cellOf) -> Summary.Summary;
+
+(* (e | a) が同じ鍵の createSeq が、c 以下か *)
+notNewer : (Int | Int | Int) => Int => ((Int | Int | Int) | (Int | Int)) => u'() +| d'();
+notNewer k c := _ -> row |-> row.1 -> slot? k -> {
+  Up |-> { ((row.2).2 > c)? -> () -> inU ; else -> () -> inD } ;
+  Down |-> () -> inD
+};
+
+(* 事実が成り立つか(Lean の holds)。stamp が奇数で、1 値の属性なら createSeq が (e | a) でいちばん新しい *)
+holds? : Schema => Lww => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
+holds? s st := _ -> k |-> st -> cellAt k -> c |-> {
+  ((c.1 mod 2) = 1)? -> k.2 -> many? s -> {
+    Up |-> k -> inU ;
+    Down |-> st -> find (notNewer k c.2)? -> { Up |-> k -> inD ; Down |-> k -> inU }
+  } ;
+  else -> k -> inD
+};
+
+(* 成り立つ事実の列(テストで Spec.fold と比べるため) *)
+keyOf : ((Int | Int | Int) | (Int | Int)) => (Int | Int | Int);
+keyOf := _ -> row |-> row.1;
+
+facts : Schema => [Lww => (Int | Int | Int)*];
+facts s := _ -> st |-> st -> map keyOf -> keep (holds? s st);
+
+(* 記録に広げたもの。erase は何も変えない(1) *)
+khanaOf : (Int | Ev) => Lww;
+khanaOf := _ -> (n | ev) |-> ev -> { DoOp(o) |-> (n | o) -> cellOf ; Erase |-> <> };
+
+khanaS : Summary (Int | Ev) Lww;
+khanaS := (<> | join | khanaOf) -> Summary.Summary;
+
+(* Lww が等しいか。ない鍵は (0 | 0) として比べる *)
+sameCell : Lww => ((Int | Int | Int) | (Int | Int)) => u'() +| d'();
+sameCell y := _ -> row |-> { ((y -> cellAt row.1) = row.2)? -> () -> inD ; else -> () -> inU };
+
+lwwEq? : (Lww | Lww) => u'() +| d'();
+lwwEq? := _ -> (x | y) |-> x -> find (sameCell y)? -> {
+  Up |-> () -> inD ;
+  Down |-> y -> find (sameCell x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+};
