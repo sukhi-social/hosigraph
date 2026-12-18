@@ -259,6 +259,12 @@ pub struct Op<'a> {
     pub value: Option<&'a [u8]>,
 }
 
+/// The bytes of KHANA_CACHE_MB, redb's page cache of each store opened (redb's own default is 1 GiB).
+/// None (keep the default) when it is not set or is not a number of MiB that fits.
+fn cache_bytes(mb: Option<String>) -> Option<usize> {
+    mb?.trim().parse::<usize>().ok()?.checked_mul(1 << 20)
+}
+
 impl Store {
     pub fn open(path: &str) -> Result<Store, Fail> {
         Store::open_with(path, Sharing::Exclusive)
@@ -271,6 +277,9 @@ impl Store {
         let flag = repaired.clone();
         let mut b = Builder::new();
         b.set_repair_callback(move |_| flag.store(true, Ordering::SeqCst));
+        if let Some(bytes) = cache_bytes(std::env::var("KHANA_CACHE_MB").ok()) {
+            b.set_cache_size(bytes);
+        }
         b.set_concurrency_mode(match sharing {
             Sharing::Exclusive => ConcurrencyMode::ExclusiveWriter,
             Sharing::SharedWriter | Sharing::Reader => ConcurrencyMode::SingleWriter,
@@ -1054,6 +1063,15 @@ mod tests {
 
     fn put<'a>(k: &'a [u8], v: &'a [u8]) -> Op<'a> {
         Op { table: "ave", key: k, value: Some(v) }
+    }
+
+    #[test]
+    fn cache_size_is_read_in_mib() {
+        assert_eq!(cache_bytes(Some("64".into())), Some(64 << 20));
+        assert_eq!(cache_bytes(Some(" 0 ".into())), Some(0));
+        assert_eq!(cache_bytes(Some("lots".into())), None);
+        assert_eq!(cache_bytes(Some(usize::MAX.to_string())), None);
+        assert_eq!(cache_bytes(None), None);
     }
 
     #[test]
