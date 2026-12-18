@@ -3,7 +3,7 @@
 ;; reader places answering beside the writes.  The disk part is skipped when
 ;; the Rust library is not built (cargo build --release in store/).
 (require rackunit racket/file racket/place racket/list racket/string
-         "../khana/embed.rkt" "../khana/main.rkt" "../khana/redb.rkt")
+         "../khana/embed.rkt" "../khana/main.rkt" "../khana/redb.rkt" ffi/unsafe/vm)
 
 (define (fresh name)
   (define p (make-temporary-file (string-append name "-~a.redb")))
@@ -92,3 +92,25 @@
     (check-equal? (q (bytes->string/utf-8 count-q) (db-with d2 (list (string->edn (person 3))))) 3)
     (close-db d2)
     (delete-file path)))
+
+;; Each write makes a db value holding a read snapshot, and a snapshot keeps redb from using again
+;; the pages freed after it. A finalizer closes it when the collector gets to it, which in a C host
+;; can be long after. The door closes what its writes leave behind: here no collection runs, so
+;; nothing else would.
+(when (and (store-available?) (eq? (system-type 'vm) 'chez-scheme))
+  (test-case "a khana on disk: writes do not leave snapshots that make the file grow"
+    (define path (fresh "grow"))
+    (define h (value-of (khana-open-file path schema #"" 0)))
+    (define (batch b)
+      (string->bytes/utf-8
+       (format "[~a]" (string-join (for/list ([i 200]) (person (+ i (* 200 b)))) " "))))
+    (vm-eval '(define kept-handler (collect-request-handler)))
+    (vm-eval '(collect-request-handler void))
+    (for ([b 100]) (check-true (ok? (khana-transact h (batch b)))))
+    (vm-eval '(collect-request-handler kept-handler))
+    (define size (file-size (bytes->path path)))
+    (printf "~a MB after 20,000 entities\n" (quotient size 1048576))
+    (check-true (< size (* 40 1024 1024)) (format "~a bytes" size))
+    (check-equal? (value-of (khana-query h count-q #"[]")) 20000)
+    (check-true (ok? (khana-close h)))
+    (delete-file (bytes->path path))))

@@ -21,7 +21,7 @@
          attr-many? attr-ref? attr-unique attr-component? attr-fulltext? attr-auto-domain? attr-tuple-attrs
          attr-reverse? reverse->forward
          fulltext-search tokenize
-         open-db close-db db-on-disk? db-seq db-sync! db-verify verify-db-file
+         open-db close-db db-on-disk? db-seq db-sync! db-release! db-verify verify-db-file
          db-store-address db-view db-view-newest db-for-each-from db-total-datoms
          KW-DB-ID)
 
@@ -776,6 +776,17 @@
 
 ;; the seq given to the last transact that had one (#f: none yet)
 (define (db-seq d) (let ([r (db-disk d)]) (and r (reader-seq r))))
+
+;; Let go of the snapshot `old` reads from, once `new`, written over it, has its own (a write
+;; that changed nothing hands the same one on). A snapshot keeps redb from using again the pages
+;; freed after it, and the finalizer closes it only when the collector gets to it: left to that,
+;; the file grows to many times what is in it. `old` is not read again after this.
+(define (db-release! old new)
+  (define r (db-disk old))
+  (when r
+    (define s (reader-snap r))
+    (define n (db-disk new))
+    (unless (and n (eq? s (reader-snap n))) (snap-close s))))
 
 ;; make what was written durable now (fsync)
 (define (db-sync! d)

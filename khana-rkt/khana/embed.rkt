@@ -70,7 +70,8 @@
 ;; is closed (#f in memory); where: what a reader needs to read it, (vector
 ;; handle store-address path head); read-async?: a request of it has been
 ;; given to the readers (only then has the pool anything of it to let go)
-(struct handle (db write wanted head where [read-async? #:mutable]))
+(struct handle (db write wanted head where [read-async? #:mutable]
+                [reading #:mutable] [left #:mutable]))
 
 (define handles (make-hash))       ; integer -> handle
 (define next-handle 0)
@@ -142,7 +143,7 @@
 (define (khana-open schema ids)
   (guarded
    (define d (empty-db (schema-of (text schema)) #:ids (string->symbol (text ids))))
-   (answer (add-handle! (lambda (_) (handle (box d) (make-semaphore 1) 0 #f #f #f))))))
+   (answer (add-handle! (lambda (_) (handle (box d) (make-semaphore 1) 0 #f #f #f 0 '()))))))
 
 ;; path: the file (made when there is none).  schema: as for khana-open, or
 ;; empty for the one the file keeps.  ids: "uuidv7", "long", or empty for the
@@ -159,24 +160,57 @@
    (define head (make-shared-fxvector 2 0))
    (fxvector-set! head 0 (db-max-tx d))
    (answer (add-handle! (lambda (h) (handle (box d) (make-semaphore 1) readers head
-                                            (vector h (db-store-address d) (text path) head (box 0)) #f))))))
+                                            (vector h (db-store-address d) (text path) head (box 0)) #f 0 '()))))))
+
+;; A write leaves the db value before it behind, holding a snapshot that keeps the file from using
+;; freed pages again (db-release!). It is let go at once, or, while a query on this place is still
+;; reading it, by the last one to finish.
+(define reading-lock (make-semaphore 1))
+
+(define (release-left! hd)
+  (when (zero? (handle-reading hd))
+    (define d (unbox (handle-db hd)))
+    (for ([old (in-list (handle-left hd))]) (db-release! old d))
+    (set-handle-left! hd '())))
+
+(define (advance! hd d2)
+  (call-with-semaphore reading-lock
+    (lambda ()
+      (define old (unbox (handle-db hd)))
+      (set-box! (handle-db hd) d2)
+      (set-handle-left! hd (cons old (handle-left hd)))
+      (release-left! hd))))
+
+;; f is given the newest db, which is not let go before f returns
+(define (with-newest hd f)
+  (define d (call-with-semaphore reading-lock
+              (lambda ()
+                (set-handle-reading! hd (add1 (handle-reading hd)))
+                (unbox (handle-db hd)))))
+  (dynamic-wind
+   void
+   (lambda () (f d))
+   (lambda ()
+     (call-with-semaphore reading-lock
+       (lambda ()
+         (set-handle-reading! hd (sub1 (handle-reading hd)))
+         (release-left! hd))))))
 
 (define (khana-transact h tx)
   (guarded
    (define hd (the-handle h))
    (call-with-semaphore (handle-write hd)
      (lambda ()
-       (define b (handle-db hd))
-       (define r (transact (unbox b) (let ([v (string->edn (text tx))]) (if (vector? v) (vector->list v) v))))
+       (define r (transact (unbox (handle-db hd)) (let ([v (string->edn (text tx))]) (if (vector? v) (vector->list v) v))))
        (define d2 (tx-report-db-after r))
-       (set-box! b d2)
+       (advance! hd d2)
        ;; after the commit: a reader that starts a query from here on reads it
        (when (handle-head hd) (fxvector-set! (handle-head hd) 0 (db-max-tx d2)))
        (answer (tx-report-tempids r))))))
 
 (define (khana-query h query args)
   (with-handlers ([exn:fail? (lambda (e) (failure (exn-message e)))])
-    (ask (unbox (handle-db (the-handle h))) query args)))
+    (with-newest (the-handle h) (lambda (d) (ask d query args)))))
 
 ;; One of hosigraph's operations (khana/hosi.rkt): an EDN map with :op.  A
 ;; write (:transact, :retract-ranges, :copy-to) takes the handle's write lock;
@@ -190,12 +224,11 @@
      [(hosi-write-op? m)
       (call-with-semaphore (handle-write hd)
         (lambda ()
-          (define b (handle-db hd))
-          (define-values (d2 ans) (hosi-write (unbox b) m))
-          (set-box! b d2)
+          (define-values (d2 ans) (hosi-write (unbox (handle-db hd)) m))
+          (advance! hd d2)
           (when (handle-head hd) (fxvector-set! (handle-head hd) 0 (db-max-tx d2)))
           (answer (hosi-out ans))))]
-     [else (answer (hosi-out (hosi-read (unbox (handle-db hd)) m)))])))
+     [else (answer (with-newest hd (lambda (d) (hosi-out (hosi-read d m)))))])))
 
 ;; job: (vector 'q query args) or (vector 'op request), as text
 (define (send-to-readers who h job reply tag)
