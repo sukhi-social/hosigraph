@@ -1,5 +1,13 @@
 # Changelog
 
+## ecto_hosi 0.3.4 (2026-12-18)
+
+`ecto_hosi` and `khana-rkt` change; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.4`.
+
+* **khana-rkt: a write no longer leaves its old read snapshot open** (#103). Each db value held a redb read snapshot that was closed only when Racket's GC finalized it, which pinned freed pages: a store of about 90,000 records took 1088 MB on disk, 175 MB once compacted. `db-release!` closes the snapshot of the value a write replaced (after the reads in flight on it), and `:copy-to` does the same for each chunk. The same store now takes 272 MB.
+* **khana-rkt: `KHANA_CACHE_MB`** sets redb's page cache of each store opened, in MiB (the default stays redb's 1 GiB).
+* **khana-rkt: EDN text is read straight off the string** (#104). The common forms (vectors, maps, strings, keywords, whole integers, `nil`/`true`/`false`, symbols, `#uuid`/`#inst`) skip the port reader, which stays the fallback for anything else. Parsing a 420 KB write request takes 6.9 ms, not 19.3 ms.
+
 ## ecto_hosi 0.3.3 (2026-12-12)
 
 Only `ecto_hosi` changes; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.3`.
