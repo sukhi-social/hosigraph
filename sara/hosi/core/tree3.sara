@@ -1,0 +1,148 @@
+(* hosi.core.tree3: 三つ組 (Int | Int | Int) を鍵にした表(AVL 木)。
+
+   Lww を、列ではなく木で持つための道具。matrix.table(sukhi-fedi-misskey-route/sara/matrix/table.sara)の
+   形をそのまま借りて、鍵の比べ方だけ、三つ組を左から比べる keyBefore に変えた。
+   stage0 の < は Int と Str しか比べられないので、三つ組は成分ごとに比べる。
+
+   木は消さない(Lww は足すだけ)。put は同じ鍵の値を置き換える。 *)
+
+type Key3 := (Int | Int | Int);
+type Tree V := Tip +| Node (Tree V | Key3 | V | Tree V | Int);
+
+tip : Tree V;
+tip := () -> Tree.Tip;
+
+height : Tree V => Int;
+height := _ -> { Tip |-> 0 ; Node(n) |-> n.5 };
+
+(* a が b より前か。成分を左から比べる。同じなら下 *)
+keyBefore : Key3 => Key3 => u'() +| d'();
+keyBefore b := _ -> a |-> {
+  (a.1 < b.1)? -> () -> inU ;
+  (a.1 > b.1)? -> () -> inD ;
+  else -> {
+    (a.2 < b.2)? -> () -> inU ;
+    (a.2 > b.2)? -> () -> inD ;
+    else -> { (a.3 < b.3)? -> () -> inU ; else -> () -> inD }
+  }
+};
+
+(* l k v から節を作る(釣り合いは見ない)。r を流す *)
+mk : Tree V => Key3 => V => Tree V => Tree V;
+mk l k v := _ -> r |-> ((l -> height) | (r -> height)) -> (a | b) |-> { (a > b)? -> (l | k | v | r | a + 1) -> Tree.Node ; else -> (l | k | v | r | b + 1) -> Tree.Node };
+
+(* 左が重いとき *)
+leanLeft : Tree V => Key3 => V => Tree V => Tree V;
+leanLeft l k v := _ -> r |-> l -> {
+  Node(a) |-> {
+    ((a.1 -> height) < (a.4 -> height))? -> a.4 -> {
+      Node(b) |-> (r -> mk b.4 k v) -> right |-> (b.1 -> mk a.1 a.2 a.3) -> left |-> right -> mk left b.2 b.3 ;
+      Tip |-> r -> mk l k v
+    } ;
+    else -> (r -> mk a.4 k v) -> right |-> right -> mk a.1 a.2 a.3
+  } ;
+  Tip |-> r -> mk l k v
+};
+
+(* 右が重いとき *)
+leanRight : Tree V => Key3 => V => Tree V => Tree V;
+leanRight l k v := _ -> r |-> r -> {
+  Node(a) |-> {
+    ((a.4 -> height) < (a.1 -> height))? -> a.1 -> {
+      Node(b) |-> (b.1 -> mk l k v) -> left |-> (a.4 -> mk b.4 a.2 a.3) -> right |-> right -> mk left b.2 b.3 ;
+      Tip |-> r -> mk l k v
+    } ;
+    else -> (a.1 -> mk l k v) -> left |-> a.4 -> mk left a.2 a.3
+  } ;
+  Tip |-> r -> mk l k v
+};
+
+balance : Tree V => Key3 => V => Tree V => Tree V;
+balance l k v := _ -> r |-> ((l -> height) | (r -> height)) -> (a | b) |-> {
+  (a > (b + 1))? -> r -> leanLeft l k v ;
+  (b > (a + 1))? -> r -> leanRight l k v ;
+  else -> r -> mk l k v
+};
+
+(* 鍵 k に v を置く(前の値は消す) *)
+tput : Key3 => V => Tree V => Tree V;
+rec tput k v := _ -> {
+  Tip |-> tip -> mk tip k v ;
+  Node(n) |-> k -> keyBefore n.2 -> {
+    Up |-> (n.1 -> tput k v) -> l |-> n.4 -> balance l n.2 n.3 ;
+    Down |-> n.2 -> keyBefore k -> {
+      Up |-> (n.4 -> tput k v) -> r |-> r -> balance n.1 n.2 n.3 ;
+      Down |-> n.4 -> mk n.1 k v
+    }
+  }
+};
+
+(* 鍵 k の値 *)
+tget? : Key3 => Tree V => u'V +| d'();
+rec tget? k := _ -> {
+  Tip |-> () -> inD ;
+  Node(n) |-> k -> keyBefore n.2 -> {
+    Up |-> n.1 -> tget k? ;
+    Down |-> n.2 -> keyBefore k -> { Up |-> n.4 -> tget k? ; Down |-> n.3 -> inU }
+  }
+};
+
+(* 鍵の順に、(鍵 | 値) を acc の前へ *)
+pairsOnto : (Key3 | V)* => Tree V => (Key3 | V)*;
+rec pairsOnto acc := _ -> {
+  Tip |-> acc ;
+  Node(n) |-> (n.4 -> pairsOnto acc) -> rest |-> n.1 -> pairsOnto (((n.2 | n.3) | rest) -> (:))
+};
+
+tpairs : Tree V => (Key3 | V)*;
+tpairs := _ -> pairsOnto <>;
+
+(* 鍵の順に並んだ (鍵 | 値) の列から、釣り合った木を一度で作る(O(n))。
+   左の木を n / 2 個で作り、列の次を根にして、残りで右の木を作る。列は食べながら進める。
+   どの節でも、左右の大きさの差が 1 以下なので、高さの差も 1 以下(AVL の決まりを守る) *)
+buildFrom : Int => (Key3 | V)* => (Tree V | (Key3 | V)*);
+rec buildFrom n := _ -> xs |-> { (n < 1)? -> (tip | xs) ; else -> xs -> buildFrom (n / 2) -> (l | rest) |-> rest -> (:)? -> {
+  Up(kv | rest2) |-> rest2 -> buildFrom ((n - (n / 2)) - 1) -> (r | rest3) |-> (r -> mk l kv.1 kv.2 | rest3) ;
+  Down |-> (l | rest)
+} };
+
+ofSorted : (Key3 | V)* => Tree V;
+ofSorted := _ -> xs |-> xs -> buildFrom (xs -> length) -> (t | rest) |-> t;
+
+(* ---- 同じ鍵の値を comb で合わせる(max や pick のような、順にも組み方にもよらない合わせ方) ---- *)
+
+(* 鍵 k があれば、前の値と v を comb で合わせて置く。なければ v を置く *)
+tputWith : ((V | V) => V) => Key3 => V => Tree V => Tree V;
+tputWith comb k v := _ -> t |-> t -> tget k? -> { Up(old) |-> t -> tput k ((old | v) -> comb) ; Down |-> t -> tput k v };
+
+putWithStep : ((V | V) => V) => ((Key3 | V) | Tree V) => Tree V;
+putWithStep comb := _ -> (kv | t) |-> t -> tputWith comb kv.1 kv.2;
+
+(* 鍵の順の二つの列を、前から併合する。同じ鍵の値は comb で合わせる。acc は逆順にためる(末尾呼び出し) *)
+mergeBy : ((V | V) => V) => (Key3 | V)* => ((Key3 | V)* | (Key3 | V)*) => (Key3 | V)*;
+rec mergeBy comb acc := _ -> (xs | ys) |-> xs -> (:)? -> {
+  Up(x | xt) |-> ys -> (:)? -> {
+    Up(y | yt) |-> x.1 -> keyBefore y.1 -> {
+      Up |-> (xt | ys) -> mergeBy comb ((x | acc) -> (:)) ;
+      Down |-> y.1 -> keyBefore x.1 -> {
+        Up |-> (xs | yt) -> mergeBy comb ((y | acc) -> (:)) ;
+        Down |-> (xt | yt) -> mergeBy comb (((x.1 | (x.2 | y.2) -> comb) | acc) -> (:))
+      }
+    } ;
+    Down |-> (acc -> reverse) ++ xs
+  } ;
+  Down |-> (acc -> reverse) ++ ys
+};
+
+(* 二つの木の和(同じ鍵は comb)。y の行を、一つずつ x に入れる版。y が x よりずっと小さいときに速い *)
+unionPut : ((V | V) => V) => (Tree V | Tree V) => Tree V;
+unionPut comb := _ -> (x | y) |-> y -> tpairs -> fold_left x (putWithStep comb);
+
+(* 併合してから、釣り合った木を一度で作る版。二つが同じくらいの大きさのとき、O(n + m) *)
+unionLinear : ((V | V) => V) => (Tree V | Tree V) => Tree V;
+unionLinear comb := _ -> (x | y) |-> (x -> tpairs | y -> tpairs) -> mergeBy comb <> -> ofSorted;
+
+(* y が x よりずっと小さい(高さが 3 以上低い)ときは一行ずつ、そうでなければ併合。
+   run がイベントを一つずつ畳むときは、いつも前者(毎回 O(n) にならない) *)
+unionWith : ((V | V) => V) => (Tree V | Tree V) => Tree V;
+unionWith comb := _ -> (x | y) |-> { (((y -> height) + 2) < (x -> height))? -> (x | y) -> unionPut comb ; else -> (x | y) -> unionLinear comb };

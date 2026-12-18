@@ -1,0 +1,140 @@
+(* Impl の定理を、一つの例で確かめる。どの成分も Up () なら合っている。
+   出力: main = (Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up ()) *)
+use hosi.core.summary;
+use hosi.core.store;
+use hosi.core.history;
+use hosi.core.kept;
+use hosi.spec.basic;
+use hosi.spec.khana;
+use hosi.impl.event;
+use hosi.impl.khana;
+use hosi.impl.erase;
+use hosi.impl.registry;
+use hosi.impl.hosi;
+use hosi.impl.lattice;
+use hosi.impl.merge;
+use hosi.check;
+
+(* 属性 0 は公開 ID、1 は名前、2 は年、3 はタグ(多値) *)
+sch : Schema;
+sch := fn [ a |-> { (a = 3)? -> () -> Card.Many ; else -> () -> Card.One } ] -> Schema.Schema;
+
+v : Store (Int | Ev) HosiM HosiM;
+v := hosiS -> direct;
+
+cr : (Int | Int | Int) => Ev;
+cr := _ -> Op.Create -> Ev.DoOp;
+dl : (Int | Int | Int) => Ev;
+dl := _ -> Op.Delete -> Ev.DoOp;
+
+evs : Ev*;
+evs := < (1 | 0 | 100) -> cr, (1 | 1 | 500) -> cr, (1 | 2 | 70) -> cr, (1 | 2 | 76) -> cr
+       , (1 | 3 | 7) -> cr, (1 | 3 | 8) -> cr, (1 | 3 | 7) -> dl
+       , (2 | 0 | 200) -> cr, (2 | 1 | 501) -> cr, 2 -> Ev.Erase >;
+
+(* 書く。断られたら、そのまま *)
+w : (Ev | Hosi HosiM) => Hosi HosiM;
+w := _ -> (ev | h) |-> h -> writeH v idOnce ev -> { Up(x) |-> x ; Down(x) |-> x };
+
+h1 : Hosi HosiM;
+h1 := evs -> fold_left (v -> hosiInit) w;
+
+m1 : HosiM;
+m1 := h1 -> readH v;
+
+log1 : (Int | Ev)*;
+log1 := h1 -> logOf;
+
+isUp : u'A +| d'B => u'() +| d'();
+isUp := _ -> { Up |-> () -> inU ; Down |-> () -> inD };
+
+isDown : u'A +| d'B => u'() +| d'();
+isDown := _ -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+opOnly : (Int | Op) => Op;
+opOnly := _ -> (n | o) |-> o;
+
+(* answers: 店への問い合わせ = 消した実体を除いたイベントの Spec.fold *)
+answers : u'() +| d'();
+answers := ( m1.1 -> rows -> map keyOf -> keep (answer? sch m1)
+           | log1 -> opsOf -> visible (log1 -> run erasedS) -> map opOnly -> fold sch ) -> sameSet?;
+
+(* lww_correct: 事実のイベントだけを畳んだ Lww の成り立つ事実 = Spec.fold *)
+lwwCorrect : u'() +| d'();
+lwwCorrect := ( log1 -> opsOf -> run lwwS -> facts sch | log1 -> opsOf -> map opOnly -> fold sch ) -> sameSet?;
+
+(* 断る: 公開 ID 100 は実体 1 のもの。実体 3 は名乗れない。実体 1 なら、もう一度名乗れる *)
+refuse : u'() +| d'();
+refuse := h1 -> writeH v idOnce ((3 | 0 | 100) -> cr) -> isDown;
+
+again : u'() +| d'();
+again := h1 -> writeH v idOnce ((1 | 0 | 100) -> cr) -> isUp;
+
+(* 落ちても: 吸えたか分からない二つを書いて、recover すれば Ready で、同じ店 *)
+h2 : Hosi HosiM;
+h2 := h1 -> uncertainH ((1 | 1 | 502) -> cr) -> uncertainH ((4 | 1 | 503) -> cr);
+
+notCaught : u'() +| d'();
+notCaught := h2 -> keptOf -> caughtUp? -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+stillInv : u'() +| d'();
+stillInv := h2 -> keptOf -> inv? hosiS v hosiEq?;
+
+recovered : u'() +| d'();
+recovered := h2 -> recover v -> ready? hosiS v hosiEq?;
+
+sameAsWrite : u'() +| d'();
+sameAsWrite := ( h2 -> recover v -> readH v | ((1 | 1 | 502) -> cr | (4 | 1 | 503) -> cr) -> (b | c) |-> <b, c> -> fold_left h1 w -> readH v ) -> hosiEq?;
+
+(* Inv の 1 ≤ next: 空の記録でも、next = 0 なら Ready ではない。next = 1 なら Ready(init_ready) *)
+zeroNext : u'() +| d'();
+zeroNext := (v -> init | 0) -> Hosi.Hosi -> ready? hosiS v hosiEq? -> {
+  Up |-> () -> inD ;
+  Down |-> v -> hosiInit -> ready? hosiS v hosiEq?
+};
+
+(* recover_from_start: 0 から吸い直しても Ready で、同じ店(Idem) *)
+fromStart : u'() +| d'();
+fromStart := h1 -> recoverFrom v 0 -> ready? hosiS v hosiEq?;
+
+(* rebuild_cover: 重なった、順の違うかたまりから作っても、同じ店 *)
+cover : u'() +| d'();
+cover := ( log1 -> splitAt 6 -> (a | b) |-> <b, a -> reverse, log1 -> splitAt 4 -> (c | d) |-> c> -> chunks v (times hosiS) | m1 ) -> hosiEq?;
+
+(* resolves: 公開 ID 100 は実体 1。台帳は消すことを見ない。消した実体の ID を引くときは、消した集まりも見る *)
+resolves : u'() +| d'();
+resolves := { ((100 -> resolve m1? | 200 -> resolve m1?) = (1 -> inU | 2 -> inU))? -> () -> inU ; else -> () -> inD };
+
+(* snapshot: 後から書き足しても、頭の folded 個の要約は、前に読んだ店と同じ *)
+snapshot : u'() +| d'();
+snapshot := (h1 -> logOf | ((5 | 1 | 9) -> cr | h1) -> w -> logOf) -> (a | b) |-> b -> grows? a -> {
+  Up |-> (b -> take (a -> length) -> run hosiS | m1) -> hosiEq? ;
+  Down |-> () -> inD
+};
+
+(* merge: 合わせ方は入れ替えても、組み方を変えても、二度でも同じ *)
+xa : Tree (Int | Int);
+xa := log1 -> splitAt 3 -> (a | b) |-> a -> run khanaS;
+xb : Tree (Int | Int);
+xb := log1 -> splitAt 3 -> (a | b) |-> b -> splitAt 3 -> (c | d) |-> c -> run khanaS;
+xc : Tree (Int | Int);
+xc := log1 -> splitAt 6 -> (a | b) |-> b -> run khanaS;
+
+mergeLaws : u'() +| d'();
+mergeLaws := ((xa | xb) -> join | (xb | xa) -> join) -> lwwEq? -> {
+  Up |-> (((xa | xb) -> join | xc) -> join | (xa | (xb | xc) -> join) -> join) -> lwwEq? -> {
+    Up |-> ((xa | xa) -> join | xa) -> lwwEq? ;
+    Down |-> () -> inD
+  } ;
+  Down |-> () -> inD
+};
+
+(* collide: seq が重なった二つの世界を合わせると、1 値の属性に 1 と 2 の両方が成り立つ。どちらの順で書いても、そうはならない *)
+collide : u'() +| d'();
+collide := (worldA -> run lwwS | worldB -> run lwwS) -> join -> facts oneValued -> both |->
+  ( both | <(0 | 0 | 1) -> Op.Create, (0 | 0 | 2) -> Op.Create> -> fold oneValued -> length
+         | <(0 | 0 | 2) -> Op.Create, (0 | 0 | 1) -> Op.Create> -> fold oneValued -> length ) -> (x | n1 | n2) |->
+  { ((x -> length | n1 | n2) = (2 | 1 | 1))? -> () -> inU ; else -> () -> inD };
+
+main := ( answers | lwwCorrect | refuse | again | notCaught | stillInv | recovered | sameAsWrite
+        | zeroNext | fromStart | cover | resolves | snapshot | mergeLaws | collide );

@@ -1,0 +1,100 @@
+(* hosi.impl.khana: Impl/Khana.lean を写したもの。
+
+   khana を、事実ごとの小さな値(Cell)の集まり Lww にする。Cell は (stamp | createSeq)。
+   - create (seq n) は (2n+1 | n)、delete (seq n) は (2n | 0)
+   - 合わせるときは、成分ごとに大きいほう(max)
+   stamp が奇数なら、最後のイベントは create。1 値の属性では、createSeq がいちばん新しい値だけが成り立つ。
+   max は入れ替えても、二度かけても同じ。だから、どの順で、どう分けて畳んでも同じ khana になる。
+
+   Lean の Lww は EId → Attr → Val → Cell の関数。ここでは (0 | 0) でない所だけを、鍵 (e | a | v) の木で持つ。 *)
+use hosi.core.summary;
+use hosi.core.tree3;
+use hosi.spec.basic;
+use hosi.impl.event;
+
+(* Lean の Lww。鍵 (e | a | v) ごとの Cell (stamp | createSeq) の木。ない鍵は (0 | 0) *)
+(* Lww は、型としては Tree (Int | Int)。stage0 では type Lww := Tree (..) と書くと、構成子 Tree を持つ別の型になってしまうので、別名は置かない *)
+
+cellAt : (Int | Int | Int) => Tree (Int | Int) => (Int | Int);
+cellAt k := _ -> tget k? -> { Up(c) |-> c ; Down |-> (0 | 0) };
+
+(* 鍵の順の、鍵と Cell の組の列 *)
+rows : Tree (Int | Int) => ((Int | Int | Int) | (Int | Int))*;
+rows := _ -> tpairs;
+
+maxI : (Int | Int) => Int;
+maxI := _ -> (a | b) |-> { (a > b)? -> a ; else -> b };
+
+maxCell : ((Int | Int) | (Int | Int)) => (Int | Int);
+maxCell := _ -> (a | b) |-> ((a.1 | b.1) -> maxI | (a.2 | b.2) -> maxI);
+
+(* Lww のかけ算(Lean の Lww.join): 同じ鍵の Cell は、成分ごとの max。
+   一行ずつ入れる版(joinPut)と、併合してから木を作る版(joinLinear)と、その使い分け(join)は、core.tree3 の unionWith *)
+joinPut : (Tree (Int | Int) | Tree (Int | Int)) => Tree (Int | Int);
+joinPut := unionPut maxCell;
+
+joinLinear : (Tree (Int | Int) | Tree (Int | Int)) => Tree (Int | Int);
+joinLinear := unionLinear maxCell;
+
+join : (Tree (Int | Int) | Tree (Int | Int)) => Tree (Int | Int);
+join := unionWith maxCell;
+
+(* 一つのイベントの Cell(Lean の cellOf) *)
+cellOf : (Int | Op) => Tree (Int | Int);
+cellOf := _ -> (n | o) |-> o -> {
+  Create(e | a | v) |-> tip -> tput (e | a | v) (2 * n + 1 | n) ;
+  Delete(e | a | v) |-> tip -> tput (e | a | v) (2 * n | 0)
+};
+
+lwwS : Summary (Int | Op) (Tree (Int | Int));
+lwwS := (tip | join | cellOf) -> Summary.Summary;
+
+(* (e | a) が同じ鍵の createSeq の、いちばん大きいもの。なければ 0。
+   鍵は (e | a | v) の順に並ぶので、同じ (e | a) は木の中で隣り合う。そこだけ降りる *)
+slotMax : Int => Int => Tree (Int | Int) => Int;
+rec slotMax e a := _ -> {
+  Tip |-> 0 ;
+  Node(n) |-> {
+    (e < (n.2).1)? -> n.1 -> slotMax e a ;
+    (e > (n.2).1)? -> n.4 -> slotMax e a ;
+    else -> {
+      (a < (n.2).2)? -> n.1 -> slotMax e a ;
+      (a > (n.2).2)? -> n.4 -> slotMax e a ;
+      else -> (((n.3).2 | (n.1 -> slotMax e a | n.4 -> slotMax e a) -> maxI)) -> maxI
+    }
+  }
+};
+
+(* 事実が成り立つか(Lean の holds)。stamp が奇数で、1 値の属性なら createSeq が (e | a) でいちばん新しい *)
+holds? : Schema => Tree (Int | Int) => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
+holds? s st := _ -> k |-> st -> cellAt k -> c |-> {
+  ((c.1 mod 2) = 1)? -> k.2 -> many? s -> {
+    Up |-> k -> inU ;
+    Down |-> { ((st -> slotMax k.1 k.2) > c.2)? -> k -> inD ; else -> k -> inU }
+  } ;
+  else -> k -> inD
+};
+
+(* 成り立つ事実の列(テストで Spec.fold と比べるため) *)
+keyOf : ((Int | Int | Int) | (Int | Int)) => (Int | Int | Int);
+keyOf := _ -> row |-> row.1;
+
+facts : Schema => [Tree (Int | Int) => (Int | Int | Int)*];
+facts s := _ -> st |-> st -> rows -> map keyOf -> keep (holds? s st);
+
+(* 記録に広げたもの。erase は何も変えない(1) *)
+khanaOf : (Int | Ev) => Tree (Int | Int);
+khanaOf := _ -> (n | ev) |-> ev -> { DoOp(o) |-> (n | o) -> cellOf ; Erase |-> tip };
+
+khanaS : Summary (Int | Ev) (Tree (Int | Int));
+khanaS := (tip | join | khanaOf) -> Summary.Summary;
+
+(* Lww が等しいか。ない鍵は (0 | 0) として比べる *)
+sameCell : Tree (Int | Int) => ((Int | Int | Int) | (Int | Int)) => u'() +| d'();
+sameCell y := _ -> row |-> { ((y -> cellAt row.1) = row.2)? -> () -> inD ; else -> () -> inU };
+
+lwwEq? : (Tree (Int | Int) | Tree (Int | Int)) => u'() +| d'();
+lwwEq? := _ -> (x | y) |-> x -> rows -> find (sameCell y)? -> {
+  Up |-> () -> inD ;
+  Down |-> y -> rows -> find (sameCell x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+};
