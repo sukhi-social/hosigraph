@@ -8,6 +8,8 @@
 * **khana-rkt: `KHANA_CACHE_MB`** sets redb's page cache of each store opened, in MiB (the default stays redb's 1 GiB).
 * **khana-rkt: EDN text is read straight off the string** (#104). The common forms (vectors, maps, strings, keywords, whole integers, `nil`/`true`/`false`, symbols, `#uuid`/`#inst`) skip the port reader, which stays the fallback for anything else. Parsing a 420 KB write request takes 6.9 ms, not 19.3 ms.
 
+**Upgrading.** The three changes above are in khana-rkt, which is compiled into the Racket bundle, not into the ecto_hosi package: moving the pin to 0.3.4 is not enough for a Repo configured with `khana: [racket: DIR]`. Build the bundle again with `khana-rkt/scripts/bundle-racket.sh RACKET_PREFIX OUT_DIR`, replace `DIR`, and restart the process (Racket boots once per BEAM). Nothing on disk changes format: an existing store is read as it was, and it stops growing from the next write (a store that has already grown is made small again with `:copy-to`).
+
 ## ecto_hosi 0.3.3 (2026-12-12)
 
 Only `ecto_hosi` changes; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.3`.
