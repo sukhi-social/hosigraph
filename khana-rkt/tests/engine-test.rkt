@@ -226,3 +226,26 @@
   (check-equal? (Q as-exists d) (Q written-out d))
   (check-true (for/or ([l (explain-plan (E as-exists) d)]) (string-prefix? l "(exists"))
               "the branch ran as a semi-join"))
+
+;; string->edn reads the common forms straight off the string; it must answer as the port reader
+;; does, value for value and refusal for refusal.
+(test-case "string->edn answers as the port reader does"
+  (define (answer read)
+    (with-handlers ([exn:fail? (lambda (e) (list 'refused (exn-message e)))])
+      (define v (read))
+      (if (eof-object? v) 'nothing (format "~s" v))))
+  (define (same s)
+    (define slow (answer (lambda () (read-edn (open-input-string s)))))
+    (define fast (answer (lambda () (string->edn s))))
+    (unless (eq? slow 'nothing)
+      (check-equal? fast slow (format "~s" s))))
+  (define pieces
+    (vector "[" "]" "{" "}" "(" ")" "#{" " " " " "," "\n" "\u3000" ";" "#_" "#" "##Inf" "\"" "\\" "\\n" "\\u0041" "\\q"
+            ":" ":a/b" "a" "?x" "nil" "true" "false" "0" "12" "-" "+" "-7" "+5" "1.5" "1/2" "3N" "2M" "1a" "١"
+            "#uuid " "\"0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\"" "#inst " "#hosi/kw " "#:ns" "日本語" "\"s\""))
+  (random-seed 20261218)
+  (for ([_ 40000])
+    (same (apply string-append
+                 (for/list ([_ (in-range (random 1 9))])
+                   (vector-ref pieces (random (vector-length pieces)))))))
+  (same "{:op :transact :ops [[:db/add [:tmp 1] :note/content \"a\\\"b\\\\c\\nd 本文\"] {}]}"))

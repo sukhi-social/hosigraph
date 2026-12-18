@@ -239,8 +239,114 @@
   (let loop ([acc '()])
     (define v (read-form port))
     (if (eof-object? v) (reverse acc) (loop (cons v acc)))))
+;; The forms a write request is made of (vectors, maps, strings, keywords, symbols, whole numbers,
+;; nil, true, false, #uuid and other tags of a string), read straight off the string: several times
+;; faster than through a port. Anything else, and anything wrong, gives `unread`, and the text is
+;; then read by the reader above, which says what is wrong with it.
+(define unread (string->uninterned-symbol "unread"))
+
+(define (fast-read s)
+  (define len (string-length s))
+  (define pos 0)
+  (let/ec escape
+    (define (give-up) (escape unread))
+    (define (skip!)
+      (when (< pos len)
+        (define c (string-ref s pos))
+        (when (or (eqv? c #\space) (eqv? c #\,) (char-whitespace? c))
+          (set! pos (add1 pos))
+          (skip!))))
+    (define (token!)
+      (define start pos)
+      (let loop ()
+        (when (and (< pos len) (not (delimiter? (string-ref s pos))))
+          (set! pos (add1 pos))
+          (loop)))
+      (substring s start pos))
+    (define (string!)                   ; after the opening quote
+      (define start pos)
+      (let plain ()
+        (when (= pos len) (give-up))
+        (case (string-ref s pos)
+          [(#\")
+           (set! pos (add1 pos))
+           (string->immutable-string (substring s start (sub1 pos)))]
+          [(#\\) (escaped! start)]
+          [else (set! pos (add1 pos)) (plain)])))
+    (define (escaped! start)
+      (define out (open-output-string))
+      (write-string s out start pos)
+      (let loop ()
+        (when (= pos len) (give-up))
+        (define c (string-ref s pos))
+        (set! pos (add1 pos))
+        (case c
+          [(#\") (string->immutable-string (get-output-string out))]
+          [(#\\)
+           (when (= pos len) (give-up))
+           (define e (string-ref s pos))
+           (set! pos (add1 pos))
+           (write-char (case e
+                         [(#\n) #\newline] [(#\t) #\tab] [(#\r) #\return]
+                         [(#\") #\"] [(#\\) #\\]
+                         [else (give-up)])
+                       out)
+           (loop)]
+          [else (write-char c out) (loop)])))
+    (define (items! close)
+      (let loop ([acc '()])
+        (skip!)
+        (cond [(= pos len) (give-up)]
+              [(eqv? (string-ref s pos) close) (set! pos (add1 pos)) (reverse acc)]
+              [else (loop (cons (form!) acc))])))
+    (define (atom! tok)
+      (define n (string-length tok))
+      (when (= n 0) (give-up))
+      (define c (string-ref tok 0))
+      (define (digit-at? i) (and (< i n) (char<=? #\0 (string-ref tok i) #\9)))
+      (cond
+        [(and (eqv? c #\:) (> n 1)) (string->keyword (substring tok 1))]
+        [(or (char-numeric? c) (and (memv c '(#\- #\+)) (> n 1) (char-numeric? (string-ref tok 1))))
+         ;; a whole number as it is mostly written; the other spellings are the reader's
+         (if (and (or (digit-at? 0) (eqv? c #\-))
+                  (for/and ([i (in-range 1 n)]) (digit-at? i)))
+             (string->number tok 10)
+             (give-up))]
+        [(string=? tok "nil") nil]
+        [(string=? tok "true") #t]
+        [(string=? tok "false") #f]
+        [else (string->symbol tok)]))
+    (define (form!)
+      (skip!)
+      (when (= pos len) (give-up))
+      (case (string-ref s pos)
+        [(#\[) (set! pos (add1 pos)) (vector->immutable-vector (list->vector (items! #\])))]
+        [(#\") (set! pos (add1 pos)) (string!)]
+        [(#\{)
+         (set! pos (add1 pos))
+         (let loop ([xs (items! #\})] [h (hash)])
+           (cond [(null? xs) h]
+                 [(null? (cdr xs)) (give-up)]
+                 [else (loop (cddr xs) (hash-set h (car xs) (cadr xs)))]))]
+        [(#\#)
+         (set! pos (add1 pos))
+         (when (or (= pos len) (not (char-alphabetic? (string-ref s pos)))) (give-up))
+         (define tag (token!))
+         (skip!)
+         (unless (and (< pos len) (eqv? (string-ref s pos) #\")) (give-up))
+         (set! pos (add1 pos))
+         (define v (string!))
+         (case tag
+           [("uuid") (with-handlers ([exn:fail:contract? (lambda (_) (give-up))]) (uuid v))]
+           [("inst") (inst v)]
+           [else (tagged (string->symbol tag) v)])]
+        [(#\( #\) #\] #\} #\; #\\) (give-up)]
+        [else (atom! (token!))]))
+    (form!)))
+
 (define (string->edn s)
-  (define v (read-form (open-input-string s)))
+  (define fast (fast-read s))
+  (define v (if (eq? fast unread) (read-form (open-input-string s)) fast))
   (when (eof-object? v) (raise (exn:fail:read "EDN: nothing to read" (current-continuation-marks) '())))
   v)
 (define (string->edn-all s) (read-edn-all (open-input-string s)))
