@@ -1,0 +1,105 @@
+(* SPDX-License-Identifier: AGPL-3.0-or-later *)
+(* khana: last-writer-wins。spec/Hosigraph/Impl/Khana.lean を sara に写したもの。
+
+   事実 (e | a | v) ごとに、Create と Delete を別々の行で持たず、二つの数の組(cell)を一つだけ持つ。
+     1. stamp: 最後の出来事の番号。Create は 2·seq + 1(奇数)、Delete は 2·seq(偶数)
+     2. last:  最後の Create の seq(一つしか値を持たない属性で、どの値が新しいかを見るため)
+   二つの khana は、事実ごとに数の大きいほうを取ってまとめる。足し算と同じで、順番と区切り方によらない。
+
+   事実が成り立つのは、最後の出来事が Create(stamp が奇数)で、一つしか値を持たない属性なら、
+   その値の last が (e | a) のどの値よりも新しいとき(Lean の holds)。 *)
+
+type Op := Create (Str | Str | Str) +| Delete (Str | Str | Str);
+
+(* 番号つきの出来事。log が書いた順に seq を振る *)
+type Ev := Ev (Int | Op);
+
+maxInt : Int => Int => Int;
+maxInt a := _ -> b |-> { (a > b)? -> a ; else -> b };
+
+(* 一つの出来事を、一つの事実の cell にする(Lean の cellOf) *)
+cellOf : Ev => ((Str | Str | Str) | (Int | Int));
+cellOf := _ -> { Ev(x) |-> x -> (n | op) |-> op -> {
+  Create(k) |-> (k | (2 * n + 1 | n)) ;
+  Delete(k) |-> (k | (2 * n | 0))
+} };
+
+(* khana に一つの cell をまとめる: 同じ事実なら数の大きいほう、なければ足す *)
+put : ((Str | Str | Str) | (Int | Int)) => ((Str | Str | Str) | (Int | Int))* => ((Str | Str | Str) | (Int | Int))*;
+rec put kc := _ -> (:)? -> {
+  Up(h | t) |-> h -> (hk | hc) |-> kc -> (k | c) |-> {
+    (hk = k)? -> ((hk | ((hc.1 -> maxInt c.1) | (hc.2 -> maxInt c.2))) | t) -> (:) ;
+    else -> (h | (t -> put kc)) -> (:)
+  } ;
+  Down |-> (kc | <>) -> (:)
+};
+
+(* 二つの khana をまとめる(Lean の Lww.join) *)
+joinStep : (((Str | Str | Str) | (Int | Int)) | ((Str | Str | Str) | (Int | Int))*) => ((Str | Str | Str) | (Int | Int))*;
+joinStep := _ -> (kc | acc) |-> acc -> put kc;
+join : ((Str | Str | Str) | (Int | Int))* => ((Str | Str | Str) | (Int | Int))* => ((Str | Str | Str) | (Int | Int))*;
+join x := _ -> y |-> y -> fold_left x joinStep;
+
+(* 出来事の列を畳む *)
+absorbStep : (Ev | ((Str | Str | Str) | (Int | Int))*) => ((Str | Str | Str) | (Int | Int))*;
+absorbStep := _ -> (ev | acc) |-> acc -> put (ev -> cellOf);
+absorb : Ev* => ((Str | Str | Str) | (Int | Int))*;
+absorb := _ -> fold_left <> absorbStep;
+
+(* 事実の cell。なければ (0 | 0) *)
+cell : (Str | Str | Str) => ((Str | Str | Str) | (Int | Int))* => (Int | Int);
+rec cell k := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = k)? -> h.2 ; else -> t -> cell k } ;
+  Down |-> (0 | 0)
+};
+
+(* (e | a) の値のうち、いちばん新しい Create の seq *)
+newestStep : (Str | Str) => (((Str | Str | Str) | (Int | Int)) | Int) => Int;
+newestStep ea := _ -> (kc | m) |-> kc -> (k | c) |-> {
+  (k.1 = ea.1)? -> { (k.2 = ea.2)? -> m -> maxInt c.2 ; else -> m } ;
+  else -> m
+};
+
+newest : (Str | Str) => ((Str | Str | Str) | (Int | Int))* => Int;
+newest ea := _ -> fold_left 0 (newestStep ea);
+
+member : Str => Str* => Int;
+rec member x := _ -> (:)? -> { Up(h | t) |-> { (h = x)? -> 1 ; else -> t -> member x } ; Down |-> 0 };
+
+(* 事実が成り立つか(Lean の holds)。ones は一つしか値を持たない属性の名前。1 か 0 *)
+holds : Str* => (Str | Str | Str) => ((Str | Str | Str) | (Int | Int))* => Int;
+holds ones k := _ -> st |-> (st -> cell k) -> c |-> {
+  ((c.1 mod 2) = 1)? -> {
+    ((ones -> member k.2) = 1)? -> { (c.2 < ((st -> newest (k.1 | k.2))))? -> 0 ; else -> 1 } ;
+    else -> 1
+  } ;
+  else -> 0
+};
+
+(* ---- 比べる相手: 出来事を一つずつ順に当てる、ふつうの事実の集合(Lean の Spec.step) ---- *)
+
+drop : (Str | Str | Str) => (Str | Str | Str)* => (Str | Str | Str)*;
+rec drop k := _ -> (:)? -> { Up(h | t) |-> { (h = k)? -> t -> drop k ; else -> (h | (t -> drop k)) -> (:) } ; Down |-> <> };
+
+(* (e | a) の値をぜんぶ外す(一つしか値を持たない属性に Create が来たとき) *)
+dropEA : (Str | Str) => (Str | Str | Str)* => (Str | Str | Str)*;
+rec dropEA ea := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = ea.1)? -> { (h.2 = ea.2)? -> t -> dropEA ea ; else -> (h | (t -> dropEA ea)) -> (:) } ;
+                  else -> (h | (t -> dropEA ea)) -> (:) } ;
+  Down |-> <>
+};
+
+step : Str* => Ev => (Str | Str | Str)* => (Str | Str | Str)*;
+step ones ev := _ -> fs |-> ev -> { Ev(x) |-> x.2 -> {
+  Create(k) |-> { ((ones -> member k.2) = 1)? -> (k | (fs -> dropEA (k.1 | k.2))) -> (:) ;
+                  else -> (k | (fs -> drop k)) -> (:) } ;
+  Delete(k) |-> fs -> drop k
+} };
+
+replayStep : Str* => (Ev | (Str | Str | Str)*) => (Str | Str | Str)*;
+replayStep ones := _ -> (ev | fs) |-> fs -> step ones ev;
+replay : Str* => Ev* => (Str | Str | Str)*;
+replay ones := _ -> fold_left <> (replayStep ones);
+
+memberK : (Str | Str | Str) => (Str | Str | Str)* => Int;
+rec memberK k := _ -> (:)? -> { Up(h | t) |-> { (h = k)? -> 1 ; else -> t -> memberK k } ; Down |-> 0 };
