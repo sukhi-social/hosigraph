@@ -204,3 +204,5 @@ and, for a one-valued attribute, its last create is the newest of (e, a).
 What the store would keep: per (e, a, v) the stamp of the last event, and per (e, a) of a one-valued attribute
 the value with the newest create; a write is "take the larger" and never needs to read the old fact first.  Merging
 two *different* worlds needs seqs unique across them (a seq with the world's name): `Impl/Merge`.
+
+The same khana in sara, to read and run beside this one: `spec/sara/` (`sh spec/sara/run.sh`).
