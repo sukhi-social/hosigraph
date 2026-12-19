@@ -148,6 +148,9 @@ or where the document says nothing. Each one asks the design document to take th
 9. **After a record goes, the guard goes.** While a chunk has a record, a write to an erased ID is refused. When the chunk is written again, or was dropped whole, there is no record, and the ID is
    free: a write would make a new, lonely entity. Keeping the erased IDs for ever would stop that, but the list would grow without bound; the design's "pruning horizon" is the place to decide it,
    together with distribution (a node that was away must still learn what was erased).
+   A **public** id (the host's primary id) is kept, though: an erase writes its SHA-256 to `erase/retired-N.txt` in the same swap, and a write that
+   gives it to a new entity is refused (Design 3: a public id goes to one entity, ever). Someone outside may still point at it, and a new entity
+   behind it would be someone else. The list grows by 32 bytes an id (64 as hex text) and is read into memory at open; the pruning horizon is the place to decide that too.
 10. **What "physically gone" does and does not mean.** It means gone from hosigraph's own files (chunks, records, tail log, the khana); a test puts a marker text in the data and looks in every file.
     It does not mean gone from freed disk blocks, SSD wear-levelling, snapshots and backups, an S3 bucket's old versions, or a copy the caller made. An ID carries its creation time, so while a record
     exists it says that something was created at that moment and erased; there is no content in it, but it is a trace, and it goes with its chunk's rewrite. The design document should say this

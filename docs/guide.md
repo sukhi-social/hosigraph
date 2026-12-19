@@ -675,6 +675,7 @@ When a public ID is erased, it can no longer name an owner in a separate call. T
   the other side is that a thing moved to another owner afterwards is also found for the first one (hosigraph has no idea of a transfer).
   hosigraph does not look at the type of the value either: an integer attribute that happens to equal an owner's id matches, if you name that attribute.
   It reads every Create chunk the window reaches, while writers wait.
+* **An erased public id is not given again.** The erase keeps the SHA-256 of each erased entity's primary id (in `events/erase/retired-N.txt`, in the same manifest swap; the value itself is in no file), and a write that gives one of them to a new entity is `WriteRejected`. `clean` keeps it. Something outside (a follow, a reply, another server) may still point at the old id, and a new entity behind it would be someone else.
 * **What it does.** Under the events lock: seal the tail (a record cannot reach the tail log); for each chunk, if the erase covers all the ids the chunk can hold, **drop the chunk**
   (no record, no rewrite: erasing a whole month is only a manifest swap); otherwise write a **record** (`events/erase/…`, the ids as ranges); swap the manifest, which is the commit point;
   then take the entities' own facts out of the khana, and write the erase generation in the same transaction.

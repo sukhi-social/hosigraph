@@ -633,8 +633,12 @@ validatePrimaryKey h ops = case hcPrimaryKey (hCfg h) of
               (p : _, _) -> Just p
               (_, (r, v) : _) -> Just ("primary id " ++ show a ++ " of " ++ show r ++ " is given as " ++ T.unpack (renderValue v) ++ " and as another value in one batch")
               _ -> Nothing
+    retired <- E.retiredAmong (hEvents h) [ v | (_, v) <- litCreates ]
     case staticProblem of
       Just why -> pure (Left (WriteRejected ("write: " ++ why)))
+      Nothing | v : _ <- retired ->
+        pure (Left (WriteRejected ("write: primary id " ++ show a ++ " " ++ T.unpack (renderValue v)
+                                   ++ " belonged to an entity that was erased; it is not given again")))
       Nothing  -> do
         let assignments = [ (i, v) | (Id i, v) <- litCreates ]
         if null assignments then pure (Right ()) else do
@@ -1020,7 +1024,9 @@ eraseWithAudit h erasures auditOwned = do
     auditOwned owned
     let set = E.withoutReserved (Erase.union named (Erase.fromIds owned))
     if Erase.null set then (\g -> EraseReport g [] [] 0 owned) <$> E.eraseGeneration ev else do
-      done <- E.eraseNow ev set
+      -- the public ids of what goes are kept (as digests) in the same swap, so that no new entity is given one
+      retire <- maybe (pure []) (\pk -> E.valuesErased ev (pkAttr pk) set) (hcPrimaryKey (hCfg h))
+      done <- E.eraseNowRetiring ev set retire
       let gen = E.edGeneration done
       if null (E.edDropped done) && null (E.edRecorded done)
         then pure (EraseReport gen [] [] 0 owned)               -- nothing in the world was left to erase

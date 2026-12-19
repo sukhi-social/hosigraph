@@ -32,7 +32,9 @@ module Hosigraph.Internal.Events
     -- * Tying them into chunks
   , SealReport(..), sealDue, sealNow, seal
     -- * Taking ids out of the world
-  , EraseDone(..), eraseNow, eraseGeneration, withoutReserved, ownedBy
+  , EraseDone(..), eraseNow, eraseNowRetiring, eraseGeneration, withoutReserved, ownedBy
+    -- ** Public ids that an erase took, not given again
+  , valuesErased, retiredAmong
     -- * Letting them go from the disk
   , RewriteDone(..), rewriteErased
     -- * Letting a quiet unit go cold
@@ -57,6 +59,7 @@ import           Control.Monad
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Types as AT
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
 import           Data.IORef
 import           Data.List (isPrefixOf, nub, sortOn)
@@ -179,7 +182,39 @@ eraseDir k = xDir k </> "erase"
 data Erased = Erased
   { erByChunk :: M.Map String Erase.EraseSet   -- ^ by chunk name, each cut to that chunk's own id range (a chunk without erased ids is not here)
   , erAll     :: Erase.EraseSet                -- ^ every erased id of the world (what 'record' asks before it lets a write in)
+  , erRetired :: S.Set String                  -- ^ the digests ('retiredKey') of the public ids that an erase took ('mfRetired')
   }
+
+-- | What is kept of a retired public id: the SHA-256 of its bytes, so the value itself is in no file.
+retiredKey :: Value -> String
+retiredKey v = sha256Hex (build (putValue v))
+
+retiredMagic :: B.ByteString
+retiredMagic = "hosi-retired/1"
+
+-- | The retired file: its magic, then one digest a line, in order.
+encodeRetired :: S.Set String -> B.ByteString
+encodeRetired ks = BC.unlines (retiredMagic : map BC.pack (S.toAscList ks))
+
+decodeRetired :: B.ByteString -> Either String (S.Set String)
+decodeRetired bs = case BC.lines bs of
+  (m : ks) | m == retiredMagic
+           , all (\k -> B.length k == 64 && BC.all (`elem` ("0123456789abcdef" :: String)) k) ks -> Right (S.fromList (map BC.unpack ks))
+  _ -> Left "not a file of retired public ids"
+
+-- | The retired file the manifest lists, read (none: no public id was ever retired).  One that is missing or not the
+-- file the manifest signed is 'Corrupt': opening without it would give an erased public id to a new entity.
+loadRetired :: FilePath -> Manifest -> IO (S.Set String)
+loadRetired dir mf = case mfRetired mf of
+  Nothing -> pure S.empty
+  Just fe -> do
+    let path = dir </> "erase" </> feName fe
+        bad why = throwIO (Corrupt (path ++ ": " ++ why))
+    there <- doesFileExist path
+    unless there (bad "the file of retired public ids the manifest lists is missing")
+    bs <- B.readFile path
+    when (B.length bs /= feBytes fe || sha256Hex bs /= feSha256 fe) (bad "the file of retired public ids does not match the manifest (size or SHA-256)")
+    either bad pure (decodeRetired bs)
 
 -- | Read every record the manifest lists.  A listed record that is missing, that is not the file the manifest
 -- signed, or that is not an erase record is 'Corrupt': opening without it would show what was erased.
@@ -198,7 +233,8 @@ loadErased dir mf = do
         Left why -> bad why
         Right s  -> let mine = Erase.restrictTo (ceMinId c, ceMaxId c) s
                     in pure (if Erase.null mine then Nothing else Just (ceName c, mine))
-  pure (Erased (M.fromList sets) (Erase.fromRanges (concatMap (Erase.toRanges . snd) sets)))
+  retired <- loadRetired dir mf
+  pure (Erased (M.fromList sets) (Erase.fromRanges (concatMap (Erase.toRanges . snd) sets)) retired)
 
 -- | Ids up to this one are reserved (the "now" layer (Hosigraph.Internal.Khana) keeps its own bookkeeping on entity 1).
 lastReservedId :: HosiId
@@ -267,7 +303,7 @@ sweepOrphans dir mf = do
   present <- listDirectory (dir </> "chunks")
   forM_ present $ \n -> unless (n `S.member` known) $ removePathForcibly (dir </> "chunks" </> n)
   -- a record that was written for an Erase that never reached the manifest, or one that a newer manifest has replaced
-  let knownRecords = S.fromList [ feName fe | c <- mfChunks mf, Just fe <- [ceErase c] ]
+  let knownRecords = S.fromList ([ feName fe | c <- mfChunks mf, Just fe <- [ceErase c] ] ++ [ feName fe | Just fe <- [mfRetired mf] ])
   hasErase <- doesDirectoryExist (dir </> "erase")
   when hasErase $ do
     records <- listDirectory (dir </> "erase")
@@ -535,6 +571,29 @@ ownedBy k attrs owners (lo, hi)
         map evId . filter theirs <$> readChunkEvents cr
       pure (S.toAscList (S.fromList (concat found)))
 
+-- | The values of @a@ that the entities of the set were created with (their public ids, when @a@ is the primary key),
+-- read from the Create events, before an erase takes them.  Call with the lock held.  It reads every Create chunk
+-- whose ids the set reaches, as 'ownedBy' does.
+valuesErased :: Events -> Keyword -> Erase.EraseSet -> IO [Value]
+valuesErased k a set0
+  | Erase.null set = pure []
+  | otherwise = do
+      _ <- sealNow k
+      mf <- readIORef (xManifest k)
+      let reaches c = not (Erase.null (Erase.restrictTo (ceMinId c, ceMaxId c) set))
+          theirs e = evKind e == KCreate && evAttr e == a && Erase.member (evId e) set
+      found <- forM [ c | c <- mfChunks mf, ceKind c == KCreate, reaches c ] $ \c -> do
+        cr <- openChunkReader (chunksDir k </> ceName c)
+        map evVal . filter theirs <$> readChunkEvents cr
+      pure (S.toAscList (S.fromList (concat found)))
+  where set = withoutReserved set0
+
+-- | Which of these values an erase took as a public id (and so are not given to a new entity).
+retiredAmong :: Events -> [Value] -> IO [Value]
+retiredAmong k vs = do
+  r <- erRetired <$> readIORef (xErased k)
+  pure (if S.null r then [] else [ v | v <- vs, retiredKey v `S.member` r ])
+
 -- | Make these ids gone from the world.  Call with the lock held.  The steps, and why a crash anywhere is safe:
 --
 -- 1. 'sealNow', so that nothing of the erased ids is left in the tail (a record cannot reach the tail);
@@ -551,12 +610,21 @@ ownedBy k attrs owners (lo, hi)
 -- Nothing new to erase (the ids are not in any chunk, or already gone) writes nothing and keeps the generation.
 -- This part knows nothing of the khana: whoever owns \"now\" takes the entities out of it after this, and tells
 -- it the generation (see 'Hosigraph.erase').
+--
+-- @retire@ are the public ids of the erased entities ('valuesErased'): they are kept, as digests, in the same swap,
+-- and not given again ('retiredAmong').
 eraseNow :: Events -> Erase.EraseSet -> IO EraseDone
-eraseNow k set0 = do
+eraseNow k set0 = eraseNowRetiring k set0 []
+
+-- | 'eraseNow', and these public ids retired in the same swap.
+eraseNowRetiring :: Events -> Erase.EraseSet -> [Value] -> IO EraseDone
+eraseNowRetiring k set0 retire = do
   refuseWhileHeld k "erase"
   sealed <- sealNow k
   mf <- readIORef (xManifest k)
   erased <- readIORef (xErased k)
+  let retired' = S.union (erRetired erased) (S.fromList (map retiredKey retire))
+      newRetired = retired' /= erRetired erased
   let set = withoutReserved set0
       fate c =
         let mine = Erase.restrictTo (ceMinId c, ceMaxId c) set
@@ -566,10 +634,17 @@ eraseNow k set0 = do
            else if new == Erase.fromRanges [(ceMinId c, ceMaxId c)] then Drop
            else Record new
       fates = [ (c, fate c) | c <- mfChunks mf ]
-  if all (isKeep . snd) fates then pure (EraseDone sealed [] [] (mfEraseGen mf)) else do
+  if all (isKeep . snd) fates && not newRetired then pure (EraseDone sealed [] [] (mfEraseGen mf)) else do
     let gen = mfEraseGen mf + 1
     let anyRecord = not (null [ () | (_, Record _) <- fates ])
-    when anyRecord (createDirectoryIfMissing True (eraseDir k))      -- a world that only ever dropped chunks has no erase/
+    when (anyRecord || newRetired) (createDirectoryIfMissing True (eraseDir k))      -- a world that only ever dropped chunks has no erase/
+    retiredFe <- if not newRetired then pure (mfRetired mf) else do
+      let nm   = "retired-" ++ show gen ++ ".txt"
+          bs   = encodeRetired retired'
+          path = eraseDir k </> nm
+      B.writeFile path bs
+      syncFile path
+      pure (Just (FileEntry nm (B.length bs) (sha256Hex bs)))
     kept <- forM fates $ \(c, f) -> case f of
       Keep      -> pure (Just c)
       Drop      -> pure Nothing
@@ -580,8 +655,8 @@ eraseNow k set0 = do
         B.writeFile path bs
         syncFile path
         pure (Just c { ceErase = Just (FileEntry nm (B.length bs) (sha256Hex bs)) })
-    when anyRecord $ syncDir (eraseDir k) >> syncDir (xDir k)        -- the records, and erase/ itself the first time
-    let mf' = mf { mfGeneration = mfGeneration mf + 1, mfEraseGen = gen, mfChunks = catMaybes kept }
+    when (anyRecord || newRetired) $ syncDir (eraseDir k) >> syncDir (xDir k)        -- the records, and erase/ itself the first time
+    let mf' = mf { mfGeneration = mfGeneration mf + 1, mfEraseGen = gen, mfChunks = catMaybes kept, mfRetired = retiredFe }
     writeManifest (xDir k) mf'                         -- the commit point
     erased' <- loadErased (xDir k) mf'                 -- read back what open would read: memory and disk say one thing
     writeIORef (xManifest k) mf'
@@ -590,6 +665,7 @@ eraseNow k set0 = do
         replaced = [ feName fe | (c, Record _) <- fates, Just fe <- [ceErase c] ]      -- the older, smaller record of a chunk that has a bigger one now
     mapM_ (retire k) dropped
     forM_ replaced $ \n -> removePathForcibly (eraseDir k </> n)
+    forM_ [ fe | newRetired, Just fe <- [mfRetired mf] ] $ \fe -> removePathForcibly (eraseDir k </> feName fe)   -- the smaller list it replaces
     pure (EraseDone sealed (map ceName dropped) [ ceName c | (c, Record _) <- fates ] gen)
   where
     isKeep Keep = True
@@ -828,7 +904,7 @@ copyWorld k partial = do
     forM_ [ n | n <- early, not (n `S.member` listed) ] $ \n -> removePathForcibly (chunksTo </> n)
     forM_ [ c | c <- mfChunks mf, ceName c `notElem` early ] copyChunk
     syncDir chunksTo
-    let records = [ fe | c <- mfChunks mf, Just fe <- [ceErase c] ]
+    let records = [ fe | c <- mfChunks mf, Just fe <- [ceErase c] ] ++ [ fe | Just fe <- [mfRetired mf] ]
     unless (null records) $ do
       createDirectory (partial </> "erase")
       forM_ records $ \fe -> copyChecked (eraseDir k </> feName fe) (partial </> "erase" </> feName fe) fe
@@ -1228,7 +1304,24 @@ verifyEvents k = do
       let p1 = [ "manifest on disk differs from the one in memory" | mf /= memMf ]
       p2 <- concat <$> forM (mfChunks mf) (checkChunk k)
       p3 <- concat <$> forM (mfChunks mf) (checkRecord k)
-      pure (True, p1 ++ p2 ++ p3)
+      p4 <- checkRetired k mf
+      pure (True, p1 ++ p2 ++ p3 ++ p4)
+
+-- | The file of retired public ids, if the world has one: there, the file the manifest signed, and readable as one.
+checkRetired :: Events -> Manifest -> IO [String]
+checkRetired k mf = case mfRetired mf of
+  Nothing -> pure []
+  Just fe -> do
+    let path = eraseDir k </> feName fe
+        tag s = "retired public ids " ++ feName fe ++ " " ++ s
+    exists <- doesFileExist path
+    if not exists then pure [tag "is missing"] else do
+      r <- try (B.readFile path)
+      pure $ case r of
+        Left (e :: SomeException) -> [tag ("is unreadable: " ++ show e)]
+        Right bs ->
+          [ tag "does not match its recorded hash/size" | B.length bs /= feBytes fe || sha256Hex bs /= feSha256 fe ]
+          ++ either (\why -> [tag why]) (const []) (decodeRetired bs)
 
 -- | A chunk's erase record, if it has one: the file is there, it is the file the manifest signed
 -- (size and SHA-256), and it reads as an erase record (its own magic and CRC).
