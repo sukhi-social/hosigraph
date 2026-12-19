@@ -77,6 +77,8 @@ module Hosigraph.Internal.Raw
     -- * Experimental (may change, or go, in a 0.2.x)
     -- ** Cold storage: a quiet month goes cold
   , FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), freeze
+    -- ** The carry: a closed month keeps only what makes now
+  , CarryOptions(..), defaultCarryOptions, CarryReport(..), carry
     -- ** How a question about the past was answered
   , historyTrace, LookupTrace(..), Probe(..), probeSays
     -- ** The newest n, from the end of an index
@@ -114,12 +116,13 @@ import           System.FilePath ((</>), addTrailingPathSeparator)
 import           Hosigraph.Internal.Backfill
 import qualified Hosigraph.Internal.Erase as Erase
 import           Hosigraph.Internal.Event
+import           Hosigraph.Internal.Fold (carryEvents)
 import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStats(..), LookupTrace(..), Recorded(..), SealReport(..), BackupDone(..))
 import qualified Hosigraph.Internal.Events as E
 import           Hosigraph.Internal.Id
 import           Hosigraph.Internal.Khana
 import           Hosigraph.Internal.Khana.Racket (RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, racketAvailable)
-import           Hosigraph.Internal.Manifest (ChunkEntry(..))
+import           Hosigraph.Internal.Manifest (ChunkEntry(..), Manifest(..))
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Probe
 import           Hosigraph.Internal.Sync
@@ -1143,6 +1146,62 @@ freeze h opts = do
   done <- E.freezeCold (hEvents h) (max 0 (foMaxUnits opts))
   pure (FreezeReport [ (E.fzUnit d, E.fzInto d) | d <- done, not (E.fzSkipped d), not (null (E.fzMerged d)) ]
                      [ E.fzUnit d | d <- done, E.fzSkipped d ])
+
+-- ---------------------------------------------------------------------------
+-- The carry (繰越)
+
+data CarryOptions = CarryOptions
+  { carThrough   :: Word64         -- ^ close the events up to this seq (no further than what is sealed: 'maxBound', the default, is "all that is sealed")
+  , carBefore    :: Maybe Month    -- ^ only the months (creation months of the entities) before this one; 'Nothing' (the default): every month
+  , carMaxMonths :: Int            -- ^ at most this many months in this call (the oldest first)
+  , carKeep      :: [Keyword]      -- ^ attributes whose events all stay, whatever the cut (the primary key, and any @hosi.@ attribute, always do)
+  }
+
+-- | Every sealed event, every month, all at once, keeping only the primary key whole.
+defaultCarryOptions :: CarryOptions
+defaultCarryOptions = CarryOptions { carThrough = maxBound, carBefore = Nothing, carMaxMonths = maxBound, carKeep = [] }
+
+data CarryReport = CarryReport
+  { cyCarried :: [(Month, Int, Int)]   -- ^ each month that was written again: the events it had, and the events left
+  , cyUntouched :: [Month]             -- ^ months read that had nothing to leave out (nothing was written)
+  , cySkipped :: [Month]               -- ^ months it gave up on because an erase or a rewrite changed them meanwhile; the next call finds them
+  , cyCut :: Word64                    -- ^ the cut it used
+  } deriving Show
+
+-- | The carry, as a bookkeeper closes a period: in each month, of the events up to the cut, keep only those that make
+-- "now" at the cut (for each fact that holds, its last Create), and let the rest go from the disk: a Create and the
+-- Delete that took it out again, a value that a newer one of a cardinality-one attribute replaced.  The ids, the seqs of
+-- what is kept and every event after the cut stay as they are, so "now" is the same, today and after any later write,
+-- and the khana is not touched ('Hosigraph.Internal.Fold.carryEvents' has why, and the tests check it).
+--
+-- What changes is the past: 'history' of an entity tells, for the time up to the cut, only what held at the cut.  An
+-- 'EraseOwnedBy' finds an entity by the Creates its events still have, so a thing whose owner was changed, or taken out,
+-- before the cut is no longer found by the old owner.  A backup taken before still has all of it.  The primary key keeps
+-- all its events (what a public id names goes by the first one), and so does each attribute in 'carKeep'.
+--
+-- What "cardinality one" means is the schema this Hosi was opened with, the one the khana folds with.  A carry made under
+-- one schema and a khana rebuilt later under another that gives an attribute cardinality many do not agree on the values
+-- a newer one replaced: those are gone.
+--
+-- Each month is written again as at most two cold chunks (its Creates and its Deletes), read through the erase records
+-- (so a carry also finishes an Erase there); a month that has nothing to leave out is not written.  The erased facts'
+-- bytes in the khana's file are 'clean''s; the carry does not need it, as "now" did not change.  There is no scheduler:
+-- call it when the host is quiet, without holding any lock of this Hosi.  While a live backfill runs it is refused,
+-- as 'erase', 'clean' and 'freeze' are.
+carry :: Hosi -> CarryOptions -> IO CarryReport
+carry h opts = do
+  mf <- E.manifestNow (hEvents h)
+  let months = take (max 0 (carMaxMonths opts))
+                 [ m | m <- S.toAscList (S.fromList (map ceMonth (mfChunks mf))), maybe True (m <) (carBefore opts) ]
+      keepSet = S.fromList (carKeep opts ++ [ pkAttr pk | Just pk <- [hcPrimaryKey (hCfg h)] ])
+      keep a = a `S.member` keepSet || "hosi." `T.isPrefixOf` kwText a
+      folding evs cut = carryEvents (hSchema h) keep cut evs
+  done <- mapM (E.carryMonth (hEvents h) folding (carThrough opts)) months
+  pure CarryReport
+    { cyCarried   = [ (E.cdMonth d, E.cdRead d, E.cdKept d) | d <- done, not (E.cdSkipped d), not (null (E.cdMerged d)) ]
+    , cyUntouched = [ E.cdMonth d | d <- done, not (E.cdSkipped d), null (E.cdMerged d) ]
+    , cySkipped   = [ E.cdMonth d | d <- done, E.cdSkipped d ]
+    , cyCut       = maybe (carThrough opts) E.cdThrough (listToMaybe done) }
 
 -- ---------------------------------------------------------------------------
 -- Reading "now"

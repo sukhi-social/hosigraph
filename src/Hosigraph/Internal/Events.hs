@@ -37,6 +37,7 @@ module Hosigraph.Internal.Events
   , RewriteDone(..), rewriteErased
     -- * Letting a quiet unit go cold
   , FreezeDone(..), freezeUnit, coldUnits, freezeCold, flushAccess, Stamp(..), stampsOf
+  , CarryDone(..), carryMonth, manifestNow
     -- * Copying the world
   , BackupDone(..), backupEvents
     -- * Finding them again
@@ -771,6 +772,88 @@ freezeCold k limit = do
   done  <- mapM (freezeUnit k) units
   flushAccess k
   pure done
+
+-- ---------------------------------------------------------------------------
+-- Carrying forward
+
+-- | The manifest of the world now (a moment's look; it may have moved by the time the caller acts).
+manifestNow :: Events -> IO Manifest
+manifestNow k = withEventsLock k (readIORef (xManifest k))
+
+-- | What a 'carryMonth' did.
+data CarryDone = CarryDone
+  { cdMonth   :: Month
+  , cdThrough :: Word64           -- ^ the cut it used: what was asked, or the last sealed seq if that is smaller
+  , cdRead    :: Int              -- ^ the events of the month it read (through the erase records)
+  , cdKept    :: Int              -- ^ ...and how many of them are left
+  , cdMerged  :: [String]         -- ^ the chunks it replaced (and are gone from the world); none when nothing was left out
+  , cdInto    :: [String]         -- ^ the cold chunks that took their place: one for the Creates and one for the Deletes, when there are any
+  , cdSkipped :: Bool             -- ^ the world changed under it (an erase or a rewrite got there first): nothing was done, and the next call finds the month again
+  } deriving Show
+
+-- | The carry of one month (the creation month of the entities): every chunk of it, of both kinds, hot and cold, read
+-- /through its erase record/, its events given to @carry@ (oldest first) with the cut, and what comes back written as at
+-- most two cold chunks, the Creates and the Deletes, in place of all of them.  The cut is at most the last sealed seq:
+-- every event of the month up to it is in these chunks (the tail holds only later ones), and an event sealed while this
+-- runs is later still, in a chunk of its own that is left as it is.
+--
+-- @carry@ is 'Hosigraph.Internal.Fold.carryEvents' with the schema; it may only leave events out (never make one), and
+-- it must not change what the events fold to.  When it leaves nothing out, nothing is written.
+--
+-- Steps, as in 'freezeUnit': (no lock) read and write the scratch directories; (lock) if every chunk read is still in
+-- the manifest as it was, give the scratch directories their names and swap in the manifest, /the commit point/; then
+-- 'retire' the old chunks.  A crash before the swap leaves scratch the next open sweeps.
+carryMonth :: Events -> ([Event] -> Word64 -> [Event]) -> Word64 -> Month -> IO CarryDone
+carryMonth k carry through month = withMVar (xRewrite k) $ \_ -> do
+  (mf, erased) <- withEventsLock k (refuseWhileHeld k "carry" >> ((,) <$> readIORef (xManifest k) <*> readIORef (xErased k)))
+  let cut     = min through (mfSealedSeq mf)
+      olds    = [ c | c <- mfChunks mf, ceMonth c == month ]
+      scratch kind = chunksDir k </> (".carry-" ++ kindName kind ++ "-" ++ showMonth month)
+      sweep   = mapM_ (removePathForcibly . scratch) [minBound .. maxBound]
+      nothing skipped = CarryDone month cut 0 0 [] [] skipped
+  if null olds then pure (nothing False) else do
+    sweep
+    made <- try $ do
+      kept <- forM olds $ \c -> do
+        cr  <- openChunkReader (chunksDir k </> ceName c)
+        evs <- readChunkEvents cr
+        let gone = M.findWithDefault Erase.empty (ceName c) (erByChunk erased)
+        pure [ e | e <- evs, not (Erase.member (evId e) gone) ]
+      let evs  = concat kept
+          left = carry evs cut
+      if length left == length evs then pure (length evs, Nothing) else do
+        outs <- forM [ (kind, es) | kind <- [minBound .. maxBound], let es = [ e | e <- left, evKind e == kind ], not (null es) ] $ \(kind, es) -> do
+          info  <- writeColdChunk (scratch kind) (ecColdBlockEvents (xCfg k)) kind month es
+          files <- hashChunkFiles (scratch kind)
+          pure (kind, info, [ FileEntry fn b sh | (fn, b, sh) <- files ])
+        pure (length evs, Just (length left, outs))
+    case made of
+      Left (e :: SomeException) -> do
+        stillThere <- (\now -> all (`elem` mfChunks now) olds) <$> withEventsLock k (readIORef (xManifest k))
+        sweep
+        if stillThere then throwIO e else pure (nothing True)
+      Right (n, Nothing) -> pure ((nothing False) { cdRead = n, cdKept = n })
+      Right (n, Just (nLeft, outs)) -> withEventsLock k $ do
+        now  <- readIORef (xManifest k)
+        held <- chunksHeld k
+        if any (`notElem` mfChunks now) olds || held then sweep >> pure (nothing True) else do
+          let named    = zip [mfNextChunk now ..] outs
+              entries  = [ (entryFromInfo (chunkName i kind month) info fs) { ceTier = "cold" } | (i, (kind, info, fs)) <- named ]
+              oldNames = map ceName olds
+              place c | [ceName c] == take 1 oldNames = entries   -- the new chunks stand where the first old one stood
+                      | ceName c `elem` oldNames      = []
+                      | otherwise                     = [c]
+          forM_ (zip entries outs) $ \(c, (kind, _, _)) -> renameDirectory (scratch kind) (chunksDir k </> ceName c)
+          syncDir (chunksDir k)
+          let mf' = now { mfGeneration = mfGeneration now + 1
+                        , mfNextChunk  = mfNextChunk now + length entries
+                        , mfChunks     = concatMap place (mfChunks now) }
+          writeManifest (xDir k) mf'                                -- the commit point
+          erased' <- loadErased (xDir k) mf'
+          writeIORef (xManifest k) mf'
+          writeIORef (xErased k) erased'
+          mapM_ (retire k) olds
+          pure (CarryDone month cut n nLeft oldNames (map ceName entries) False)
 
 -- ---------------------------------------------------------------------------
 -- Copying the world

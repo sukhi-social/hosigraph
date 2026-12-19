@@ -1,5 +1,9 @@
 # Changelog
 
+## hosigraph (unreleased)
+
+* **`carry`: a closed month keeps only what makes now** (experimental). In each month, of the events up to a cut, only the last Create of each fact that holds at the cut stays; a Create and its Delete, a cardinality-one value a newer one replaced, and a Delete of nothing go from the disk. IDs and seqs stay, "now" stays (checked with QuickCheck and against a rebuilt khana), the khana is not touched, and the tail is not read. A month is written again as at most two cold chunks. What it costs is the past: `history` before the cut answers only what held at the cut, and `EraseOwnedBy` no longer finds a thing by an owner it had before. Not yet at the C door, in `hosigraph-ex` or in `ecto_hosi`. [The guide](docs/guide.md#carry-a-closed-month-keeps-only-what-makes-now).
+
 ## ecto_hosi (unreleased)
 
 * **ecto_hosi: a `hosi_keyword` field may be an `Ecto.Enum` of strings.** Elixir then sees the atom (`:public`), the store keeps the keyword as before, and a query compares the field with the atoms or their strings. Every value the enum dumps must be on the keyword's list, or building the model raises. A `:string` field works as it did.

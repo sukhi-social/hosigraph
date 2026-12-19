@@ -26,6 +26,7 @@ module Hosigraph
   , Stats(..), stats, BackupDone(..), backup
   , CleanOptions(..), defaultCleanOptions, CleanReport(..), clean
   , FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), freeze
+  , CarryOptions(..), defaultCarryOptions, CarryReport(..), carry
   , Month, showMonth
     -- * Migration
   , Mig.MigrationStatus(..), migrationStatus, migrateMissingPrimaryIds, migrateMissingPrimaryIdsProvided, migrateMissingPrimaryIdsAsNumericStrings
@@ -55,7 +56,7 @@ import qualified Hosigraph.Internal.Raw as Raw
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import qualified Takka.Syntax as Q
 import           Hosigraph.Lru
-import           Hosigraph.Internal.Raw (HosiConfig(..), PrimaryKey(..), KhanaBackend(..), RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, Tokenizer(..), KhanaRuntime, HosiError(..), Kind(..), LookupTrace(..), Probe(..), probeSays, Stats(..), BackupDone(..), CleanOptions(..), defaultCleanOptions, CleanReport(..), FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), Month, showMonth, Coverage(..), cvQueryable, BackfillStage(..))
+import           Hosigraph.Internal.Raw (HosiConfig(..), PrimaryKey(..), KhanaBackend(..), RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, Tokenizer(..), KhanaRuntime, HosiError(..), Kind(..), LookupTrace(..), Probe(..), probeSays, Stats(..), BackupDone(..), CleanOptions(..), defaultCleanOptions, CleanReport(..), FreezeOptions(..), defaultFreezeOptions, FreezeReport(..), CarryOptions(..), defaultCarryOptions, CarryReport(..), Month, showMonth, Coverage(..), cvQueryable, BackfillStage(..))
 import           Takka.Types (Keyword(..), Schema, ValueType(..), AttrSchema(..), attr, ref, many, identity, uniqueValue, tuple, fulltext)
 import qualified Takka.Types as T
 import           Hosigraph.Internal.Manifest (ChunkEntry(..))
@@ -523,6 +524,10 @@ clean h = Raw.clean (hRaw h)
 
 freeze :: Hosi -> FreezeOptions -> IO FreezeReport
 freeze h = Raw.freeze (hRaw h)
+
+-- | 'Hosigraph.Internal.Raw.carry': in each closed month, keep only the events that make "now" at the cut.
+carry :: Hosi -> CarryOptions -> IO CarryReport
+carry h = Raw.carry (hRaw h)
 
 -- | A query input.  Entity references inside values are explicit 'VRef's; use 'InRulesEdn' for
 -- rule text so tagged public entity literals can be rewritten.
