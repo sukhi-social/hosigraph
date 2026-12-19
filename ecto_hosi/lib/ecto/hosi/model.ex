@@ -525,21 +525,6 @@ defmodule Ecto.Hosi.Model do
               "seeing the string or the atom, hosigraph keeps the keyword)"
     end
 
-    case enum_dump_values(type) do
-      nil ->
-        :ok
-
-      dumped ->
-        case dumped -- values do
-          [] ->
-            :ok
-
-          missing ->
-            raise ArgumentError,
-                  "#{by}: the Ecto.Enum dumps #{inspect(missing)}, which the keyword's list " <>
-                    "#{inspect(values)} does not have (a value of the field must be a keyword)"
-        end
-    end
 
     unless is_list(values) and values != [] and
              Enum.all?(values, &(is_binary(&1) and &1 =~ @keyword)) and values == Enum.uniq(values) do
@@ -551,10 +536,39 @@ defmodule Ecto.Hosi.Model do
     Map.new(values, &{&1, String.to_atom(&1)})
   end
 
+  # An `Ecto.Enum` on a keyword attribute, whichever declaration gave the attribute its list: each
+  # value it writes must be on the list, and must be its atom's own name (`values: [:open]`, not
+  # `[open: "o"]`), since a query's atom is matched as the keyword itself (`Goal`'s shortcut).
+  defp enum_fits_keyword!(%{ecto: ecto, by: by}, keyword) do
+    case enum_mappings(ecto) do
+      nil ->
+        :ok
+
+      mappings ->
+        renamed = for {atom, text} <- mappings, Atom.to_string(atom) != text, do: {atom, text}
+
+        if renamed != [] do
+          raise ArgumentError,
+                "#{by}: an Ecto.Enum on a keyword writes each atom as its own name, " <>
+                  "got #{inspect(renamed)}"
+        end
+
+        case Enum.map(mappings, &elem(&1, 1)) -- Map.keys(keyword) do
+          [] ->
+            :ok
+
+          missing ->
+            raise ArgumentError,
+                  "#{by}: the Ecto.Enum dumps #{inspect(missing)}, which the keyword's list " <>
+                    "#{inspect(Map.keys(keyword))} does not have (a value of the field must be a keyword)"
+        end
+    end
+  end
+
   # the strings an `Ecto.Enum` field writes, or nil for any other type
-  defp enum_dump_values({:parameterized, {Ecto.Enum, %{on_dump: on_dump}}}), do: Map.values(on_dump)
-  defp enum_dump_values({:parameterized, Ecto.Enum, %{on_dump: on_dump}}), do: Map.values(on_dump)
-  defp enum_dump_values(_type), do: nil
+  defp enum_mappings({:parameterized, {Ecto.Enum, %{on_dump: on_dump}}}), do: Map.to_list(on_dump)
+  defp enum_mappings({:parameterized, Ecto.Enum, %{on_dump: on_dump}}), do: Map.to_list(on_dump)
+  defp enum_mappings(_type), do: nil
 
   # How the values of a type are kept: two declarations of one attribute must keep them alike.
   defp encoding!(by, type) do
@@ -588,6 +602,8 @@ defmodule Ecto.Hosi.Model do
           end
         end)
       end)
+
+    if spec.keyword, do: Enum.each(declarations, &enum_fits_keyword!(&1, spec.keyword))
 
     hosi_type =
       cond do
