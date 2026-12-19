@@ -273,6 +273,23 @@ defmodule Ecto.Hosi.Test.Link do
   end
 end
 
+defmodule Ecto.Hosi.Test.Gate do
+  use Ecto.Schema
+  use Ecto.Hosi.Test.Table, "gate"
+  import Ecto.Changeset
+
+  # Elixir sees :open, the store keeps :open, the strings sit between
+  hosi_keyword :state, ["open", "shut", "gone"]
+
+  schema "gate" do
+    field(:here, :boolean, default: true)
+    field(:name, :string)
+    field(:state, Ecto.Enum, values: [:open, :shut, :gone], default: :open)
+  end
+
+  def changeset(gate, attrs), do: cast(gate, attrs, [:name, :state])
+end
+
 # not given to the Repo: schemas that must be refused
 defmodule Ecto.Hosi.Test.BadKeyword do
   use Ecto.Schema
@@ -367,5 +384,29 @@ defmodule Ecto.Hosi.Test.UserName do
     field(:here, :boolean, default: true)
     field(:name, :string)
     field(:email, :string)
+  end
+end
+
+defmodule Ecto.Hosi.Test.BadKeywordEnum do
+  use Ecto.Schema
+  use Ecto.Hosi.Test.Table, "bad_keyword_enum"
+
+  hosi_keyword :n, ["a", "b"]
+
+  schema "bad_keyword_enum" do
+    field(:here, :boolean, default: true)
+    field(:n, Ecto.Enum, values: [:a, :b, :c])
+  end
+end
+
+defmodule Ecto.Hosi.Test.BadKeywordEnumName do
+  use Ecto.Schema
+  use Ecto.Hosi.Test.Table, "bad_keyword_enum_name"
+
+  hosi_keyword :n, ["a", "b"]
+
+  schema "bad_keyword_enum_name" do
+    field(:here, :boolean, default: true)
+    field(:n, Ecto.Enum, values: [a: "a", bee: "b"])
   end
 end

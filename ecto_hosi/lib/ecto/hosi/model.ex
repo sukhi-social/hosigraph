@@ -517,11 +517,14 @@ defmodule Ecto.Hosi.Model do
   @keyword ~r/\A[A-Za-z][A-Za-z0-9_.\-]*\z/
 
   defp keyword_values!(by, type, values) do
-    unless type == :string do
+    # `Ecto.Enum` over strings is a string field too: it dumps its atoms to these strings, and
+    # loads them back as atoms (`Ecto.Type.type/1` is `:string` for it)
+    unless Ecto.Type.type(type) == :string do
       raise ArgumentError,
-            "#{by}: a keyword needs a :string field (Elixir keeps seeing the string, " <>
-              "hosigraph keeps the keyword)"
+            "#{by}: a keyword needs a :string field, or an Ecto.Enum of strings (Elixir keeps " <>
+              "seeing the string or the atom, hosigraph keeps the keyword)"
     end
+
 
     unless is_list(values) and values != [] and
              Enum.all?(values, &(is_binary(&1) and &1 =~ @keyword)) and values == Enum.uniq(values) do
@@ -532,6 +535,40 @@ defmodule Ecto.Hosi.Model do
 
     Map.new(values, &{&1, String.to_atom(&1)})
   end
+
+  # An `Ecto.Enum` on a keyword attribute, whichever declaration gave the attribute its list: each
+  # value it writes must be on the list, and must be its atom's own name (`values: [:open]`, not
+  # `[open: "o"]`), since a query's atom is matched as the keyword itself (`Goal`'s shortcut).
+  defp enum_fits_keyword!(%{ecto: ecto, by: by}, keyword) do
+    case enum_mappings(ecto) do
+      nil ->
+        :ok
+
+      mappings ->
+        renamed = for {atom, text} <- mappings, Atom.to_string(atom) != text, do: {atom, text}
+
+        if renamed != [] do
+          raise ArgumentError,
+                "#{by}: an Ecto.Enum on a keyword writes each atom as its own name, " <>
+                  "got #{inspect(renamed)}"
+        end
+
+        case Enum.map(mappings, &elem(&1, 1)) -- Map.keys(keyword) do
+          [] ->
+            :ok
+
+          missing ->
+            raise ArgumentError,
+                  "#{by}: the Ecto.Enum dumps #{inspect(missing)}, which the keyword's list " <>
+                    "#{inspect(Map.keys(keyword))} does not have (a value of the field must be a keyword)"
+        end
+    end
+  end
+
+  # the strings an `Ecto.Enum` field writes, or nil for any other type
+  defp enum_mappings({:parameterized, {Ecto.Enum, %{on_dump: on_dump}}}), do: Map.to_list(on_dump)
+  defp enum_mappings({:parameterized, Ecto.Enum, %{on_dump: on_dump}}), do: Map.to_list(on_dump)
+  defp enum_mappings(_type), do: nil
 
   # How the values of a type are kept: two declarations of one attribute must keep them alike.
   defp encoding!(by, type) do
@@ -565,6 +602,8 @@ defmodule Ecto.Hosi.Model do
           end
         end)
       end)
+
+    if spec.keyword, do: Enum.each(declarations, &enum_fits_keyword!(&1, spec.keyword))
 
     hosi_type =
       cond do
