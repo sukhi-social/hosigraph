@@ -1,5 +1,11 @@
 # Changelog
 
+## ecto_hosi 0.3.6 (unreleased)
+
+Only `ecto_hosi` changes; `hosigraph` (libhosi), `khana-rkt`, `hosigraph-abi` and `hosigraph-ex` stay as in 0.3.5. Tag `ecto-hosi-v0.3.6`, made from 0.3.5 with this change only (#106).
+
+* **ecto_hosi: a `hosi_keyword` field may be an `Ecto.Enum` of strings.** Elixir then sees the atom (`:public`), the store keeps the keyword as before, and a query compares the field with the atoms or their strings. Every value the enum dumps must be on the keyword's list, or building the model raises. A `:string` field works as it did.
+
 ## ecto_hosi 0.3.5 (2026-12-20)
 
 `hosigraph` (libhosi), `khana-rkt` and `ecto_hosi`'s version change; `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.5`, made from 0.3.4 with this change only.
