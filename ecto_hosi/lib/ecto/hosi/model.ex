@@ -517,10 +517,28 @@ defmodule Ecto.Hosi.Model do
   @keyword ~r/\A[A-Za-z][A-Za-z0-9_.\-]*\z/
 
   defp keyword_values!(by, type, values) do
-    unless type == :string do
+    # `Ecto.Enum` over strings is a string field too: it dumps its atoms to these strings, and
+    # loads them back as atoms (`Ecto.Type.type/1` is `:string` for it)
+    unless Ecto.Type.type(type) == :string do
       raise ArgumentError,
-            "#{by}: a keyword needs a :string field (Elixir keeps seeing the string, " <>
-              "hosigraph keeps the keyword)"
+            "#{by}: a keyword needs a :string field, or an Ecto.Enum of strings (Elixir keeps " <>
+              "seeing the string or the atom, hosigraph keeps the keyword)"
+    end
+
+    case enum_dump_values(type) do
+      nil ->
+        :ok
+
+      dumped ->
+        case dumped -- values do
+          [] ->
+            :ok
+
+          missing ->
+            raise ArgumentError,
+                  "#{by}: the Ecto.Enum dumps #{inspect(missing)}, which the keyword's list " <>
+                    "#{inspect(values)} does not have (a value of the field must be a keyword)"
+        end
     end
 
     unless is_list(values) and values != [] and
@@ -532,6 +550,11 @@ defmodule Ecto.Hosi.Model do
 
     Map.new(values, &{&1, String.to_atom(&1)})
   end
+
+  # the strings an `Ecto.Enum` field writes, or nil for any other type
+  defp enum_dump_values({:parameterized, {Ecto.Enum, %{on_dump: on_dump}}}), do: Map.values(on_dump)
+  defp enum_dump_values({:parameterized, Ecto.Enum, %{on_dump: on_dump}}), do: Map.values(on_dump)
+  defp enum_dump_values(_type), do: nil
 
   # How the values of a type are kept: two declarations of one attribute must keep them alike.
   defp encoding!(by, type) do
