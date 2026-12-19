@@ -1,0 +1,44 @@
+(* 出力: main = (<0, 1, 0, 1, 1, 0> | <0, 1, 0, 1, 1, 0> | <0, 1, 0, 1, 1, 0> | <0, 1, 0, 1, 1, 0> | <0, 1, 0, 1, 1, 0> | <0, 1, 0, 1, 1, 0>) *)
+(* khana.sara を試す。出来事を順に当てた答え(replay)と、khana の答え(holds)が、順番と区切り方によらず同じになるか *)
+use hosigraph.khana;
+
+ones := <"name">;
+
+(* name は一つしか値を持たない。tag は何個でも *)
+evs := <
+  (1 | ("n1" | "name" | "Shiro") -> Op.Create) -> Ev.Ev,
+  (2 | ("n1" | "tag" | "cat") -> Op.Create) -> Ev.Ev,
+  (3 | ("n1" | "tag" | "dog") -> Op.Create) -> Ev.Ev,
+  (4 | ("n1" | "name" | "Kuro") -> Op.Create) -> Ev.Ev,
+  (5 | ("n1" | "tag" | "cat") -> Op.Delete) -> Ev.Ev,
+  (6 | ("n2" | "tag" | "cat") -> Op.Create) -> Ev.Ev,
+  (7 | ("n2" | "tag" | "cat") -> Op.Delete) -> Ev.Ev,
+  (8 | ("n2" | "tag" | "cat") -> Op.Create) -> Ev.Ev
+>;
+
+qs := <("n1" | "name" | "Shiro"), ("n1" | "name" | "Kuro"), ("n1" | "tag" | "cat"), ("n1" | "tag" | "dog"),
+       ("n2" | "tag" | "cat"), ("n2" | "name" | "Shiro")>;
+
+rev : A* => A* => A*;
+rec rev acc := _ -> (:)? -> { Up(h | t) |-> t -> rev ((h | acc) -> (:)) ; Down |-> acc };
+
+firstN : Int => A* => A*;
+rec firstN n := _ -> xs |-> { (n = 0)? -> <> ; else -> xs -> (:)? -> { Up(h | t) |-> (h | (t -> firstN (n - 1))) -> (:) ; Down |-> <> } };
+skipN : Int => A* => A*;
+rec skipN n := _ -> xs |-> { (n = 0)? -> xs ; else -> xs -> (:)? -> { Up(h | t) |-> t -> skipN (n - 1) ; Down |-> <> } };
+
+ask : ((Str | Str | Str) | (Int | Int))* => Int*;
+ask st := qs -> map (fn [ k |-> st -> holds ones k ]);
+
+truth := qs -> map (fn [ k |-> (evs -> replay ones) -> memberK k ]);
+inOrder := evs -> absorb -> ask;
+backwards := evs -> rev <> -> absorb -> ask;
+halves := (evs -> firstN 3 -> absorb) -> join (evs -> skipN 3 -> absorb) -> ask;
+halvesSwapped := (evs -> skipN 3 -> absorb) -> join (evs -> firstN 3 -> absorb) -> ask;
+
+(* 1 番目、3 番目… と 2 番目、4 番目… に分けて、別々に畳んでからまとめる(並べて畳むのと同じ) *)
+odds : A* => A*;
+rec odds := _ -> (:)? -> { Up(h | t) |-> (h | (t -> skipN 1 -> odds)) -> (:) ; Down |-> <> };
+interleaved := (evs -> odds -> absorb) -> join (evs -> skipN 1 -> odds -> absorb) -> ask;
+
+main := ( truth | inOrder | backwards | halves | halvesSwapped | interleaved );

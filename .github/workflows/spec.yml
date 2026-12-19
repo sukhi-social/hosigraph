@@ -52,13 +52,17 @@ jobs:
       - name: The build of the dependencies (not Mathlib's)
         uses: actions/cache@v4
         with:
+          # lean-cvc5 unpacks the cvc5 release beside its sources (vendor/veil/cvc5/cvc5-<target>), outside
+          # .lake, and records that in .lake/build/cvc5Enums.trace. Keep the two together: a restored trace
+          # with no release skips the download and sends the build to libraries that are not there.
           path: |
             spec/.lake/packages/*/.lake
             !spec/.lake/packages/mathlib/.lake
             spec/vendor/**/.lake
-          key: spec-deps-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-${{ hashFiles('spec/vendor/**') }}
+            spec/vendor/veil/cvc5/cvc5-*
+          key: spec-deps-v2-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-${{ hashFiles('spec/vendor/**') }}
           restore-keys: |
-            spec-deps-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-
+            spec-deps-v2-${{ runner.os }}-${{ hashFiles('spec/lean-toolchain', 'spec/lake-manifest.json', 'spec/lakefile.toml') }}-
 
       - name: Mathlib's cache
         run: lake exe cache get
