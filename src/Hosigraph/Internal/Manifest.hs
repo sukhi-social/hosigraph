@@ -22,6 +22,11 @@
 -- erase record is written as @hosi-manifest/2@, with an @eraseGen@ that only goes up; a world that
 -- never had one stays @hosi-manifest/1@, byte for byte what it was.  A reader that does not know
 -- @/2@ refuses the file instead of leaving the field out and showing what was erased.
+--
+-- /Retired public ids./  A world that erased an entity with a public id keeps that id from being given again: the
+-- digests of the erased ids are in one file of @erase/@ ('mfRetired').  Such a world is written as @hosi-manifest/4@,
+-- which says the UUID mark in a field of its own (@uuid@) and lists the file (@retired@).  A reader that does not
+-- know @/4@ refuses it, instead of leaving the field out and letting an erased id name a new entity.
 module Hosigraph.Internal.Manifest
   ( Manifest(..), ChunkEntry(..), FileEntry(..), emptyManifest
   , readManifest, writeManifest, manifestFile, entryFromInfo
@@ -79,10 +84,11 @@ data Manifest = Manifest
   , mfChunks     :: [ChunkEntry]
   , mfEraseGen   :: Int           -- ^ counter for erase record names; only goes up (0: this world never had a record)
   , mfUuid       :: Bool          -- ^ a UUID was sealed into this world (never goes back to 'False')
+  , mfRetired    :: Maybe FileEntry  -- ^ the public ids that an erase took, which are not given again (a file in @erase/@), if any
   } deriving (Eq, Show)
 
 emptyManifest :: Manifest
-emptyManifest = Manifest 0 0 1 [] 0 False
+emptyManifest = Manifest 0 0 1 [] 0 False Nothing
 
 chunkEntryHash :: [FileEntry] -> String
 chunkEntryHash fs = sha256Hex (BC.pack (concat [ feName f ++ ":" ++ feSha256 f ++ ";" | f <- fs ]))
@@ -133,17 +139,21 @@ instance ToJSON Manifest where
   toJSON m = object $
     [ "format" .= format, "generation" .= mfGeneration m
     , "sealedSeq" .= mfSealedSeq m, "nextChunk" .= mfNextChunk m, "chunks" .= mfChunks m ]
-    ++ [ "eraseGen" .= mfEraseGen m | mfUuid m || hasEraseState m ]
+    ++ [ "eraseGen" .= mfEraseGen m | mfUuid m || hasEraseState m || retired ]
+    ++ concat [ ["uuid" .= mfUuid m, "retired" .= fe] | Just fe <- [mfRetired m] ]
     where
+      retired = isJust (mfRetired m)
       format :: T.Text
-      format | mfUuid m        = "hosi-manifest/3"
+      format | retired         = "hosi-manifest/4"
+             | mfUuid m        = "hosi-manifest/3"
              | hasEraseState m = "hosi-manifest/2"
              | otherwise       = "hosi-manifest/1"
 
 instance FromJSON Manifest where
   parseJSON = withObject "manifest" $ \o -> do
     fmt <- o .: "format"
-    let withGen uuid g = Manifest <$> o .: "generation" <*> o .: "sealedSeq" <*> o .: "nextChunk" <*> o .: "chunks" <*> pure g <*> pure uuid
+    let withGen' uuid g r = Manifest <$> o .: "generation" <*> o .: "sealedSeq" <*> o .: "nextChunk" <*> o .: "chunks" <*> pure g <*> pure uuid <*> pure r
+        withGen uuid g = withGen' uuid g Nothing
     case fmt :: T.Text of
       "hosi-manifest/1" -> do
         m     <- withGen False 0
@@ -154,6 +164,11 @@ instance FromJSON Manifest where
         pure m
       "hosi-manifest/2" -> o .: "eraseGen" >>= withGen False
       "hosi-manifest/3" -> o .: "eraseGen" >>= withGen True
+      "hosi-manifest/4" -> do
+        g    <- o .: "eraseGen"
+        uuid <- o .: "uuid"
+        r    <- o .: "retired"
+        withGen' uuid g (Just r)
       _                 -> fail ("unknown manifest format " ++ T.unpack fmt)
 
 -- ---------------------------------------------------------------------------

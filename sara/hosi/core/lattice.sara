@@ -1,0 +1,17 @@
+(* hosi.core.lattice: Core/Lattice.lean を写したもの。
+
+   mul が入れ替えてよく(Comm)、同じものを二度かけても変わらない(Idem)とき、
+   要約は「どれが入っているか」だけで決まる。だから、かたまりが重なっても(cover)、
+   もう吸った所からもう一度吸っても(catchUpFrom)、同じ値になる。 *)
+use hosi.core.summary;
+use hosi.core.store;
+use hosi.core.history;
+use hosi.core.kept;
+
+(* j から吸い直す。j は folded より前でもよい(Lean の catchUpFrom) *)
+catchUpFrom : Store E M T => Int => [Kept E T => Kept E T];
+catchUpFrom v j := _ -> { Kept(log | st | n) |-> (log | log -> skip j -> absorbAll v st | log -> length) -> Kept.Kept };
+
+(* Idem を一つの値で確かめる *)
+idem? : Summary E M => ((M | M) => u'() +| d'()) => [M => u'() +| d'()];
+idem? s eq := _ -> m |-> ((m | m) -> times s | m) -> eq;

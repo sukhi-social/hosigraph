@@ -1,0 +1,17 @@
+(* hosi.impl.merge: Impl/Merge.lean を写したもの。
+
+   二つの世界の khana は、max で合わせられる。入れ替えても、組み方を変えても、二度合わせても同じ。
+   ただし、同じ seq を二つの世界が別々に使うと、1 値の属性に値が二つ成り立つ(collide)。
+   どちらの順で一つの世界に書いても、そうはならない。だから、合わせるのは seq が重ならない世界どうしに限る。 *)
+use hosi.spec.basic;
+use hosi.impl.khana;
+
+oneValued : Schema;
+oneValued := fn [ a |-> () -> Card.One ] -> Schema.Schema;
+
+(* 二つの世界が、実体 0 の属性 0 を同じ seq 1 で、片方は 1、片方は 2 にした *)
+worldA : (Int | Op)*;
+worldA := <(1 | (0 | 0 | 1) -> Op.Create)>;
+
+worldB : (Int | Op)*;
+worldB := <(1 | (0 | 0 | 2) -> Op.Create)>;

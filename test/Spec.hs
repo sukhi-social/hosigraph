@@ -1570,7 +1570,7 @@ pureTests =
         (Erase.decode (sealed ("HOSIERS1" <> build (putVar 1 <> putVar (fromIntegral (maxBound :: Int64)) <> putVar 0)))))
 
   , ("manifest: with no erase record nothing changes (hosi-manifest/1, no new key); a record makes it /2; both read back as they were", withTmp $ \dir -> do
-      let plain   = Manifest 3 7 4 [manifestChunk] 0 False
+      let plain   = Manifest 3 7 4 [manifestChunk] 0 False Nothing
           withRec = plain { mfChunks = [manifestChunk { ceErase = Just manifestRecord }], mfEraseGen = 1 }
           emptied = plain { mfEraseGen = 1 }                   -- the record is gone again, the counter is not
           onDisk m = writeManifest dir m >> B.readFile (dir </> manifestFile)
@@ -1585,11 +1585,22 @@ pureTests =
       checkEq "reads back" withRec =<< readManifest dir
       bs3 <- onDisk emptied
       check "when the last record is gone the counter keeps the world /2 (so memory and disk say the same)" (has "hosi-manifest/2" bs3)
-      checkEq "reads back" emptied =<< readManifest dir)
+      checkEq "reads back" emptied =<< readManifest dir
+      let retired = FileEntry "retired-2.txt" 80 (replicate 64 'a')
+          withRetired = emptied { mfRetired = Just retired }
+      bs4 <- onDisk withRetired
+      check "a world that retired a public id is /4, with the file and the UUID mark" (has "hosi-manifest/4" bs4 && has "\"retired\":{" bs4 && has "\"uuid\":false" bs4)
+      checkEq "reads back" withRetired =<< readManifest dir
+      let withBoth = withRetired { mfUuid = True }
+      _ <- onDisk withBoth
+      checkEq "the UUID mark reads back in a /4" withBoth =<< readManifest dir
+      resignManifest dir (swapBytes "\"uuid\":true" "\"uuix\":true")
+      r4 <- try (readManifest dir)
+      check "a /4 without its UUID mark is refused" (case r4 of Left (Corrupt _) -> True; _ -> False))
 
   , ("manifest: a /1 that lists a record or a counter, a /2 without its counter, and a format from the future are refused", withTmp $ \dir -> do
-      let withRec = Manifest 3 7 4 [manifestChunk { ceErase = Just manifestRecord }] 1 False
-          emptied = Manifest 3 7 4 [manifestChunk] 1 False
+      let withRec = Manifest 3 7 4 [manifestChunk { ceErase = Just manifestRecord }] 1 False Nothing
+          emptied = Manifest 3 7 4 [manifestChunk] 1 False Nothing
           refused what m edit = do
             writeManifest dir m
             resignManifest dir edit
@@ -1603,7 +1614,7 @@ pureTests =
       refused "a /1 with a counter" emptied toV1
       refused "a /2 without its counter" withRec (swapBytes "eraseGen" "eraseGeX")
       -- the same refusal is what a build that knows only /1 does with a /2: it reads the format first
-      refused "a format from the future" withRec (swapBytes "hosi-manifest/2" "hosi-manifest/4")
+      refused "a format from the future" withRec (swapBytes "hosi-manifest/2" "hosi-manifest/5")
       -- and a change nobody signed is still refused, as before
       writeManifest dir withRec
       bs <- B.readFile (dir </> manifestFile)
@@ -4220,17 +4231,15 @@ hosiTests be =
               let live = filter (not . erasedId k) made
                   pick j = live !! (j `mod` length live)
               case mv of
-                KNew j age
-                  -- an erased entity's public id is not given again here: today's hosigraph lets it be, Design 3 does not
-                  -- (the next test)
-                  | Just (_, i) <- M.lookup p (kRegistry k), erasedId k i -> go k s made rest
-                  | otherwise -> do
+                KNew j age -> do
                       r <- try (write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt (fromIntegral age)))]) :: IO (Either HosiError WriteReport)
                       case (r, idOnce (Just pk) k (Event s KCreate 0 pk p)) of
                         (Right rep, True) -> do
                           let i = wrTemps rep M.! 1
                           go (foldl' fold1 k [Event s KCreate i pk p, Event (s + 1) KCreate i "person/age" (VInt (fromIntegral age))]) (s + 2) (made ++ [i]) rest
                         (Left (WriteUniqueViolation _ _ _), False) -> go k s made rest
+                        -- an erased entity's public id: the registry keeps it, and the real one refuses it too
+                        (Left (WriteRejected _), False) | Just (_, i) <- M.lookup p (kRegistry k), erasedId k i -> go k s made rest
                         (got, want) -> throwIO (userError ("run " ++ show n ++ ", " ++ show mv ++ ": the rule says " ++ show want ++ ", the real one " ++ show got))
                   where p = pids !! (j `mod` length pids)
                 KAge j age | not (null live) -> do
@@ -4256,7 +4265,7 @@ hosiTests be =
         checkEq ("run " ++ show n ++ ", the public ids, after " ++ show moves) (map (resolveNow k) pids) =<< lookupPrimaryIds h pids
         checkEq "verify clean" [] =<< verify h)
 
-  , ("today an erase gives the public id back, so it can name another entity after; Design 3's registry (Fold.Kept) would refuse that", withTmp $ \dir -> do
+  , ("an erase does not give the public id back: no new entity is given it, after a reopen and a clean too, as Design 3's registry (Fold.Kept) says", withTmp $ \dir -> do
       (_, clock) <- newClock nov11
       let pk = "person/public-id"
           cfg = (cfgWith clock) { hcPrimaryKey = Just (PrimaryKey pk TString) }
@@ -4267,10 +4276,25 @@ hosiTests be =
         _ <- erase h [EraseIds [a]]
         let k = keptOf schema (Just pk) [REvent (Event 1 KCreate a pk p), REvent (Event 2 KCreate a "person/age" (VInt 1)), RErase (Erase.fromIds [a])]
         checkEq "both: the erased entity is named by no one" [resolveNow k p] =<< lookupPrimaryIds h [p]
-        r2 <- write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 2))]
-        let b = wrTemps r2 M.! 1
-        checkEq "today: the id names the new entity" [Just b] =<< lookupPrimaryIds h [p]
-        check "Design 3: the registry keeps it for the erased entity, and the rule refuses the new one" (not (idOnce (Just pk) k (Event 3 KCreate b pk p)))
+        let again = try (write h [Create (Tmp 1) pk (Lit p), Create (Tmp 1) "person/age" (Lit (VInt 2))]) :: IO (Either HosiError WriteReport)
+            refusedNow what = again >>= \r -> case r of
+              Left (WriteRejected _) -> pure ()
+              other -> throwIO (userError (what ++ ": a new entity was given the erased public id: " ++ show other))
+        refusedNow "after the erase"
+        check "Design 3: the registry keeps it for the erased entity, and the rule refuses the new one" (not (idOnce (Just pk) k (Event 3 KCreate 0 pk p)))
+        checkEq "another public id is still given" True . M.member 1 . wrTemps =<< write h [Create (Tmp 1) pk (Lit (VStr "u_b"))]
+        _ <- clean h defaultCleanOptions
+        refusedNow "after clean"
+        checkEq "verify clean" [] =<< verify h
+      withHosiCfg cfg dir $ \h -> do
+        let r = try (write h [Create (Tmp 1) pk (Lit p)]) :: IO (Either HosiError WriteReport)
+        r >>= \x -> case x of
+          Left (WriteRejected _) -> pure ()
+          other -> throwIO (userError ("after a reopen: a new entity was given the erased public id: " ++ show other))
+        files <- listDirectory (dir </> "events" </> "erase")
+        check "the file of retired public ids is there" (any ("retired-" `isPrefixOf`) files)
+        bytes <- mapM (\f -> B.readFile (dir </> "events" </> "erase" </> f)) files
+        check "the erased public id itself is in no file of erase/" (not (any ("u_a" `B.isInfixOf`) bytes))
         checkEq "verify clean" [] =<< verify h)
 
   , ("two khanas are compared page by page: the differences are exact, whatever the page", withTmp $ \dir -> do

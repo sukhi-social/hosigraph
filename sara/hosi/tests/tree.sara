@@ -1,0 +1,312 @@
+(* 三つ組を鍵にした木(core/tree3)と、同じ (e | a) の createSeq の最大(slotMax)の確かめ。
+   512 件を、昇順・降順・ばらばらの順で入れる。昇順と降順は、釣り合いを取らない木ならば列のようになる並び。
+   どの成分も Up () なら合っている。
+   出力: main = (Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up () | Up ()) *)
+use hosi.core.tree3;
+use hosi.impl.khana;
+use hosi.impl.registry;
+use hosi.impl.erase;
+use hosi.impl.event;
+use hosi.spec.basic;
+
+l0 : Int*;
+l0 := <0>;
+l1 : Int*; l1 := l0 ++ l0;
+l2 : Int*; l2 := l1 ++ l1;
+l3 : Int*; l3 := l2 ++ l2;
+l4 : Int*; l4 := l3 ++ l3;
+l5 : Int*; l5 := l4 ++ l4;
+l6 : Int*; l6 := l5 ++ l5;
+l7 : Int*; l7 := l6 ++ l6;
+l8 : Int*; l8 := l7 ++ l7;
+l9 : Int*; l9 := l8 ++ l8;
+
+nums : (Int | Int)*;
+nums := l9 -> numbered;
+
+ascKey : (Int | Int) => Key3;
+ascKey := _ -> (n | z) |-> (n | 0 | 0);
+
+descKey : (Int | Int) => Key3;
+descKey := _ -> (n | z) |-> (1000 - n | 0 | 0);
+
+(* 521 は素数。37 * n mod 521 は n < 521 で重ならない。第三成分に k を入れるので、鍵は重ならない *)
+scrKey : (Int | Int) => Key3;
+scrKey := _ -> (n | z) |-> ((n * 37) mod 521) -> k |-> (((k mod 7) | (k mod 5) | k));
+
+asc : Key3*;
+asc := nums -> map ascKey;
+desc : Key3*;
+desc := nums -> map descKey;
+scr : Key3*;
+scr := nums -> map scrKey;
+
+both : (u'() +| d'() | u'() +| d'()) => u'() +| d'();
+both := _ -> (a | b) |-> a -> { Up |-> b ; Down |-> () -> inD };
+
+eqInt : (Int | Int) => u'() +| d'();
+eqInt := _ -> (a | b) |-> { (a = b)? -> () -> inU ; else -> () -> inD };
+
+ltInt : (Int | Int) => u'() +| d'();
+ltInt := _ -> (a | b) |-> { (a < b)? -> () -> inU ; else -> () -> inD };
+
+putStepT : (Key3 | Tree Int) => Tree Int;
+putStepT := _ -> (k | t) |-> t -> tput k k.3;
+
+pk : (Key3 | Int) => Key3;
+pk := _ -> kv |-> kv.1;
+
+(* 鍵の列が、前から順(同じ鍵は無い)か *)
+sorted? : Key3* => u'() +| d'();
+rec sorted? := _ -> (:)? -> {
+  Up(h | t) |-> t -> (:)? -> {
+    Up(h2 | t2) |-> h -> keyBefore h2 -> { Up |-> t -> sorted? ; Down |-> () -> inD } ;
+    Down |-> () -> inU
+  } ;
+  Down |-> () -> inU
+};
+
+has : Tree Int => Key3 => u'Key3 +| d'Key3;
+has t := _ -> k |-> t -> tget k? -> { Up |-> k -> inU ; Down |-> k -> inD };
+
+(* 鍵の順、件数、全部引ける、高さが AVL の上限(1.44 * log2 514 < 13)に収まる *)
+treeOk : Key3* => u'() +| d'();
+treeOk := _ -> ks |-> ks -> fold_left tip putStepT -> t |-> t -> tpairs -> map pk -> rk |->
+  ( ((rk -> sorted? | (rk -> length | ks -> length) -> eqInt) -> both
+    | ((rk -> keep (has t) -> length | ks -> length) -> eqInt | (t -> height | 14) -> ltInt) -> both) -> both );
+
+(* 同じ鍵に入れ直すと、件数は変わらず、値が置き換わる *)
+replaceOk : u'() +| d'();
+replaceOk := scr -> fold_left tip putStepT -> t |-> scr -> (:)? -> {
+  Up(k0 | rest) |-> t -> tput k0 99 -> t2 |-> (
+    ( (t2 -> tpairs -> length | scr -> length) -> eqInt
+    | t2 -> tget k0? -> { Up(v) |-> (v | 99) -> eqInt ; Down |-> () -> inD } ) -> both ) ;
+  Down |-> () -> inD
+};
+
+(* slotMax: 同じ (e | a) の createSeq の最大。全行を探した答えと、すべての (e | a) で比べる。
+   鍵 (e | a | v) の Cell は (1 | v) にして、createSeq を v にする *)
+cellStep : (Key3 | Tree (Int | Int)) => Tree (Int | Int);
+cellStep := _ -> (k | t) |-> t -> tput k (1 | k.3);
+
+inSlot : Int => Int => ((Int | Int | Int) | (Int | Int)) => u'Int +| d'();
+inSlot e a := _ -> row |-> { (((row.1).1 | (row.1).2) = (e | a))? -> (row.2).2 -> inU ; else -> () -> inD };
+
+maxStep : (Int | Int) => Int;
+maxStep := _ -> (x | m) |-> (m | x) -> maxI;
+
+naiveMax : Int => Int => Tree (Int | Int) => Int;
+naiveMax e a := _ -> t |-> t -> rows -> keep (inSlot e a) -> fold_left 0 maxStep;
+
+(* (e | a) の鍵、重ならないスロットをすべて、末尾に存在しないスロット (99 | 99) を足して *)
+slotBad : Tree (Int | Int) => (Int | Int) => u'(Int | Int) +| d'(Int | Int);
+slotBad t := _ -> ea |-> { ((t -> slotMax ea.1 ea.2) = (t -> naiveMax ea.1 ea.2))? -> ea -> inD ; else -> ea -> inU };
+
+eaOf : ((Int | Int | Int) | (Int | Int)) => (Int | Int);
+eaOf := _ -> row |-> ((row.1).1 | (row.1).2);
+
+slotOk : u'() +| d'();
+slotOk := scr -> fold_left tip cellStep -> t |->
+  (t -> rows -> map eaOf) -> eas |->
+  ((<(99 | 99)> ++ eas) -> keep (slotBad t) -> length | 0) -> eqInt;
+
+
+(* join: 併合してから木を作る版(joinLinear)が、一行ずつ入れる版(joinPut)と同じ答えか。
+   300 件と 312 件の木で、100 件が重なる。重なった鍵の Cell は A が (1 | v)、B が (2 | 0)。
+   max で合わせると (2 | v) になる。順を入れ替えても同じ。木は鍵の順で、高さも収まる *)
+cellStepB : (Key3 | Tree (Int | Int)) => Tree (Int | Int);
+cellStepB := _ -> (k | t) |-> t -> tput k (2 | 0);
+
+treeA : Tree (Int | Int);
+treeA := scr -> splitAt 300 -> (a | b) |-> a -> fold_left tip cellStep;
+
+treeB : Tree (Int | Int);
+treeB := scr -> splitAt 200 -> (a | b) |-> b -> fold_left tip cellStepB;
+
+pkc : (Key3 | (Int | Int)) => Key3;
+pkc := _ -> kv |-> kv.1;
+
+joinOk : u'() +| d'();
+joinOk := ((treeA | treeB) -> joinPut | (treeA | treeB) -> joinLinear) -> lwwEq? -> {
+  Up |-> ((treeB | treeA) -> joinLinear | (treeA | treeB) -> joinPut) -> lwwEq? -> {
+    Up |-> ((treeA | treeB) -> join | (treeA | treeB) -> joinPut) -> lwwEq? -> {
+      Up |-> (treeA | treeB) -> joinLinear -> j |-> ( ((j -> rows -> map pkc) -> sorted? | ((j -> rows -> length) | 512) -> eqInt) -> both
+                                                    | ((j -> height) | 14) -> ltInt ) -> both ;
+      Down |-> () -> inD
+    } ;
+    Down |-> () -> inD
+  } ;
+  Down |-> () -> inD
+};
+
+
+(* 台帳 First(公開 ID → (seq | 実体)の木)の和。公開 ID は 300 件と 313 件で、100 件が重なる。
+   重なった鍵では、pick の三つの場合が出る: B のほうが先(seq が 1 小さい)、seq が同じで実体が決める(A のほうが小さい)、
+   A のほうが先(seq が 1 大きい)。木の答えを、列で引いて pick した素朴な答えと、すべての鍵で比べる *)
+faRow : (Int | Int) => (Int | (Int | Int));
+faRow := _ -> (n | z) |-> (((n * 37) mod 521) | (n | n));
+
+fbRow : (Int | Int) => (Int | (Int | Int));
+fbRow := _ -> (n | z) |-> (((n * 37) mod 521) | ((n + (n mod 3)) - 1 | n + 1000));
+
+la : (Int | (Int | Int))*;
+la := nums -> splitAt 300 -> (a | b) |-> a -> map faRow;
+lb : (Int | (Int | Int))*;
+lb := nums -> splitAt 199 -> (a | b) |-> b -> map fbRow;
+
+putFirst : ((Int | (Int | Int)) | Tree (Int | Int)) => Tree (Int | Int);
+putFirst := _ -> (row | t) |-> t -> tput (row.1 | 0 | 0) row.2;
+
+fa : Tree (Int | Int);
+fa := la -> fold_left tip putFirst;
+fb : Tree (Int | Int);
+fb := lb -> fold_left tip putFirst;
+
+(* pick とは別に書いた、先に名乗ったほう(seq の小さいほう、同じなら実体の小さいほう)。答え合わせに pick を使うと、
+   pick を壊したときに、答え合わせも一緒に壊れて、見つからない *)
+earlier : ((Int | Int) | (Int | Int)) => (Int | Int);
+earlier := _ -> (a | b) |-> {
+  (a.1 > b.1)? -> b ;
+  (b.1 > a.1)? -> a ;
+  else -> { (b.2 > a.2)? -> a ; else -> b }
+};
+
+refAt : Int => u'(Int | Int) +| d'();
+refAt := _ -> p |-> la -> lookup p? -> {
+  Up(a) |-> lb -> lookup p? -> { Up(b) |-> (a | b) -> earlier -> inU ; Down |-> a -> inU } ;
+  Down |-> lb -> lookup p?
+};
+
+sameOpt : (u'(Int | Int) +| d'() | u'(Int | Int) +| d'()) => u'() +| d'();
+sameOpt := _ -> (a | b) |-> a -> {
+  Up(x) |-> b -> { Up(y) |-> { (x = y)? -> () -> inU ; else -> () -> inD } ; Down |-> () -> inD } ;
+  Down |-> b -> { Up |-> () -> inD ; Down |-> () -> inU }
+};
+
+fstOf : (Int | (Int | Int)) => Int;
+fstOf := _ -> row |-> row.1;
+
+badKey : Tree (Int | Int) => Int => u'Int +| d'();
+badKey t := _ -> p |-> ((t -> firstAt p?) | p -> refAt) -> sameOpt -> { Up |-> () -> inD ; Down |-> p -> inU };
+
+goodFirst : Tree (Int | Int) => u'() +| d'();
+goodFirst := _ -> t |-> ( ((((la ++ lb) -> map fstOf) -> keep (badKey t) -> length | 0) -> eqInt
+                          | (t -> tpairs -> length | 512) -> eqInt) -> both
+                        | (t -> height | 14) -> ltInt ) -> both;
+
+firstOk : u'() +| d'();
+firstOk := ( (((fa | fb) -> firstMul) -> goodFirst | ((fa | fb) -> unionLinear pick) -> goodFirst) -> both
+           | (((fa | fb) -> unionPut pick) -> goodFirst | ((fb | fa) -> unionLinear pick) -> goodFirst) -> both ) -> both;
+
+
+(* 消した集まり Ids(実体の木)。A は 300 件、B は 313 件で、100 件が重なる。和(順を入れ替える、一行ずつの版、併合の版)の
+   答えを、列に入っているかで引く素朴な答え(in?)と、すべての鍵と、入っていない鍵で比べる。
+   visible(消した実体のイベントを除く)も、列で選り分けた答えと比べる *)
+pubsA : Int*;
+pubsA := la -> map fstOf;
+pubsB : Int*;
+pubsB := lb -> map fstOf;
+
+numOf : (Int | Int) => Int;
+numOf := _ -> (n | z) |-> n;
+
+addIdT : (Int | Tree ()) => Tree ();
+addIdT := _ -> (p | t) |-> t -> tput (p | 0 | 0) ();
+
+idsA : Tree ();
+idsA := pubsA -> fold_left tip addIdT;
+idsB : Tree ();
+idsB := pubsB -> fold_left tip addIdT;
+
+refHas : Int => u'() +| d'();
+refHas := _ -> p |-> p -> in pubsA? -> { Up |-> () -> inU ; Down |-> p -> in pubsB? -> { Up |-> () -> inU ; Down |-> () -> inD } };
+
+sameUD : (u'() +| d'() | u'() +| d'()) => u'() +| d'();
+sameUD := _ -> (a | b) |-> a -> { Up |-> b ; Down |-> b -> flip };
+
+badIdKey : Tree () => Int => u'Int +| d'();
+badIdKey t := _ -> p |-> ((t -> hasId p?) | (p -> refHas)) -> sameUD -> { Up |-> () -> inD ; Down |-> p -> inU };
+
+allProbes : Int*;
+allProbes := (pubsA ++ pubsB) ++ (nums -> map numOf);
+
+goodIds : Tree () => u'() +| d'();
+goodIds := _ -> t |-> ( (allProbes -> keep (badIdKey t) -> length | 0) -> eqInt
+                      | (t -> tpairs -> length | 512) -> eqInt ) -> both;
+
+opOfNum : (Int | Int) => (Int | Op);
+opOfNum := _ -> (n | z) |-> (n | (n | 0 | 0) -> Op.Create);
+
+opsX : (Int | Op)*;
+opsX := nums -> map opOfNum;
+
+notErasedRef : (Int | Op) => u'(Int | Op) +| d'();
+notErasedRef := _ -> r |-> r.2 -> eidOf -> e |-> e -> in pubsA? -> { Up |-> () -> inD ; Down |-> r -> inU };
+
+eqList : ((Int | Op)* | (Int | Op)*) => u'() +| d'();
+eqList := _ -> (a | b) |-> { (a = b)? -> () -> inU ; else -> () -> inD };
+
+idsOk : u'() +| d'();
+idsOk := ( ( ((idsA | idsB) -> union -> goodIds | (idsB | idsA) -> union -> goodIds) -> both
+           | ((idsA | idsB) -> unionLinear keepUnit -> goodIds | (idsA | idsB) -> unionPut keepUnit -> goodIds) -> both ) -> both
+         | ( (((idsA | idsB) -> union | (idsB | idsA) -> union) -> idsEq?)
+           | ((opsX -> visible idsA) | (opsX -> keep notErasedRef)) -> eqList ) -> both ) -> both;
+
+
+(* リテラルで期待を書いた確かめ。実体 2 と 5 を消すログを畳んだ Ids は、2 と 5 だけを持つ。
+   (答え合わせに同じ erasedS を使うと、erasedOf をずらしても一緒にずれて、見つからない) *)
+logE : (Int | Ev)*;
+logE := < (1 | (1 | 1 | 10) -> Op.Create -> Ev.DoOp), (2 | (2 | 1 | 20) -> Op.Create -> Ev.DoOp)
+        , (3 | 2 -> Ev.Erase), (4 | (3 | 1 | 30) -> Op.Create -> Ev.DoOp), (5 | 5 -> Ev.Erase) >;
+
+idsE : Tree ();
+idsE := logE -> run erasedS;
+
+negate : u'() +| d'() => u'() +| d'();
+negate := _ -> { Up |-> () -> inD ; Down |-> () -> inU };
+
+erasedHas : Int => u'() +| d'();
+erasedHas := _ -> e |-> idsE -> hasId e?;
+
+erasedLacks : Int => u'() +| d'();
+erasedLacks := _ -> e |-> idsE -> hasId e? -> negate;
+
+literalOk : u'() +| d'();
+literalOk := ( ((2 -> erasedHas | 5 -> erasedHas) -> both | (1 -> erasedLacks | 3 -> erasedLacks) -> both) -> both
+             | ((4 -> erasedLacks | (idsE -> tpairs -> length | 2) -> eqInt) -> both) ) -> both;
+
+(* 等しくないものを、等しくないと言えるか。片方がもう片方に含まれるだけでも、どちらの向きでも Down(片側だけ見る実装を見つける) *)
+unionAB : Tree ();
+unionAB := (idsA | idsB) -> union;
+
+firstAB : Tree (Int | Int);
+firstAB := (fa | fb) -> firstMul;
+
+lwwAB : Tree (Int | Int);
+lwwAB := (treeA | treeB) -> join;
+
+notEqualOk : u'() +| d'();
+notEqualOk := ( ( ((idsA | unionAB) -> idsEq? -> negate) | ((unionAB | idsA) -> idsEq? -> negate) ) -> both
+              | ( ( ((fa | firstAB) -> firstEq? -> negate) | ((firstAB | fa) -> firstEq? -> negate) ) -> both
+                | ( ((treeA | lwwAB) -> lwwEq? -> negate) | ((lwwAB | treeA) -> lwwEq? -> negate) ) -> both ) -> both ) -> both;
+
+
+(* 余分が一つだけある組。ほかは全部同じなので、足りない側を見ない実装は、等しいと答えてしまう *)
+firstPlus : Tree (Int | Int);
+firstPlus := fa -> tput (9999 | 0 | 0) (1 | 1);
+
+lwwPlus : Tree (Int | Int);
+lwwPlus := treeA -> tput (9999 | 9 | 9) (1 | 1);
+
+idsPlus : Tree ();
+idsPlus := idsA -> tput (9999 | 0 | 0) ();
+
+extraOk : u'() +| d'();
+extraOk := ( ( ((fa | firstPlus) -> firstEq? -> negate) | ((firstPlus | fa) -> firstEq? -> negate) ) -> both
+           | ( ( ((treeA | lwwPlus) -> lwwEq? -> negate) | ((lwwPlus | treeA) -> lwwEq? -> negate) ) -> both
+             | ( ((idsA | idsPlus) -> idsEq? -> negate) | ((idsPlus | idsA) -> idsEq? -> negate) ) -> both ) -> both ) -> both;
+eraseOk : u'() +| d'();
+eraseOk := ((literalOk | notEqualOk) -> both | extraOk) -> both;
+
+main : (u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'() | u'() +| d'());
+main := ( asc -> treeOk | desc -> treeOk | scr -> treeOk | replaceOk | slotOk | joinOk | firstOk | idsOk | eraseOk );

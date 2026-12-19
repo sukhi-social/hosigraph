@@ -1,0 +1,31 @@
+(* hosi.spec.khana: Spec/Khana.lean を写したもの。
+
+   khana(いま)は、イベントを一つずつ step で畳んだもの。
+   Lean の Facts は EId → Attr → Val → Bool。ここでは、成り立つ事実 (e | a | v) の列で持つ。 *)
+use hosi.spec.basic;
+
+(* f と違う (e | a | v) だけ残す *)
+notFact : (Int | Int | Int) => (Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int);
+notFact f := _ -> g |-> { (g = f)? -> g -> inD ; else -> g -> inU };
+
+(* f と違う (e | a) だけ残す *)
+notSlot : (Int | Int | Int) => (Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int);
+notSlot f := _ -> g |-> g -> slot? f -> { Up |-> g -> inD ; Down |-> g -> inU };
+
+(* 一つのイベント。1 値の属性の create は、同じ (e | a) の値を入れ替える。delete は名指しした事実だけを終える *)
+step : Schema => [((Int | Int | Int)* | Op) => (Int | Int | Int)*];
+step s := _ -> (facts | o) |-> o -> {
+  Create(e | a | v) |-> (e | a | v) -> f |-> a -> many? s -> {
+    Up |-> (f | facts -> keep (notFact f)) -> (:) ;
+    Down |-> (f | facts -> keep (notSlot f)) -> (:)
+  } ;
+  Delete(e | a | v) |-> facts -> keep (notFact (e | a | v))
+};
+
+(* fold_left の一歩は (要素 | 畳んだもの) を受ける *)
+stepPair : Schema => [(Op | (Int | Int | Int)*) => (Int | Int | Int)*];
+stepPair s := _ -> (o | facts) |-> (facts | o) -> step s;
+
+(* イベントの列(古い順)が作る khana *)
+fold : Schema => [Op* => (Int | Int | Int)*];
+fold s := _ -> fold_left <> (stepPair s);
