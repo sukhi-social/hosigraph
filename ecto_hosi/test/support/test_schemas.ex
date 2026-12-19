@@ -398,3 +398,15 @@ defmodule Ecto.Hosi.Test.BadKeywordEnum do
     field(:n, Ecto.Enum, values: [:a, :b, :c])
   end
 end
+
+defmodule Ecto.Hosi.Test.BadKeywordEnumName do
+  use Ecto.Schema
+  use Ecto.Hosi.Test.Table, "bad_keyword_enum_name"
+
+  hosi_keyword :n, ["a", "b"]
+
+  schema "bad_keyword_enum_name" do
+    field(:here, :boolean, default: true)
+    field(:n, Ecto.Enum, values: [a: "a", bee: "b"])
+  end
+end

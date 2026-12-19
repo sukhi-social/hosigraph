@@ -236,8 +236,9 @@ defmodule Ecto.Hosi.View do
       hosi_keyword :visibility, ["public", "followers", "direct"]
       field :visibility, Ecto.Enum, values: [:public, :followers, :direct]
 
-  Every value the enum dumps must be on the keyword's list (checked when the model is built), and
-  a query may compare the field with the atoms or with their strings.
+  Every value the enum dumps must be on the keyword's list and be its atom's own name (no
+  `values: [open: "o"]`), checked when the model is built. A query may compare the field with the
+  atoms or with their strings.
   """
   defmacro hosi_keyword(field, values) do
     quote do

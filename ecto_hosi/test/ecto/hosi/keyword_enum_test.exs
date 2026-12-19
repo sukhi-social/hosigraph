@@ -1,7 +1,7 @@
 defmodule Ecto.Hosi.KeywordEnumTest do
   use Ecto.Hosi.Case, async: true
 
-  alias Ecto.Hosi.Test.{BadKeywordEnum, Gate}
+  alias Ecto.Hosi.Test.{BadKeywordEnum, BadKeywordEnumName, Gate}
 
   defp gate!(attrs), do: %Gate{} |> Gate.changeset(attrs) |> Repo.insert!()
   defp names(query), do: query |> Repo.all() |> Enum.sort()
@@ -78,5 +78,9 @@ defmodule Ecto.Hosi.KeywordEnumTest do
 
   test "an enum that dumps a value the keyword's list lacks is refused" do
     assert_raise ArgumentError, ~r/dumps \["c"\]/, fn -> Ecto.Hosi.Model.build([BadKeywordEnum]) end
+  end
+
+  test "an enum whose atom writes another name is refused (a query's atom is the keyword)" do
+    assert_raise ArgumentError, ~r/its own name/, fn -> Ecto.Hosi.Model.build([BadKeywordEnumName]) end
   end
 end
