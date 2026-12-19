@@ -1,0 +1,34 @@
+(* hosi.impl.event: Impl/Event.lean を写したもの。
+
+   記録は (seq | Ev)。Ev は事実のイベント(Spec の Op)か、実体を消す(erase)か。
+   seq は 1 から、書くたびに 1 ずつ増える(Seqs)。 *)
+use hosi.spec.basic;
+
+type Ev := DoOp Op +| Erase Int;
+
+eidOf : Op => Int;
+eidOf := _ -> { Create(e | a | v) |-> e ; Delete(e | a | v) |-> e };
+
+opOf : (Int | Ev) => u'(Int | Op) +| d'();
+opOf := _ -> (n | ev) |-> ev -> { DoOp(o) |-> (n | o) -> inU ; Erase |-> () -> inD };
+
+(* 記録の列から、事実のイベントだけを seq ごと取り出す(Lean の opsOf) *)
+opsOf : (Int | Ev)* => (Int | Op)*;
+opsOf := _ -> keep opOf;
+
+(* n から順に seq を振る(Lean の stampFrom) *)
+stampFrom : Int => A* => (Int | A)*;
+stampFrom n := _ -> numberedFrom n;
+
+(* seq が増えていき、どれも 1 以上 next 未満か(Lean の Seqs) *)
+seqsFrom? : Int => Int => (Int | A)* => u'() +| d'();
+rec seqsFrom? lo next := _ -> (:)? -> {
+  Up(r | rest) |-> {
+    (r.1 > lo)? -> { (r.1 < next)? -> rest -> seqsFrom? r.1 next ; else -> () -> inD } ;
+    else -> () -> inD
+  } ;
+  Down |-> () -> inU
+};
+
+seqs? : Int => (Int | A)* => u'() +| d'();
+seqs? next := _ -> seqsFrom? 0 next;

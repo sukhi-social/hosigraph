@@ -1,0 +1,24 @@
+(* hosi.spec.basic: Spec/Basic.lean のうち、ここで使うもの。
+
+   実体 EId、属性 Attr、値 Val、公開 ID PubId は、Lean と同じく、どれも数(Int)にする。
+   属性 0 は公開 ID の属性(idAttr)。 *)
+
+type Card := One +| Many;
+(* Lean では card という名の成分。成分が一つの名前付きの束は stage0 で開けないので、名前を付けない *)
+type Schema := Schema (Int => Card);
+
+(* イベント: 事実 (e | a | v) を作るか、消すか *)
+type Op := Create (Int | Int | Int) +| Delete (Int | Int | Int);
+
+idAttr : Int;
+idAttr := 0;
+
+cardOf : Schema => [Int => Card];
+cardOf s := _ -> a |-> s -> { Schema(card) |-> a -> card };
+
+many? : Schema => [Int => u'() +| d'()];
+many? s := _ -> a |-> a -> cardOf s -> { Many |-> () -> inU ; One |-> () -> inD };
+
+(* (e | a) が同じか *)
+slot? : (Int | Int | Int) => (Int | Int | Int) => u'() +| d'();
+slot? f := _ -> g |-> { ((g.1 | g.2) = (f.1 | f.2))? -> () -> inU ; else -> () -> inD };

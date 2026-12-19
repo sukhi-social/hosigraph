@@ -1,0 +1,54 @@
+(* hosi.impl.registry: Impl/Registry.lean を写したもの。
+
+   公開 ID の台帳 First。公開 ID ごとに、それを最初に名乗った (seq | 実体)。
+   pick は seq の小さいほう、同じなら実体の小さいほう。だから、入れ替えても二度かけても同じ。
+   名乗るのは、属性が idAttr(0)の create だけ。
+   Lean の First は PubId → Option (Nat × Nat)。ここでは、ある所だけを木で持つ。
+   鍵は (公開 ID | 0 | 0)、値は (seq | 実体)。型としては Tree (Int | Int)
+   (stage0 では type First := Tree (..) と書くと別の型になるので、別名は置かない)。 *)
+use hosi.core.summary;
+use hosi.core.tree3;
+use hosi.spec.basic;
+use hosi.impl.event;
+
+(* 二つの (seq | 実体) から、先のもの(Lean の pick の some どうし) *)
+pick : ((Int | Int) | (Int | Int)) => (Int | Int);
+pick := _ -> (x | y) |-> {
+  (x.1 < y.1)? -> x ;
+  (x.1 = y.1)? -> { (y.2 < x.2)? -> y ; else -> x } ;
+  else -> y
+};
+
+(* 公開 ID が指すもの *)
+firstAt? : Int => Tree (Int | Int) => u'(Int | Int) +| d'();
+firstAt? p := _ -> tget (p | 0 | 0)?;
+
+(* First のかけ算: 公開 ID ごとに pick *)
+firstMul : (Tree (Int | Int) | Tree (Int | Int)) => Tree (Int | Int);
+firstMul := unionWith pick;
+
+(* 一つのイベントの台帳(Lean の firstOf) *)
+firstOf : (Int | Op) => Tree (Int | Int);
+firstOf := _ -> (n | o) |-> o -> {
+  Create(e | a | v) |-> { (a = idAttr)? -> tip -> tput (v | 0 | 0) (n | e) ; else -> tip } ;
+  Delete |-> tip
+};
+
+regS : Summary (Int | Op) (Tree (Int | Int));
+regS := (tip | firstMul | firstOf) -> Summary.Summary;
+
+registryOf : (Int | Ev) => Tree (Int | Int);
+registryOf := _ -> (n | ev) |-> ev -> { DoOp(o) |-> (n | o) -> firstOf ; Erase |-> tip };
+
+registryS : Summary (Int | Ev) (Tree (Int | Int));
+registryS := (tip | firstMul | registryOf) -> Summary.Summary;
+
+(* 台帳が等しいか。鍵の順の (鍵 | (seq | 実体)) を、片方ずつ、もう片方で引く *)
+sameRow : Tree (Int | Int) => ((Int | Int | Int) | (Int | Int)) => u'() +| d'();
+sameRow y := _ -> row |-> y -> firstAt (row.1).1? -> { Up(si) |-> { (si = row.2)? -> () -> inD ; else -> () -> inU } ; Down |-> () -> inU };
+
+firstEq? : (Tree (Int | Int) | Tree (Int | Int)) => u'() +| d'();
+firstEq? := _ -> (x | y) |-> x -> tpairs -> find (sameRow y)? -> {
+  Up |-> () -> inD ;
+  Down |-> y -> tpairs -> find (sameRow x)? -> { Up |-> () -> inD ; Down |-> () -> inU }
+};

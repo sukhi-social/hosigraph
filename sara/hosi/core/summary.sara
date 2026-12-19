@@ -1,0 +1,44 @@
+(* hosi.core.summary: Core/Summary.lean を写したもの。
+
+   P2: 見え方(ビュー)はどれも、イベントの列をモノイドに畳んだ要約。
+   Summary は (one | mul | of)。run はイベントを of で写して、mul でかけ合わせる。
+   Lean では M が型の成分だが、sara では型の引数にする。法則(結合、単位)は書けないので、テストで確かめる。 *)
+
+type Summary E M := Summary ( one: M | mul: (M | M) => M | of: E => M );
+
+(* 列の要約。左からかける(Lean の (es.map S.of).prod と同じ値) *)
+run : Summary E M => [E* => M];
+run s := _ -> es |-> s -> { Summary(one | mul | of) |-> es -> fold_left one (fn [ (e | m) |-> (m | e -> of) -> mul ]) };
+
+(* 一つのイベントの要約 *)
+ofOne : Summary E M => [E => M];
+ofOne s := _ -> e |-> s -> { Summary(one | mul | of) |-> e -> of };
+
+(* かけ算と単位を外から使う *)
+times : Summary E M => [(M | M) => M];
+times s := _ -> xy |-> s -> { Summary(one | mul | of) |-> xy -> mul };
+
+unit : Summary E M => M;
+unit := _ -> { Summary(one | mul | of) |-> one };
+
+(* 二つの要約を並べたもの(Lean の pair)。成分ごとにかける *)
+pair : Summary E N => Summary E M => Summary E (M | N);
+pair t := _ -> s |-> s -> { Summary(o1 | m1 | f1) |-> t -> { Summary(o2 | m2 | f2) |->
+  ( (o1 | o2)
+  | fn [ (x | y) |-> ((x.1 | y.1) -> m1 | (x.2 | y.2) -> m2) ]
+  | fn [ e |-> (e -> f1 | e -> f2) ]
+  ) -> Summary.Summary } };
+
+(* 畳み込みを要約にしたもの(Lean の ofStep)。M は状態の変え方 S => S。
+   f * g は「先に f、次に g」 *)
+changeOne : S => S;
+changeOne := _ -> s |-> s;
+
+changeThen : (S => S | S => S) => [S => S];
+changeThen fg := _ -> s |-> s -> fg.1 -> fg.2;
+
+changeOf : ((S | E) => S) => E => [S => S];
+changeOf step e := _ -> s |-> (s | e) -> step;
+
+ofStep : ((S | E) => S) => Summary E (S => S);
+ofStep step := (changeOne | changeThen | changeOf step) -> Summary.Summary;

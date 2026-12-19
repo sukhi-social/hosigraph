@@ -1,0 +1,43 @@
+(* hosi.core.store: Core/Store.lean を写したもの。
+
+   要約 S の値を、そのまま持たなくてもよい。持ち方 T と、
+   空(empty)、一つ吸う(absorb)、読む(read)があればよい。決まりは
+   read (absorb st e) = read st * of e と read empty = one。これは型では書けないので、テストで確かめる。 *)
+use hosi.core.summary;
+
+type Store E M T := Store ( empty: T | absorb: (T | E) => T | read: T => M );
+
+emptyOf : Store E M T => T;
+emptyOf := _ -> { Store(empty | absorb | read) |-> empty };
+
+absorb1 : Store E M T => [(T | E) => T];
+absorb1 v := _ -> se |-> v -> { Store(empty | absorb | read) |-> se -> absorb };
+
+readOf : Store E M T => [T => M];
+readOf v := _ -> st |-> v -> { Store(empty | absorb | read) |-> st -> read };
+
+(* 列を左から吸う(Lean の absorbAll) *)
+absorbAll : Store E M T => T => [E* => T];
+absorbAll v st := _ -> es |-> es -> fold_left st (fn [ (e | s) |-> (s | e) -> absorb1 v ]);
+
+(* 何もないところから作る(Lean の build) *)
+build : Store E M T => [E* => T];
+build v := _ -> es |-> es -> absorbAll v (v -> emptyOf);
+
+(* 要約の値をそのまま持つ持ち方(Lean の direct) *)
+directAbsorb : Summary E M => [(M | E) => M];
+directAbsorb s := _ -> (m | e) |-> (m | e -> ofOne s) -> times s;
+
+directRead : M => M;
+directRead := _ -> m |-> m;
+
+direct : Summary E M => Store E M M;
+direct s := (s -> unit | directAbsorb s | directRead) -> Store.Store;
+
+(* 二つの T を合わせる関数(Lean の Merge)。決まりは read (merge a b) = read a * read b *)
+mergeStep : Store E M T => ((T | T) => T) => [(E* | T) => T];
+mergeStep v m := _ -> (c | acc) |-> (acc | c -> build v) -> m;
+
+(* かたまりを別々に作って合わせる(Lean の Merge.chunks、Merge.cover の左辺) *)
+chunks : Store E M T => ((T | T) => T) => [E** => T];
+chunks v m := _ -> cs |-> cs -> fold_left (v -> emptyOf) (mergeStep v m);
