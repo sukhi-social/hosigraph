@@ -31,8 +31,10 @@
 -- first, as Erase.lean's @query@ does, and that is the fold of the events with the erased entities' left out ('visible').
 --
 -- In the real thing these live in three places (the khana's transaction, the primary-key index of the khana with a cache,
--- the erase records under the manifest).  Where today's hosigraph does otherwise than 'Kept', the tests say so: an erase
--- takes the entity's primary id out of the khana, so that id can be given again, which Design 3's registry would refuse.
+-- the erase records under the manifest).  An erase takes the entity's primary id out of the khana, but not out of the
+-- world: its digest stays in the file of retired public ids (@erase/retired-N.txt@), and a write that gives it to a new
+-- entity is refused, as Design 3's registry refuses it.  What the registry keeps beyond that (the erased entity it
+-- names) the real one does not keep: the value goes, only the fact that it was taken stays.
 module Hosigraph.Internal.Fold
   ( Fact, manyIn, forwardStep, forwardFacts
   , Rec(..), Kept(..), emptyKept, keptStep, keptOf

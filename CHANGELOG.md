@@ -1,5 +1,11 @@
 # Changelog
 
+## hosigraph (unreleased)
+
+* **An erased public id is not given again.** `erase` used to take an entity's primary id out of the khana with its facts, so a later write could give the same id to a new entity, and whatever outside pointed at the old one now named the new one. The erase now keeps a SHA-256 digest of each primary id it takes, in `events/erase/retired-N.txt` (that file holds no id itself; the erased Create events keep it until `clean` writes their chunk again), in the same manifest swap, and a write that gives one of them to an entity is `WriteRejected`. `clean` keeps the file. This is what Design 3's registry (`spec/Hosigraph/Design/Registry.lean`) says: a public id goes to one entity, ever.
+* **The manifest is `hosi-manifest/4` once a public id is retired.** It lists the file (`retired`) and says the UUID mark in a field of its own (`uuid`). A build that does not know `/4` refuses the world instead of giving an erased id again. A world that never erased an entity with a primary id is written as before.
+* An erase made before this keeps no digest: those ids can still be given again, and erasing such an entity again does not retire its id (it may name a new entity by now).
+
 ## ecto_hosi (unreleased)
 
 * **ecto_hosi: a `hosi_keyword` field may be an `Ecto.Enum` of strings.** Elixir then sees the atom (`:public`), the store keeps the keyword as before, and a query compares the field with the atoms or their strings. Every value the enum dumps must be on the keyword's list, or building the model raises. A `:string` field works as it did.
