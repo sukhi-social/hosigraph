@@ -611,19 +611,19 @@ retiredAmong k vs = do
 -- This part knows nothing of the khana: whoever owns \"now\" takes the entities out of it after this, and tells
 -- it the generation (see 'Hosigraph.erase').
 --
--- @retire@ are the public ids of the erased entities ('valuesErased'): they are kept, as digests, in the same swap,
+-- @toRetire@ are the public ids of the erased entities ('valuesErased'): they are kept, as digests, in the same swap,
 -- and not given again ('retiredAmong').
 eraseNow :: Events -> Erase.EraseSet -> IO EraseDone
 eraseNow k set0 = eraseNowRetiring k set0 []
 
 -- | 'eraseNow', and these public ids retired in the same swap.
 eraseNowRetiring :: Events -> Erase.EraseSet -> [Value] -> IO EraseDone
-eraseNowRetiring k set0 retire = do
+eraseNowRetiring k set0 toRetire = do
   refuseWhileHeld k "erase"
   sealed <- sealNow k
   mf <- readIORef (xManifest k)
   erased <- readIORef (xErased k)
-  let retired' = S.union (erRetired erased) (S.fromList (map retiredKey retire))
+  let retired' = S.union (erRetired erased) (S.fromList (map retiredKey toRetire))
       newRetired = retired' /= erRetired erased
   let set = withoutReserved set0
       fate c =
