@@ -4,6 +4,12 @@
 #   COTTA=path/to/cotta sh spec/sara/run.sh
 # 各テストの 1 行目の (* 出力: … *) と、stage0(isara)の出力が同じことを確かめる。
 # このディレクトリを hosigraph として SARALIB に置く(use hosigraph.khana; で読める)。
+# A COTTA given relative is read from where the script was started; the default, from this directory.
+case ${COTTA:-} in
+  '') ;;
+  /*) ;;
+  *) COTTA=$(cd "$COTTA" 2>/dev/null && pwd) || { echo "COTTA がありません"; exit 2; } ;;
+esac
 cd "$(dirname "$0")" || exit 2
 COTTA=${COTTA:-../../../cotta}
 ISARA=$COTTA/_build/default/stage0/isara.exe
