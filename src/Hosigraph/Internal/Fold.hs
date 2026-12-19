@@ -39,8 +39,10 @@ module Hosigraph.Internal.Fold
   ( Fact, manyIn, forwardStep, forwardFacts
   , Rec(..), Kept(..), emptyKept, keptStep, keptOf
   , visible, nowFacts, resolveNow, idOnce
+  , carryEvents
   ) where
 
+import           Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import           Data.Word (Word64)
@@ -120,3 +122,39 @@ idOnce :: Maybe Keyword -> Kept -> Event -> Bool
 idOnce pk k e = case pk of
   Just a | evKind e == KCreate, evAttr e == a -> maybe True ((== evId e) . snd) (M.lookup (evVal e) (kRegistry k))
   _ -> True
+
+-- ---------------------------------------------------------------------------
+-- The carry
+
+-- | The carry (繰越), as a bookkeeper closes a period: of the events up to @cut@, keep only what makes "now" at the cut,
+-- and keep every event after it as it is.
+--
+-- What makes now at the cut is, for each fact that holds then, the /last/ Create of it up to the cut.  Every other event
+-- up to the cut goes: a Create and the Delete that took it out again, a Create that a newer Create of a cardinality-one
+-- attribute replaced (there is no Delete for that, the newer Create wins), a Delete of a value that was not there.  The
+-- events that are kept keep their seq; nothing new is made.
+--
+-- Why "now" does not change: the fold goes one (entity, attribute) at a time, and for each the kept events up to the cut
+-- put in exactly the facts that held at the cut (one Create each, and for a cardinality-one attribute only one fact can
+-- hold), so the facts at the cut are the same; every later event is the same, and folds from the same facts.  Not only
+-- "now" today but "now" after any events that come later is the same.  The tests check this (QuickCheck).
+--
+-- @keep a@ says an attribute whose events all stay, whatever the cut: for one the host needs the whole story of (a
+-- public id, which goes to the entity it was given to first).  Since the fold goes one (entity, attribute) at a time,
+-- keeping one attribute's events whole does not change what the rule does to the others.
+--
+-- The events come in any order; they come out oldest first.
+carryEvents :: Schema -> (Keyword -> Bool) -> Word64 -> [Event] -> [Event]
+carryEvents schema keep cut evs0 = filter stays evs
+  where
+    evs  = sortOn evSeq evs0
+    past = filter (\e -> evSeq e <= cut && not (keep (evAttr e))) evs
+    held = forwardFacts schema past
+    -- the seq of the last Create of each fact, up to the cut
+    lastCreate = M.fromList [ (fact e, evSeq e) | e <- past, evKind e == KCreate ]
+    fact e = (evId e, evAttr e, evVal e)
+    stays e
+      | evSeq e > cut        = True
+      | keep (evAttr e)      = True
+      | evKind e == KDelete  = False
+      | otherwise            = fact e `S.member` held && M.lookup (fact e) lastCreate == Just (evSeq e)

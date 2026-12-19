@@ -13,7 +13,7 @@ and the local part of Erase, cleaning and freezing (see "Erase, clean and freeze
 * **Start:** [The idea](#the-idea), [What the names mean](#what-the-names-mean), [Get started](#get-started), [Use it](#use-it), [Host ids and UUIDs](#host-ids-and-uuids)
 * **Write and read:** [Writing only if](#writing-only-if), [Faster with groups](#faster-with-groups), [Order and cut, tuples, and words](#order-and-cut-tuples-and-words)
 * **Where "now" lives:** [Where "now" lives](#where-now-lives), [khana-rkt inside the process: `KhanaRacket` (experimental)](#khana-rkt-inside-the-process-khanaracket-experimental), [Measurements](#measurements)
-* **Take out, keep, rebuild:** [Erase, clean and freeze](#erase-clean-and-freeze), [A backup of an open world](#a-backup-of-an-open-world), [Reading the past into a khana, newest first](#reading-the-past-into-a-khana-newest-first)
+* **Take out, keep, rebuild:** [Erase, clean and freeze](#erase-clean-and-freeze), [Carry](#carry-a-closed-month-keeps-only-what-makes-now), [A backup of an open world](#a-backup-of-an-open-world), [Reading the past into a khana, newest first](#reading-the-past-into-a-khana-newest-first)
 * **From other languages:** [From other languages (`setu/`, `hosigraph-abi/`)](#from-other-languages-setu-hosigraph-abi), [`hosigraph stdio`](#hosigraph-stdio)
 * **What it promises, and where it stops:** [Errors](#errors), [Limits](#limits), [Schema evolution and old facts](#schema-evolution-and-old-facts), [What 0.3 promises](#what-03-promises)
 * **Inside:** [How the files are laid out](#how-the-files-are-laid-out), [The filter and the deep path](#the-filter-and-the-deep-path), [What is inside a chunk](#what-is-inside-a-chunk), [Notes on the current state](#notes-on-the-current-state), [Open questions for the design document](#open-questions-for-the-design-document)
@@ -739,6 +739,28 @@ so a freeze **also finishes the Erase** on that unit (the records of the chunks 
 * `events/access.json` holds the use of each unit. It is written at every seal, at the end of `freeze`, and at close (a tmp file and a rename; no fsync, it is a hint; a failed write is ignored).
   Without `hcColdAfterMs` nothing is kept in memory and the file is never written. A stop between two writes of it loses the reads since the last one, so a month may look colder than it is and be frozen a little early.
   That costs a slower read, nothing else. A missing or unreadable file means "every month was just used".
+
+### Carry: a closed month keeps only what makes now
+
+```haskell
+r <- carry h defaultCarryOptions { carBefore = Just (2026, 9), carMaxMonths = 2 }
+```
+
+What a bookkeeper does at the close of a period: the entries go, the balance is carried forward. In each month (the creation month of the entities), of the events up to the cut,
+only those that make "now" at the cut stay: for each fact that holds then, its **last Create**. The rest goes from the disk: a Create and the Delete that took it out again,
+a value that a newer Create of a cardinality-one attribute replaced (that leaves no Delete: the newer Create wins), a Delete of a value that was not there. Nothing new is made:
+what stays keeps its ID and its seq, and every event after the cut stays as it is.
+
+* **Now does not change**, today or after any later write: the fold goes one (entity, attribute) at a time, and for each the kept events put in exactly the facts that held at the cut
+  (`carryEvents` in `Hosigraph.Internal.Fold` has the reason; the tests check it with QuickCheck, and against a khana folded again from the events). The khana is not touched.
+* **The cut** is `carThrough` (a seq), and never further than what is sealed: the tail is not touched. `carBefore` limits it to the months before one, `carMaxMonths` to so many, the oldest first.
+* **A month is written again** as at most two cold chunks, its Creates and its Deletes, in place of all its chunks, hot and cold. It reads through the erase records, so it also finishes an Erase there.
+  A month that has nothing to leave out is not written, so a second carry at the same cut costs a read and changes nothing.
+* **The primary key keeps all its events** (a public id goes to the entity it was first given to), and so does every attribute in `carKeep` and every `hosi.` attribute.
+* **What it costs: the past.** `history` of an entity tells, for the time up to the cut, only what held at the cut. `EraseOwnedBy` finds an entity by the Creates its events still have,
+  so a thing whose owner was changed, or taken out, before the cut is no longer found by the old owner. A backup taken before still has everything.
+* **Cardinality is the schema's of today.** A khana rebuilt later under a schema that makes an attribute cardinality many does not get back the values a newer one replaced: they are gone.
+* While a live backfill runs, it is refused, as `erase`, `clean` and `freeze` are. There is no scheduler: call it when the host is quiet.
 
 ### From the C door
 

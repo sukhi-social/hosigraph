@@ -42,7 +42,7 @@ import qualified Hosigraph as P
 import qualified Hosigraph.Migration as Migration
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Backfill
-import           Hosigraph.Internal.Fold (forwardFacts, forwardStep, Rec(..), Kept(..), emptyKept, keptStep, keptOf, visible, nowFacts, resolveNow, idOnce)
+import           Hosigraph.Internal.Fold (forwardFacts, forwardStep, Rec(..), Kept(..), emptyKept, keptStep, keptOf, visible, nowFacts, resolveNow, idOnce, carryEvents)
 import           Hosigraph.Internal.Bin
 import           Hosigraph.Internal.BinaryFuse
 import           Hosigraph.Internal.Chunk
@@ -1345,6 +1345,43 @@ pureTests =
         let k = keptOf backfillSchema (Just "t/pid") recs
             evs = [ e | REvent e <- recs ]
         in nowFacts k === forwardFacts backfillSchema (visible (kErased k) evs))
+
+  , ("carry: folding what it keeps gives what folding everything gives, at any cut (QuickCheck)", prop 3000 $
+      forAll genBackEvents $ \evs -> forAll (choose (0, length evs + 1)) $ \cut ->
+        forwardFacts backfillSchema (carryEvents backfillSchema (const False) (fromIntegral cut) evs) === forwardFacts backfillSchema evs)
+
+  , ("carry: and so does folding later events on top, whatever they are: now stays the same after any write that comes after the carry (QuickCheck)", prop 3000 $
+      forAll genBackEvents $ \past -> forAll genBackEvents $ \more -> forAll (choose (0, length past)) $ \cut ->
+        let later = [ e { evSeq = evSeq e + fromIntegral (length past) } | e <- more ]
+            carried = carryEvents backfillSchema (const False) (fromIntegral cut) past
+        in forwardFacts backfillSchema (carried ++ later) === forwardFacts backfillSchema (past ++ later))
+
+  , ("carry: it only leaves out, in order; nothing after the cut changes; no Delete up to the cut is left; a second carry at the same cut does nothing (QuickCheck)", prop 3000 $
+      forAll genBackEvents $ \evs -> forAll (choose (0, length evs + 1)) $ \c ->
+        let cut = fromIntegral c
+            out = carryEvents backfillSchema (const False) cut evs
+        in conjoin [ counterexample "a part of the events, in order" (property (out `L.isSubsequenceOf` evs))
+                   , filter ((> cut) . evSeq) out === filter ((> cut) . evSeq) evs
+                   , [ e | e <- out, evSeq e <= cut, evKind e == KDelete ] === []
+                   , carryEvents backfillSchema (const False) cut out === out ])
+
+  , ("carry: an attribute it is told to keep keeps every event, and the rest still fold the same (QuickCheck)", prop 2000 $
+      forAll genBackEvents $ \evs -> forAll (choose (0, length evs + 1)) $ \c ->
+        let out = carryEvents backfillSchema (== "t/loose") (fromIntegral c) evs
+        in conjoin [ filter ((== "t/loose") . evAttr) out === filter ((== "t/loose") . evAttr) evs
+                   , forwardFacts backfillSchema out === forwardFacts backfillSchema evs ])
+
+  , ("carry: what it keeps, by hand: a value replaced by a newer one goes, a value put in and taken out goes, the newest of each that holds stays", do
+      let e s k a v = Event s k 10 a (VInt v)
+          one = "t/one"; many' = "t/many"
+          evs = [ e 1 KCreate one 1, e 2 KCreate one 2                   -- a cardinality-one value, replaced: no Delete for the first
+                , e 3 KCreate many' 1, e 4 KDelete many' 1               -- put in, taken out
+                , e 5 KCreate many' 2, e 6 KCreate many' 2               -- put in twice: the newer one stays
+                , e 7 KDelete many' 9                                    -- a Delete of nothing
+                , e 8 KCreate one 3 ]                                    -- after the cut
+      checkEq "at the cut 7" [e 2 KCreate one 2, e 6 KCreate many' 2, e 8 KCreate one 3] (carryEvents backfillSchema (const False) 7 evs)
+      checkEq "at the cut 0 nothing goes" evs (carryEvents backfillSchema (const False) 0 evs)
+      checkEq "out of order in, oldest first out" (carryEvents backfillSchema (const False) 7 evs) (carryEvents backfillSchema (const False) 7 (reverse evs)))
 
   , ("all that is kept: a public id goes to the entity it was given to first, and stays its own after a delete and after an erase (Design 3's registry)", do
       let pid = "t/pid"
@@ -3874,6 +3911,87 @@ hosiTests be =
         checkEq "no unit is cold, however long it has been" ([] :: [(Kind, Month)], [] :: [(Kind, Month)]) (map fst (frFrozen r5), frSkipped r5)
         checkEq "no access.json" False =<< doesFileExist (dir2 </> "events" </> "access.json")
         closeHosi h3)
+
+  , ("carry: a closed month keeps only what makes now; now, verify and a rebuild stay as they were; later writes and a second carry too; nothing to leave out writes nothing", withTmp $ \dir -> do
+      (clk, clock) <- newClock nov11
+      let cfg = cfgWith clock
+          nov = (2026, 11)
+          dec = (2026, 12)
+          tag i v = Create (Id i) "person/tag" (Lit (VStr v))
+          untag i v = Delete (Id i) "person/tag" (Lit (VStr v))
+          age i n = Create (Id i) "person/age" (Lit (VInt n))
+          monthsOf = (\mf -> sort (nub (map ceMonth (mfChunks mf)))) <$> readManifest (dir </> "events")
+      h <- openHosiWith cfg dir schema
+      -- November: a person whose age is set three times, and a tag put in, taken out, and another put in
+      a <- person h "Frege" 1
+      mapM_ (\ops -> write h ops) [[age a 2], [age a 3], [tag a "x"], [untag a "x"], [tag a "y"]]
+      -- December: another, with one new age
+      writeIORef clk dec05
+      b <- person h "Peirce" 2
+      _ <- write h [age b 5]
+      _ <- seal h
+      now0 <- mapM (getEntity h) [a, b]
+      ha0 <- history h a
+      hb0 <- history h b
+      checkEq "before: a has seven events" 7 (length ha0)
+      r1 <- carry h defaultCarryOptions { carBefore = Just dec }
+      checkEq "November was carried, seven events to three; December not asked" ([(nov, 7, 3)], [] :: [Month], [] :: [Month]) (cyCarried r1, cyUntouched r1, cySkipped r1)
+      checkEq "now is the same" now0 =<< mapM (getEntity h) [a, b]
+      ha1 <- history h a
+      checkEq "a's history: its name, its last age, the tag that holds" [ (evKind x, evAttr x, evVal x) | x <- ha0, evAttr x == "person/name" || evVal x `elem` [VInt 3, VStr "y"] ]
+        [ (evKind x, evAttr x, evVal x) | x <- ha1 ]
+      check "what is left keeps its seq" (all (`elem` ha0) ha1)
+      checkEq "b's history is as it was" hb0 =<< history h b
+      checkEq "verify clean" [] =<< verify h
+      checkEq "both months still in the world" [nov, dec] =<< monthsOf
+      mf1 <- readManifest (dir </> "events")
+      checkEq "November is one cold chunk (its Creates; it has no Delete left), December still hot" (["cold"], ["hot"])
+        (sort [ ceTier c | c <- mfChunks mf1, ceMonth c == nov ], sort [ ceTier c | c <- mfChunks mf1, ceMonth c == dec ])
+      checkEq "chunks/ holds what the manifest lists, and no scratch" (sort (map ceName (mfChunks mf1))) . sort =<< listDirectory (dir </> "events" </> "chunks")
+      rebuildKhana h
+      checkEq "a khana folded again from the events has the same now" now0 =<< mapM (getEntity h) [a, b]
+      -- later writes, after the carry: they fold on top as before
+      writeIORef clk (dec05 + 1000)
+      _ <- write h [age a 4]
+      _ <- write h [untag a "y"]
+      _ <- seal h
+      now2 <- mapM (getEntity h) [a, b]
+      checkEq "a's new age, and no tag" (Just [VInt 4], Nothing) (M.lookup "person/age" (head now2), M.lookup "person/tag" (head now2))
+      r2 <- carry h defaultCarryOptions
+      checkEq "both months now: November to two (name, age 4), December three to two (name, age 5)" [(nov, 5, 2), (dec, 3, 2)] (cyCarried r2)
+      checkEq "now is the same" now2 =<< mapM (getEntity h) [a, b]
+      checkEq "verify clean" [] =<< verify h
+      -- nothing left to leave out: nothing is written
+      m2 <- B.readFile (dir </> "events" </> manifestFile)
+      r3 <- carry h defaultCarryOptions
+      checkEq "again: both months untouched" ([] :: [(Month, Int, Int)], [nov, dec]) (cyCarried r3, cyUntouched r3)
+      checkEq "and the manifest is the same bytes" m2 =<< B.readFile (dir </> "events" </> manifestFile)
+      h2 <- reopen cfg dir h
+      checkEq "after reopen: the same now" now2 =<< mapM (getEntity h2) [a, b]
+      checkEq "verify clean" [] =<< verify h2
+      closeHosi h2)
+
+  , ("carry: the tail is not touched (the cut stops at what is sealed), and carMaxMonths takes the oldest first", withTmp $ \dir -> do
+      (clk, clock) <- newClock nov11
+      let cfg = cfgWith clock
+          age i n = Create (Id i) "person/age" (Lit (VInt n))
+      h <- openHosiWith cfg dir schema
+      a <- person h "Frege" 1
+      _ <- write h [age a 2]
+      writeIORef clk dec05
+      b <- person h "Peirce" 2
+      _ <- write h [age b 3]
+      _ <- seal h
+      -- an edit in the tail, not sealed
+      _ <- write h [age a 9]
+      now0 <- mapM (getEntity h) [a, b]
+      r1 <- carry h defaultCarryOptions { carMaxMonths = 1 }
+      checkEq "one month, the oldest: November, three events to two" [((2026, 11), 3, 2)] (cyCarried r1)
+      checkEq "now has the age from the tail" now0 =<< mapM (getEntity h) [a, b]
+      checkEq "...which is 9" (Just [VInt 9]) =<< ageOf h a
+      checkEq "a's history: name, age 2 (the last sealed), age 9 (in the tail)" [VStr "Frege", VInt 2, VInt 9] . map evVal =<< history h a
+      checkEq "verify clean" [] =<< verify h
+      closeHosi h)
 
   , ("backfill: reading newest first, a step holds only what the full khana holds, and the last holds all of it", withTmp $ \dir -> do
       (clk, clock) <- newClock oct18
