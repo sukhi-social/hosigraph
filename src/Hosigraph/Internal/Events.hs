@@ -185,7 +185,7 @@ data Erased = Erased
   , erRetired :: S.Set String                  -- ^ the digests ('retiredKey') of the public ids that an erase took ('mfRetired')
   }
 
--- | What is kept of a retired public id: the SHA-256 of its bytes, so the value itself is in no file.
+-- | What is kept of a retired public id: the SHA-256 of its bytes, so the file of retired ids holds no value itself.
 retiredKey :: Value -> String
 retiredKey v = sha256Hex (build (putValue v))
 
@@ -580,8 +580,10 @@ valuesErased k a set0
   | otherwise = do
       _ <- sealNow k
       mf <- readIORef (xManifest k)
+      before <- erAll <$> readIORef (xErased k)
+      -- an entity erased before is left out: a world from before retired ids may have given its id to a new entity since
       let reaches c = not (Erase.null (Erase.restrictTo (ceMinId c, ceMaxId c) set))
-          theirs e = evKind e == KCreate && evAttr e == a && Erase.member (evId e) set
+          theirs e = evKind e == KCreate && evAttr e == a && Erase.member (evId e) set && not (Erase.member (evId e) before)
       found <- forM [ c | c <- mfChunks mf, ceKind c == KCreate, reaches c ] $ \c -> do
         cr <- openChunkReader (chunksDir k </> ceName c)
         map evVal . filter theirs <$> readChunkEvents cr
@@ -635,11 +637,12 @@ eraseNowRetiring k set0 toRetire = do
            else Record new
       fates = [ (c, fate c) | c <- mfChunks mf ]
   if all (isKeep . snd) fates && not newRetired then pure (EraseDone sealed [] [] (mfEraseGen mf)) else do
-    let gen = mfEraseGen mf + 1
+    -- the erase generation moves only when the ids change (the khana follows it); a retirement alone keeps it
+    let gen = if all (isKeep . snd) fates then mfEraseGen mf else mfEraseGen mf + 1
     let anyRecord = not (null [ () | (_, Record _) <- fates ])
     when (anyRecord || newRetired) (createDirectoryIfMissing True (eraseDir k))      -- a world that only ever dropped chunks has no erase/
     retiredFe <- if not newRetired then pure (mfRetired mf) else do
-      let nm   = "retired-" ++ show gen ++ ".txt"
+      let nm   = "retired-" ++ show (mfGeneration mf + 1) ++ ".txt"
           bs   = encodeRetired retired'
           path = eraseDir k </> nm
       B.writeFile path bs
@@ -657,8 +660,10 @@ eraseNowRetiring k set0 toRetire = do
         pure (Just c { ceErase = Just (FileEntry nm (B.length bs) (sha256Hex bs)) })
     when (anyRecord || newRetired) $ syncDir (eraseDir k) >> syncDir (xDir k)        -- the records, and erase/ itself the first time
     let mf' = mf { mfGeneration = mfGeneration mf + 1, mfEraseGen = gen, mfChunks = catMaybes kept, mfRetired = retiredFe }
+    -- read back what open would read, before the commit point: a file that cannot be read then stops the erase in the
+    -- old world, and memory never falls behind the manifest
+    erased' <- loadErased (xDir k) mf'
     writeManifest (xDir k) mf'                         -- the commit point
-    erased' <- loadErased (xDir k) mf'                 -- read back what open would read: memory and disk say one thing
     writeIORef (xManifest k) mf'
     writeIORef (xErased k) erased'
     let dropped  = [ c | (c, Drop) <- fates ]
@@ -750,8 +755,8 @@ rewriteOne k old = do
         let mf' = now { mfGeneration = mfGeneration now + 1
                       , mfNextChunk  = mfNextChunk now + maybe 0 (const 1) newEntry
                       , mfChunks     = concat [ if ceName c == ceName old then maybe [] pure newEntry else [c] | c <- mfChunks now ] }
+        erased' <- loadErased (xDir k) mf'                        -- before the commit point, as in 'eraseNowRetiring'
         writeManifest (xDir k) mf'                                -- the commit point
-        erased' <- loadErased (xDir k) mf'
         writeIORef (xManifest k) mf'
         writeIORef (xErased k) erased'
         retire k old
@@ -820,8 +825,8 @@ freezeUnit k unit@(kind, month) = withMVar (xRewrite k) $ \_ -> do
           let mf' = now { mfGeneration = mfGeneration now + 1
                         , mfNextChunk  = mfNextChunk now + maybe 0 (const 1) newEntry
                         , mfChunks     = concatMap place (mfChunks now) }
+          erased' <- loadErased (xDir k) mf'                        -- before the commit point, as in 'eraseNowRetiring'
           writeManifest (xDir k) mf'                                -- the commit point
-          erased' <- loadErased (xDir k) mf'
           writeIORef (xManifest k) mf'
           writeIORef (xErased k) erased'
           mapM_ (retire k) olds
