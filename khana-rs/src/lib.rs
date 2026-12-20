@@ -6,7 +6,6 @@ mod pull;
 mod query;
 #[cfg(feature = "sara-plan")]
 mod learn;
-#[cfg(feature = "sara-plan")]
 mod stats;
 #[cfg(feature = "sara-plan")]
 mod sara_plan;

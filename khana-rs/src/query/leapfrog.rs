@@ -349,16 +349,9 @@ impl Db<'_> {
         Ok(Some(rows))
     }
 
-    /// The datoms of the attribute, up to `CAP`: kept counts when the planner's statistics are built, as counting
-    /// them for every run takes longer than a small join.
+    /// The datoms of the attribute, up to `CAP`, from the kept counts.
     fn size_of(&self, a: &str) -> Result<usize, String> {
-        #[cfg(feature = "sara-plan")]
-        return Ok((self.stats.of(self.ave, a)? as usize).min(Self::CAP));
-        #[cfg(not(feature = "sara-plan"))]
-        {
-            let (from, to) = super::whole(a);
-            super::count(self.ave, &from, &to, Self::CAP)
-        }
+        Ok((self.stats.of(self.ave, a)? as usize).min(Self::CAP))
     }
 
     fn holds(&self, c: &Clause, env: &mut Env) -> Result<bool, String> {

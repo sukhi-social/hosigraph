@@ -1,4 +1,4 @@
-//! How many datoms an attribute has, for the sara planner's estimates.  Counted when first
+//! How many datoms an attribute has, for the planners' guesses.  Counted when first
 //! asked and kept in memory; counted again once a fifth as much has been written, so writes pay nothing for them.
 
 use std::collections::HashMap;
@@ -18,6 +18,7 @@ pub struct Stats {
 }
 
 impl Stats {
+    #[cfg(feature = "sara-plan")]
     pub fn changed(&self) -> u64 {
         self.changed.load(Ordering::Relaxed)
     }

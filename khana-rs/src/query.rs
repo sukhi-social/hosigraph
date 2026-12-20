@@ -340,7 +340,6 @@ struct Db<'a> {
     gave_up: std::cell::Cell<bool>,
     #[cfg(feature = "sara-plan")]
     limit: std::cell::Cell<u64>,
-    #[cfg(feature = "sara-plan")]
     stats: &'a crate::stats::Stats,
     /// what `estimate` has counted for this query: each clause is asked about four times
     #[cfg(feature = "sara-plan")]
@@ -425,8 +424,11 @@ impl Db<'_> {
                     }
                 }
                 (false, _) => {
-                    let (from, to) = span.clone().unwrap_or_else(|| whole(a));
-                    let n = count(self.ave, &from, &to, Self::CAP)?;
+                    // the whole attribute is not counted again for every query: that took longer than most queries
+                    let n = match span {
+                        Some((from, to)) => count(self.ave, from, to, Self::CAP)?,
+                        None => (self.stats.of(self.ave, a)? as usize).min(Self::CAP),
+                    };
                     // a narrow range is as good a start as a value
                     if span.is_some() && n < Self::CAP {
                         2 + n
@@ -1177,6 +1179,7 @@ pub fn query(
     eav: &Eav,
     ave: &Ave,
     #[cfg(feature = "leapfrog")] aev: &Aev,
+    stats: &crate::stats::Stats,
     text: &str,
     inputs: &[Value],
     #[cfg(feature = "sara-plan")] learned: &crate::learn::Learned,
@@ -1269,8 +1272,7 @@ pub fn query(
         work: Default::default(),
         #[cfg(feature = "sara-plan")]
         limit: u64::MAX.into(),
-        #[cfg(feature = "sara-plan")]
-        stats: &learned.1,
+        stats,
         #[cfg(feature = "sara-plan")]
         held: Default::default(),
         schema,
@@ -1284,7 +1286,7 @@ pub fn query(
         let mode = std::env::var("RUST_KHANA_PLAN").unwrap_or_default();
         if ["learn", "feedback", "uct"].contains(&mode.as_str()) {
             let key = format!("{text}\n{:?}", db.heaviness(&clauses, &env)?);
-            db.asked = learned.asked(&key, db.eav.len().map_err(|e| e.to_string())?);
+            db.asked = learned.asked(&key, db.eav.len().map_err(|e| e.to_string())?, stats.changed());
             let arm = match mode.as_str() {
                 "learn" => Some(learned.arm(&key)?),
                 "feedback" => Some(crate::learn::FEEDBACK),

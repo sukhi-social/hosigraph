@@ -449,6 +449,7 @@ pub struct Store {
     /// The one the file keeps now: every handle on the file writes and reads under it.
     schema: RwLock<Schema>,
     writes: AtomicU32,
+    stats: crate::stats::Stats,
     #[cfg(feature = "sara-plan")]
     learned: crate::learn::Learned,
 }
@@ -461,6 +462,7 @@ impl Store {
             db,
             schema: Default::default(),
             writes: AtomicU32::new(0),
+            stats: Default::default(),
             #[cfg(feature = "sara-plan")]
             learned: Default::default(),
         };
@@ -549,10 +551,7 @@ impl Store {
             };
             answer = work(&mut tx)?;
             tx.tuples()?;
-            #[cfg(feature = "sara-plan")]
-            self.learned.1.wrote(tx.changes);
-            #[cfg(not(feature = "sara-plan"))]
-            let _ = tx.changes;
+            self.stats.wrote(tx.changes);
         }
         w.commit().map_err(fail)?;
         Ok(answer)
@@ -639,6 +638,7 @@ impl Store {
                     &ave,
                     #[cfg(feature = "leapfrog")]
                     &aev,
+                    &self.stats,
                     text,
                     inputs.items()?,
                     #[cfg(feature = "sara-plan")]

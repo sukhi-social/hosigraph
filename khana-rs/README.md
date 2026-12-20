@@ -40,7 +40,8 @@ read, on 2026-12-20 (made-up data, the last two chosen to show where each planne
 
 `best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute.
 So `greedy` stays the default. How many datoms an attribute has is counted once and kept (`src/stats.rs`), not
-counted for every query: that made the small queries' planning 3 to 20 times faster with the same orders. The
+counted for every query, by every planner, `greedy` too: that made the small queries' planning 3 to 20 times faster
+with the same orders, and the queries sukhi's tests ask, its clean-up listings aside, 1.7 times as fast. The
 attribute's average rows for a value was tried in place of the 50 and left out: where one author had 3000 posts
 and the others 20, `best` went from 3280 reads to 121 680.
 

@@ -59,7 +59,7 @@ struct Query {
 }
 
 #[derive(Default)]
-pub struct Learned(Mutex<HashMap<String, Query>>, pub crate::stats::Stats);
+pub struct Learned(Mutex<HashMap<String, Query>>);
 
 impl Learned {
     fn queries(&self) -> MutexGuard<'_, HashMap<String, Query>> {
@@ -72,8 +72,7 @@ impl Learned {
 
     /// Counts a run of the query, and forgets what was learned of it once a fifth of the file's `datoms` has been
     /// written since: the answer is how many times it has been asked.
-    pub fn asked(&self, key: &str, datoms: u64) -> i64 {
-        let written = self.1.changed();
+    pub fn asked(&self, key: &str, datoms: u64, written: u64) -> i64 {
         let mut all = self.queries();
         if all.len() >= QUERIES && !all.contains_key(key) {
             all.clear();
