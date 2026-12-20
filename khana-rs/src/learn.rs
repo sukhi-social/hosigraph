@@ -25,12 +25,72 @@ struct Query {
     orders: [HashMap<String, Vec<usize>>; ARMS],
 }
 
+/// A tree this big, or this old, is grown again: the data may have changed.
+const NODES: usize = 4_096;
+const RUNS: u64 = 4_096;
+
+/// What the tree search (`uct`) has found out about a query.
 #[derive(Default)]
-pub struct Learned(Mutex<HashMap<String, Query>>);
+struct Search {
+    runs: u64,
+    /// by the clauses up to a choice: (runs through it, the reads of those runs added up)
+    nodes: HashMap<Vec<usize>, (i64, i64)>,
+    /// the order that read least, and what it read the last time
+    best: Option<(Vec<usize>, u64)>,
+}
+
+#[derive(Default)]
+pub struct Learned(Mutex<HashMap<String, Query>>, Mutex<HashMap<String, Search>>);
 
 impl Learned {
     fn queries(&self) -> MutexGuard<'_, HashMap<String, Query>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn searches(&self) -> MutexGuard<'_, HashMap<String, Search>> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn best(&self, text: &str) -> Option<(Vec<usize>, u64)> {
+        self.searches().get(text)?.best.clone()
+    }
+
+    /// For each clause that may follow `prefix`: (runs through it, the reads of one, on average).
+    pub fn children(&self, text: &str, prefix: &[usize], next: &[usize]) -> Vec<(i64, i64)> {
+        let all = self.searches();
+        let mut key = prefix.to_vec();
+        next.iter()
+            .map(|&i| {
+                key.push(i);
+                let node = all.get(text).and_then(|s| s.nodes.get(&key));
+                key.pop();
+                node.map_or((0, 0), |&(n, total)| (n, total / n))
+            })
+            .collect()
+    }
+
+    /// Writes what a run read to the nodes it went through.  `order`: the order, when it ran to its end.
+    pub fn backup(&self, text: &str, path: &[Vec<usize>], reads: u64, order: Option<&[usize]>) {
+        let mut all = self.searches();
+        if all.len() >= QUERIES && !all.contains_key(text) {
+            all.clear();
+        }
+        let s = all.entry(text.to_string()).or_default();
+        s.runs += 1;
+        if s.runs % RUNS == 0 || s.nodes.len() >= NODES {
+            s.nodes.clear();
+        }
+        let capped = i64::try_from(reads).unwrap_or(MOST).min(MOST);
+        for node in path {
+            let (n, total) = s.nodes.entry(node.clone()).or_default();
+            *n += 1;
+            *total = total.saturating_add(capped);
+        }
+        if let Some(order) = order {
+            if s.best.as_ref().is_none_or(|(o, r)| reads < *r || o.as_slice() == order) {
+                s.best = Some((order.to_vec(), reads));
+            }
+        }
     }
 
     /// The planner for this run of the query.

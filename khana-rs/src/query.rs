@@ -20,6 +20,8 @@ pub type Aev = ReadOnlyTable<&'static [u8], &'static str>;
 
 #[cfg(feature = "leapfrog")]
 mod leapfrog;
+#[cfg(feature = "sara-plan")]
+mod uct;
 
 #[derive(Clone)]
 enum Term {
@@ -332,6 +334,11 @@ struct Db<'a> {
     trial: Option<Trial<'a>>,
     /// index entries this query has looked at
     reads: std::cell::Cell<u64>,
+    /// for the tree search: what one order's run has done, lookups that find nothing included, and where to stop
+    #[cfg(feature = "sara-plan")]
+    work: std::cell::Cell<u64>,
+    #[cfg(feature = "sara-plan")]
+    limit: std::cell::Cell<u64>,
     schema: &'a Schema,
     /// what the inputs give a slot, known before the query runs
     known: BTreeMap<usize, Vec<Value>>,
@@ -669,6 +676,8 @@ impl Db<'_> {
                     None => (i64::MIN, i64::MAX),
                 };
                 for (id, attr, value) in crate::store::datoms(self.eav, lo, hi)? {
+                    #[cfg(feature = "sara-plan")]
+                    self.spend()?;
                     let mut inner = env.clone();
                     if unify(e, Value::Int(id), &mut inner)
                         && unify(&Term::Var(*a), edn::kw(&attr), &mut inner)
@@ -682,6 +691,8 @@ impl Db<'_> {
             }
             Clause::Pattern(e, a, v, span) => match (get(e, env), get(v, env)) {
                 (Some(Value::Int(id)), _) => {
+                    #[cfg(feature = "sara-plan")]
+                    self.spend()?;
                     for found in values_of(self.eav, id, a)? {
                         if self.bind(v, found, env, rest, k)? {
                             return Ok(true);
@@ -692,6 +703,8 @@ impl Db<'_> {
                 (Some(Value::Vector(_)), _) => Err("not implemented: lookup refs".into()),
                 (Some(_), _) => Ok(false),
                 (None, Some(value)) => {
+                    #[cfg(feature = "sara-plan")]
+                    self.spend()?;
                     for id in holders(self.ave, a, &value)? {
                         if self.bind(e, Value::Int(id), env, rest, k)? {
                             return Ok(true);
@@ -853,6 +866,16 @@ impl Db<'_> {
         Ok(ended.then_some(rows))
     }
 
+    /// One step of work; past the limit the run is given up.
+    #[cfg(feature = "sara-plan")]
+    fn spend(&self) -> Result<(), String> {
+        self.work.set(self.work.get() + 1);
+        if self.work.get() > self.limit.get() {
+            return Err("uct: over budget".into());
+        }
+        Ok(())
+    }
+
     /// Unifies `t` with `value` and goes on.
     fn bind(
         &self,
@@ -864,6 +887,8 @@ impl Db<'_> {
     ) -> Result<bool, String> {
         VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.reads.set(self.reads.get() + 1);
+        #[cfg(feature = "sara-plan")]
+        self.spend()?;
         match t {
             Term::Var(s) if env[*s].is_none() => {
                 env[*s] = Some(value);
@@ -1134,6 +1159,10 @@ pub fn query(
         #[cfg(feature = "sara-plan")]
         trial,
         reads: Default::default(),
+        #[cfg(feature = "sara-plan")]
+        work: Default::default(),
+        #[cfg(feature = "sara-plan")]
+        limit: u64::MAX.into(),
         schema,
         known,
         eav,
@@ -1166,13 +1195,25 @@ pub fn query(
         rows = match early {
             Some(rows) => rows,
             None => {
-                let plan = db.plan(clauses, bound)?;
-                let mut rows = Rows::new();
-                db.run(&plan, &mut env, &mut |env| {
-                    rows.insert(row_of(env, &find)?);
-                    Ok(false)
-                })?;
-                rows
+                #[cfg(feature = "sara-plan")]
+                let searched = match std::env::var("RUST_KHANA_PLAN").as_deref() {
+                    Ok("uct") => Some(db.uct(learned, text, &clauses, &bound, &env, &find)?),
+                    _ => None,
+                };
+                #[cfg(not(feature = "sara-plan"))]
+                let searched: Option<Rows> = None;
+                match searched {
+                    Some(rows) => rows,
+                    None => {
+                        let plan = db.plan(clauses, bound)?;
+                        let mut rows = Rows::new();
+                        db.run(&plan, &mut env, &mut |env| {
+                            rows.insert(row_of(env, &find)?);
+                            Ok(false)
+                        })?;
+                        rows
+                    }
+                }
             }
         };
     }

@@ -50,6 +50,11 @@ fn main() {
             adds.push(format!("[:db/add {u} :user/follows {}]", 1 + (u * 31 + i * i * 97) % 2_000));
         }
     }
+    for u in 3_001..=3_010u64 {
+        for f in [1, 2, 3] {
+            adds.push(format!("[:db/add {u} :user/follows {f}]"));
+        }
+    }
     for chunk in adds.chunks(2_000) {
         assert_eq!(op(&format!("{{:op :transact :ops [{}]}}", chunk.join(" "))), "[:ok nil]");
     }
@@ -61,6 +66,7 @@ fn main() {
         ("two tags, one author", "[:find ?p ?q :where [?p :post/tag \"rare\"] [?p :post/author ?u] [?q :post/author ?u] [?q :post/tag \"rare\"]]"),
         ("few busy users, a tag", "[:find ?p :where [?u :user/team 9] [?p :post/author ?u] [?p :post/tag \"fifty\"]]"),
         ("few quiet users, a tag", "[:find ?p :where [?u :user/team 8] [?p :post/author ?u] [?p :post/tag \"hundred\"]]"),
+        ("nine clauses", "[:find ?p ?q :where [?u :user/team 9] [?u :user/follows ?f] [?f :user/name ?n] [?f :user/team ?t] [?p :post/author ?u] [?p :post/tag \"fifty\"] [?p :post/at ?at] [?q :post/author ?f] [?q :post/tag \"rare\"]]"),
         ("follow triangles", "[:find ?a ?b ?c :where [?a :user/follows ?b] [?b :user/follows ?c] [?c :user/follows ?a]]"),
     ];
     println!("{:<24} {:>8} {:>10} {:>9}", "query", "planner", "read", "ms");
@@ -68,16 +74,20 @@ fn main() {
         let request = format!("{{:op :query-many :qs [[{} []]]}}", edn::write(&edn::Value::Str(q.into())));
         let mut first = None;
         // without the feature `leapfrog` that name is just greedy
-        let planners = ["rust", "greedy", "best", "rank", "learn", "leapfrog"];
-        for planner in planners.into_iter().take(if cfg!(feature = "leapfrog") { 6 } else { 5 }) {
+        let planners = ["rust", "greedy", "best", "rank", "learn", "uct", "leapfrog"];
+        for planner in planners.into_iter().take(if cfg!(feature = "leapfrog") { 7 } else { 6 }) {
             std::env::set_var("RUST_KHANA_PLAN", planner);
-            if planner == "learn" {
-                // the first twenty runs: each planner once, then what `choose` makes of them
+            if planner == "learn" || planner == "uct" {
+                // the first runs, in which it is still trying
                 let before = rust_khana::visited();
-                for _ in 0..20 {
+                let began = Instant::now();
+                let mut tried = 0;
+                // fewer for a query too slow to try that often
+                while tried < if planner == "uct" { 200 } else { 20 } && began.elapsed().as_secs() < 20 {
                     op(&request);
+                    tried += 1;
                 }
-                println!("{label:<24} {:>8} {:>10}", "trials", rust_khana::visited() - before);
+                println!("{label:<24} {:>8} {:>10} in {tried} runs", "trials", rust_khana::visited() - before);
             }
             let (before, start) = (rust_khana::visited(), Instant::now());
             let mut answer = String::new();

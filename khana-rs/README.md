@@ -24,6 +24,7 @@ order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA
 | `best` | every order of up to 8 clauses, by estimated rows (more clauses: greedy) |
 | `rank` | IKKBZ: clauses sorted by rank along the tree of shared variables (below) |
 | `learn` | tries the planners on a query and mostly uses the one that reads least (below) |
+| `uct` | searches the tree of clause orders as the query is asked again (below) |
 | `rust` | the Rust greedy planner |
 
 `cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
@@ -58,6 +59,19 @@ orders one by one, so it has no limit of 8 clauses. Its order is the best one on
 and the estimates are right; a query it cannot lay out goes to `greedy`. On the last two rows above it reads
 what `best` reads, as the estimates are the trouble there, and it takes about as long, as the time goes into
 counting for them.
+
+`uct` is UCT (Kocsis and Szepesvari 2006) over the order itself, as SkinnerDB (Trummer et al. 2019) uses it for
+join orders, but one order to a run. A query asked again grows a tree of "after these clauses, that one": each
+run walks down it by UCB1 (the same `choose`), adds a node, finishes as greedy would, and writes what it read to
+the nodes it passed. A run that reads over 4 times what the best order read (1000 at least) is given up and the
+best order runs instead. A filter runs as soon as it can, and after the first clause one that shares a variable
+goes before one that would multiply the rows. Only top-level clauses are searched; the ordered read for `:limit`
+keeps greedy.
+
+On a query of nine clauses in the bench, greedy reads 402 600 index entries, `rank` 965, and `uct` 185 after 200
+runs. Those 200 runs together read 417 077, little more than the first one, which is greedy's order. Where every
+order reads about the same (the triangles) it finds nothing. On the small queries of the table above, 200 runs
+read 13 to 45% more than 200 greedy runs: the price of trying. The tree is in memory, by query text, and grown again every 4096 runs.
 
 ## Leapfrog Triejoin (a trial)
 
