@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #define nullptr NULL
+#define static_assert _Static_assert
+#define thread_local _Thread_local
+#define alignas _Alignas
+#define alignof _Alignof
 #endif
 /* sara2c --lib が carry.sara から生成した ISO C23 のコード(ライブラリ。main はない) */
 /* ビルド: cc -std=c2x -O2 -c SaraCarry_sara.c(公開する関数は SaraCarry_sara.h に宣言してある) */

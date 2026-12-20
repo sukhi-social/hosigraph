@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #define nullptr NULL
+#define static_assert _Static_assert
+#define thread_local _Thread_local
+#define alignas _Alignas
+#define alignof _Alignof
 #endif
 /* SaraCarry_sara.h -- sara2c --lib が carry.sara から生成した、SaraCarry_sara.c の公開する関数の宣言 */
 #ifndef SARA_SARACARRY_H
