@@ -22,17 +22,19 @@ order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA
 |---|---|
 | unset, `greedy` | as without the feature: the cheapest clause that can run, each time |
 | `best` | every order of up to 8 clauses, by estimated rows (more clauses: greedy) |
-| `learn` | tries both on a query and keeps the one that read less (below) |
+| `rank` | IKKBZ: clauses sorted by rank along the tree of shared variables (below) |
+| `learn` | tries `greedy` and `best` on a query and keeps the one that read less (below) |
 | `rust` | the Rust greedy planner |
 
 `cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
 read, on 2026-12-20 (made-up data, the last two chosen to show where each planner goes wrong):
 
-| query | greedy | best |
-|---|---|---|
-| five ordinary joins | 41 to 3280 | the same, and slower |
-| few members who post a lot, a tag | 20015 | 150 |
-| few members who post once, a tag | 21 | 300 |
+| query | greedy | best | rank |
+|---|---|---|---|
+| four ordinary joins | 41 to 297 | the same, and slower | the same, and slower |
+| two tags, one author | 3280 | 3280 | 1680 |
+| few members who post a lot, a tag | 20015 | 150 | 150 |
+| few members who post once, a tag | 21 | 300 | 300 |
 
 `best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute,
 and counting for the estimate costs more time than a small query does (1.5 to 7 ms against 0.3 ms). So `greedy`
@@ -43,6 +45,14 @@ entries (every 64th run the other one again, as the data may have changed; `choo
 remembered, so they are not made again. In the table above it ends at the smaller number every time, after paying
 the larger one once. It is kept in memory only, and by query text: inputs that would want different orders share
 one.
+
+`rank` is IKKBZ (Ibaraki and Kameda 1984; Krishnamurthy, Boral and Zaniolo 1986). Running a then b costs
+`cost a + rows a * cost b`, so of two neighbours the one with the smaller `(rows - 1) / cost` goes first. The
+clauses are laid out as a tree from each root, and each tree is made into one chain in that order. It does not try
+orders one by one, so it has no limit of 8 clauses. Its order is the best one only when the query is tree-shaped
+and the estimates are right; a query it cannot lay out goes to `greedy`. It reads what `best` reads where the
+estimates are the trouble, and takes about as long, as the time goes into counting for them. `learn` does not try
+it.
 
 ## What it does not do
 

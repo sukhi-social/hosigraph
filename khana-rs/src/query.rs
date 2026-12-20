@@ -9,6 +9,8 @@ use redb::{ReadOnlyTable, ReadableTable};
 
 use crate::edn::{self, Float, Value};
 use crate::pull::{self, Puller};
+#[cfg(feature = "sara-plan")]
+use crate::sara_plan::How;
 use crate::store::{av_prefix, bound_prefix, holders, values_of, Schema};
 
 pub type Eav = ReadOnlyTable<&'static [u8], &'static str>;
@@ -425,8 +427,9 @@ impl Db<'_> {
             _ if self.trial.is_some() => self.tried(&pending, &bound)?,
             Ok("rust") => self.greedy(&pending, bound.clone())?,
             // every order is tried, so only a few clauses
-            Ok("best") if pending.len() <= 8 => self.by_sara(&pending, &bound, true)?,
-            _ => self.by_sara(&pending, &bound, false)?,
+            Ok("best") if pending.len() <= 8 => self.by_sara(&pending, &bound, How::Best)?,
+            Ok("rank") => self.by_sara(&pending, &bound, How::Rank)?,
+            _ => self.by_sara(&pending, &bound, How::Greedy)?,
         };
         #[cfg(not(feature = "sara-plan"))]
         let order = self.greedy(&pending, bound.clone())?;
@@ -459,7 +462,7 @@ impl Db<'_> {
             return Ok(order);
         }
         let order = if t.arm == 1 && clauses.len() <= 8 {
-            self.by_sara(clauses, bound, true)?
+            self.by_sara(clauses, bound, How::Best)?
         } else {
             self.greedy(clauses, bound.clone())?
         };
@@ -496,10 +499,11 @@ impl Db<'_> {
     }
 
     #[cfg(feature = "sara-plan")]
-    fn by_sara(&self, clauses: &[Clause], bound: &BTreeSet<usize>, best: bool) -> Result<Vec<usize>, String> {
+    fn by_sara(&self, clauses: &[Clause], bound: &BTreeSet<usize>, how: How) -> Result<Vec<usize>, String> {
+        let best = !matches!(how, How::Greedy);
         let nodes = clauses.iter().map(|c| self.node(c, best)).collect::<Result<Vec<_>, _>>()?;
         let bound: Vec<i64> = bound.iter().map(|&s| s as i64).collect();
-        crate::sara_plan::order(&nodes, &bound, best)
+        crate::sara_plan::order(&nodes, &bound, how)
     }
 
     /// A clause as numbers: what it needs, and what it costs when its two gates are known or not.

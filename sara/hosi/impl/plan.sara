@@ -120,6 +120,107 @@ planBest cs := _ -> bound |-> cs -> numberedC 1 -> all |->
     else -> best.3 -> reverseOnto <>
   };
 
+(* IKKBZ (Ibaraki and Kameda; Krishnamurthy, Boral, Zaniolo).  A run of clauses is (rows | cost | places):
+   rows out for one row in, and the cost of running it, in thousandths.  Running a then b costs
+   cost a + rows a * cost b, so of two neighbours the one with the smaller rank (rows - 1) / cost goes first
+   (adjacent sequence interchange).  The clauses that share a variable are laid out as a tree from a root; each
+   subtree becomes a chain in rank order, a child ranked before its parent being glued to it, and chains are
+   merged by rank.  For a tree-shaped query this is the best left-deep order of the estimates.  Every root is
+   tried.  A query this cannot lay out (a product, a need from two branches) is left to greedy. *)
+compose : (Int | Int | Int*) => (Int | Int | Int*) => (Int | Int | Int*);
+compose b := _ -> a |-> ((a.1 * b.1) / 1000 | a.2 + ((a.1 * b.2) / 1000) | a.3 -> append b.3);
+
+(* does b rank before a *)
+before? : (Int | Int | Int*) => (Int | Int | Int*) => Int;
+before? b := _ -> a |-> { (((b.1 - 1000) * a.2) < ((a.1 - 1000) * b.2))? -> 1 ; else -> 0 };
+
+(* a parent glued to every child of its chain that ranks before it *)
+glue : (Int | Int | Int*)* => (Int | Int | Int*) => (Int | Int | Int*)*;
+rec glue chain := _ -> head |-> chain -> (:)? -> {
+  Up(h | t) |-> { ((head -> before? h) = 1)? -> head -> compose h -> g |-> g -> glue t ; else -> (head | chain) -> (:) } ;
+  Down |-> (head | <>) -> (:)
+};
+
+merge : (Int | Int | Int*)* => (Int | Int | Int*)* => (Int | Int | Int*)*;
+rec merge ys := _ -> xs |-> xs -> (:)? -> {
+  Up(x | xt) |-> ys -> (:)? -> {
+    Up(y | yt) |-> {
+      ((x -> before? y) = 1)? -> (y | xs -> merge yt) -> (:) ;
+      else -> (x | xt -> merge ys) -> (:)
+    } ;
+    Down |-> xs
+  } ;
+  Down |-> ys
+};
+
+shares? : Int* => Int* => Int;
+rec shares? ys := _ -> (:)? -> { Up(h | t) |-> { ((ys -> has? h) = 1)? -> 1 ; else -> t -> shares? ys } ; Down |-> 0 };
+
+(* the clauses that hang under a parent: they share a variable with it and what they need is there *)
+childOf : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)) => Int;
+childOf vars after := _ -> k |-> {
+  ((((k.2).5) -> shares? vars) = 1)? -> (k.2).1 -> allIn? after ;
+  else -> 0
+};
+
+split : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*);
+rec split vars after := _ -> (:)? -> {
+  Up(h | t) |-> t -> split vars after -> r |-> {
+    ((h -> childOf vars after) = 1)? -> ((h | r.1) -> (:) | r.2) ;
+    else -> (r.1 | (h | r.2) -> (:))
+  } ;
+  Down |-> (<> | <>)
+};
+
+(* a clause that costs nothing still costs a little, so that it has a rank *)
+joinOne : Int => Int;
+joinOne := _ -> w |-> { (w > 0)? -> w ; else -> 1 };
+
+element : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)) => (Int | Int | Int*);
+element bound := _ -> k |-> k.2 -> entry bound -> e |-> (e.3 | (e.2 -> joinOne) | (k.1 | <>) -> (:));
+
+(* the merged chain under one parent, and the clauses still not placed.  bound is what was bound before the
+   parent's children: after the parent *)
+rec under : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*)
+and each : Int* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*) => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*);
+
+under vars after := _ -> rem |-> rem -> split vars after -> s |-> s.1 -> each after ((<> | s.2));
+
+each after acc := _ -> (:)? -> {
+  Up(k | more) |-> (k.2).5 -> uses |->
+    (acc.2 -> under uses (uses -> append after)) -> sub |->
+    (k -> element after -> head |-> head -> glue sub.1) -> chain |->
+    more -> each after ((acc.1 -> merge chain | sub.2)) ;
+  Down |-> acc
+};
+
+whole : (Int | Int | Int*)* => (Int | Int | Int*) => (Int | Int | Int*);
+rec whole chain := _ -> a |-> chain -> (:)? -> { Up(h | t) |-> a -> compose h -> b |-> b -> whole t ; Down |-> a };
+
+(* (found | cost | places) *)
+roots : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*) => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*);
+rec roots bound all best := _ -> (:)? -> {
+  Up(k | more) |-> (k.2 -> c |-> c.1 -> allIn? bound) -> ok |-> {
+    (ok = 0)? -> more -> roots bound all best ;
+    else -> (k.2).5 -> uses |->
+      (all -> without k.1 -> under uses (uses -> append bound)) -> sub |->
+      (sub.2 -> (:)? -> {
+        Up(x | y) |-> best ;
+        Down |-> (k -> element bound -> head |-> head -> whole sub.1) -> w |-> {
+          (best.1 = 0)? -> (1 | w.2 | w.3) ;
+          else -> { (w.2 < best.2)? -> (1 | w.2 | w.3) ; else -> best }
+        }
+      }) -> next |-> more -> roots bound all next
+  } ;
+  Down |-> best
+};
+
+planRank : (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)* => Int* => Int*;
+planRank cs := _ -> bound |-> cs -> numberedC 1 -> all |-> all -> roots bound all ((0 | 0 | <>)) -> best |-> {
+  (best.1 = 0)? -> all -> greedyFrom bound ;
+  else -> best.3
+};
+
 (* learning: which of the two planners runs a query next, from what each read before.
    In: (runs so far | times 0 ran | times 1 ran | rows 0 reads | rows 1 reads); 0 is greedy, 1 is best.
    Greedy first, then best once; after that the one that read less (greedy when equal), and every 64th run the
@@ -139,4 +240,4 @@ choose := _ -> (runs | n0 | n1 | r0 | r1) |-> {
   }
 };
 
-export planGreedy, planBest, choose;
+export planGreedy, planBest, planRank, choose;

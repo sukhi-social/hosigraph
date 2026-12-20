@@ -60,7 +60,7 @@ fn main() {
     for (label, q) in queries {
         let request = format!("{{:op :query-many :qs [[{} []]]}}", edn::write(&edn::Value::Str(q.into())));
         let mut first = None;
-        for planner in ["rust", "greedy", "best", "learn"] {
+        for planner in ["rust", "greedy", "best", "rank", "learn"] {
             std::env::set_var("RUST_KHANA_PLAN", planner);
             if planner == "learn" {
                 // the two trial runs, one under each planner

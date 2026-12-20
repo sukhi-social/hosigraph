@@ -8,6 +8,7 @@ type Planner = unsafe extern "C" fn(*const i64, usize, *mut *mut i64, *mut usize
 extern "C" {
     fn SaraPlan_planGreedy(i: *const i64, n: usize, o: *mut *mut i64, on: *mut usize, e: *mut c_char, cap: usize) -> i32;
     fn SaraPlan_planBest(i: *const i64, n: usize, o: *mut *mut i64, on: *mut usize, e: *mut c_char, cap: usize) -> i32;
+    fn SaraPlan_planRank(i: *const i64, n: usize, o: *mut *mut i64, on: *mut usize, e: *mut c_char, cap: usize) -> i32;
     fn SaraPlan_choose(i: *const i64, n: usize, o: *mut *mut i64, on: *mut usize, e: *mut c_char, cap: usize) -> i32;
     fn SaraPlan_free(p: *mut i64);
 }
@@ -54,7 +55,13 @@ fn call(planner: Planner, wire: &[i64]) -> Result<Vec<i64>, String> {
 }
 
 /// The indices (from 0) of `nodes` in running order; fewer than all of them: nothing more could run.
-pub fn order(nodes: &[Node], bound: &[i64], best: bool) -> Result<Vec<usize>, String> {
+pub enum How {
+    Greedy,
+    Best,
+    Rank,
+}
+
+pub fn order(nodes: &[Node], bound: &[i64], how: How) -> Result<Vec<usize>, String> {
     let mut wire = vec![nodes.len() as i64];
     for n in nodes {
         ints(&n.need, &mut wire);
@@ -68,7 +75,11 @@ pub fn order(nodes: &[Node], bound: &[i64], best: bool) -> Result<Vec<usize>, St
         int(n.is_or as i64, &mut wire);
     }
     ints(bound, &mut wire);
-    let planner: Planner = if best { SaraPlan_planBest } else { SaraPlan_planGreedy };
+    let planner: Planner = match how {
+        How::Greedy => SaraPlan_planGreedy,
+        How::Best => SaraPlan_planBest,
+        How::Rank => SaraPlan_planRank,
+    };
     let answer = call(planner, &wire)?;
     Ok(answer.get(1..).unwrap_or_default().chunks(2).map(|c| c[1] as usize - 1).collect())
 }
