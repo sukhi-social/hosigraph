@@ -1,0 +1,11 @@
+[package]
+name = "rust-khana"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+# rlib for the comparison program, cdylib for a host (src/ffi.rs)
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+redb = "=5.0.0"
