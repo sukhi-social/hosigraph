@@ -118,6 +118,7 @@ impl Compiler {
                     _ => refuse(c),
                 },
                 [e, Value::Kw(a), rest @ ..] if rest.len() <= 1 => {
+                    crate::store::attribute_name(a)?;
                     let v = match rest.first() {
                         Some(v) => self.term(scope, v)?,
                         None => Term::Blank,

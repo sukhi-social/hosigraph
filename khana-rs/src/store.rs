@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::RwLock;
 
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, Table, TableDefinition};
 
@@ -51,6 +51,7 @@ fn attributes(schema: &Value) -> Result<Schema, String> {
     let Value::Map(m) = schema else { return Err("a schema is a map".into()) };
     let mut out = Schema::new();
     for (name, props) in m {
+        attribute_name(name.keyword()?)?;
         let is = |k: &str, v: &str| props.get(k) == Some(&edn::kw(v));
         let tuple = match props.get("db/tupleAttrs") {
             Some(parts) => parts.items()?.iter().map(|p| p.keyword().map(str::to_string)).collect::<Result<_, _>>()?,
@@ -71,6 +72,14 @@ fn attributes(schema: &Value) -> Result<Schema, String> {
 }
 
 // ---------------------------------------------------------------- keys
+
+/// In a key the attribute ends at the first 00 byte, so it cannot hold one (khana-rkt can).
+pub fn attribute_name(a: &str) -> Result<(), String> {
+    if a.contains('\0') {
+        return Err("not implemented: a NUL in an attribute".into());
+    }
+    Ok(())
+}
 
 fn text(s: &str, out: &mut Vec<u8>) {
     for &b in s.as_bytes() {
@@ -137,6 +146,7 @@ fn un_eid(b: &[u8]) -> i64 {
 }
 
 pub fn av_prefix(a: &str, v: &Value) -> Result<Vec<u8>, String> {
+    attribute_name(a)?;
     let mut k = a.as_bytes().to_vec();
     k.push(0);
     value_bytes(v, &mut k)?;
@@ -221,6 +231,9 @@ pub fn attributes_of(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i
 }
 
 pub fn values_of(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i64, a: &str) -> Result<Vec<Value>, String> {
+    if attribute_name(a).is_err() {
+        return Ok(Vec::new()); // none can have been written
+    }
     let mut from = eid(e).to_vec();
     from.extend(a.as_bytes());
     from.push(0);
@@ -363,27 +376,27 @@ impl Tx<'_> {
 const SYNC_EVERY: u32 = 1_000;
 
 pub struct Store {
-    db: Arc<Database>,
-    schema: Schema,
+    db: Database,
+    /// The one the file keeps now: every handle on the file writes and reads under it.
+    schema: RwLock<Schema>,
     writes: AtomicU32,
 }
 
 impl Store {
     /// The schema given is laid over the one the file keeps.
     pub fn open(path: &str, schema: &str, ids: &str) -> Result<Store, String> {
-        Store::over(Arc::new(Database::create(path).map_err(fail)?), schema, ids)
+        let db = Database::create(path).map_err(fail)?;
+        let store = Store { db, schema: Default::default(), writes: AtomicU32::new(0) };
+        store.widen(schema, ids)?;
+        Ok(store)
     }
 
-    /// Another opening of a file that is open: the same database, with the schema laid over the one kept.
-    pub fn again(&self, schema: &str, ids: &str) -> Result<Store, String> {
-        Store::over(self.db.clone(), schema, ids)
-    }
-
-    fn over(db: Arc<Database>, schema: &str, ids: &str) -> Result<Store, String> {
+    /// Another opening of a file that is open: its schema is laid over the one kept.
+    pub fn widen(&self, schema: &str, ids: &str) -> Result<(), String> {
         if ids != "long" && !ids.is_empty() {
             return Err(format!("not implemented: {ids} ids"));
         }
-        let w = db.begin_write().map_err(fail)?;
+        let w = self.db.begin_write().map_err(fail)?;
         let merged;
         {
             w.open_table(EAV).map_err(fail)?;
@@ -416,8 +429,12 @@ impl Store {
             }
             meta.insert("schema", edn::write(&merged).as_str()).map_err(fail)?;
         }
+        let now = attributes(&merged)?;
+        // held over the commit: the next write, which may start as soon as that is done, must see the new one
+        let mut held = self.schema.write().unwrap_or_else(|e| e.into_inner());
         w.commit().map_err(fail)?;
-        Ok(Store { db, schema: attributes(&merged)?, writes: AtomicU32::new(0) })
+        *held = now;
+        Ok(())
     }
 
     fn write<T>(&self, work: impl FnOnce(&mut Tx) -> Result<T, String>) -> Result<T, String> {
@@ -425,10 +442,11 @@ impl Store {
         if self.writes.fetch_add(1, Ordering::Relaxed) % SYNC_EVERY != SYNC_EVERY - 1 {
             w.set_durability(Durability::None).map_err(fail)?;
         }
+        let schema = self.schema();
         let answer;
         {
             let mut tx = Tx {
-                schema: &self.schema,
+                schema: &schema,
                 eav: w.open_table(EAV).map_err(fail)?,
                 ave: w.open_table(AVE).map_err(fail)?,
                 touched: BTreeSet::new(),
@@ -440,9 +458,13 @@ impl Store {
         Ok(answer)
     }
 
-    /// The attributes of the schema the file keeps, as of this opening.
+    fn schema(&self) -> std::sync::RwLockReadGuard<'_, Schema> {
+        self.schema.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The attributes of the schema the file keeps.
     pub fn attrs(&self) -> Vec<Value> {
-        self.schema.keys().map(|a| edn::kw(a)).collect()
+        self.schema().keys().map(|a| edn::kw(a)).collect()
     }
 
     /// One durable commit, which keeps the ones before it too.
@@ -505,10 +527,11 @@ impl Store {
         let r = self.db.begin_read().map_err(fail)?;
         let eav = r.open_table(EAV).map_err(fail)?;
         let ave = r.open_table(AVE).map_err(fail)?;
+        let schema = self.schema();
         qs.iter()
             .map(|q| {
                 let [Value::Str(text), inputs] = q.items()? else { return Err("a query is [text inputs]".into()) };
-                query::query(&self.schema, &eav, &ave, text, inputs.items()?)
+                query::query(&schema, &eav, &ave, text, inputs.items()?)
             })
             .collect()
     }
@@ -516,6 +539,7 @@ impl Store {
     /// The newest `n` of the tuples `[key order]` of `a` for these keys: the largest order first, then the
     /// largest entity; after `[order entity]` when a cursor is given.
     pub fn highest_in(&self, a: &str, keys: &[Value], cursor: Option<&Value>, n: usize) -> Result<Vec<Value>, String> {
+        attribute_name(a)?;
         let r = self.db.begin_read().map_err(fail)?;
         let ave = r.open_table(AVE).map_err(fail)?;
         let cursor = match cursor {

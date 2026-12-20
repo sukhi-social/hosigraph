@@ -227,6 +227,8 @@ impl<'a> Parser<'a> {
             c => {
                 self.i -= c.len_utf8();
                 match self.token() {
+                    // a closing bracket where a value should start: nothing was read, so a list would never end
+                    "" => Err(format!("unexpected {c}")),
                     "nil" => Ok(Value::Nil),
                     "true" => Ok(Value::Bool(true)),
                     "false" => Ok(Value::Bool(false)),

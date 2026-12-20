@@ -64,6 +64,9 @@ jobs:
       - name: Build khana-rs
         run: cargo build --release --locked --manifest-path khana-rs/Cargo.toml
 
+      - name: Its own tests
+        run: cargo test --release --locked --manifest-path khana-rs/Cargo.toml
+
       - name: hosigraph on it
         env:
           HOSIGRAPH_TEST_ONLY: "[rkt]"

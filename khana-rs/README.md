@@ -17,7 +17,7 @@ LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt 
 
 The in-memory `open`; rules; aggregates other than `count`, `count-distinct`, `sum`, `avg`, `min`, `max`;
 `(min n ?x)`; a pull pattern given as a variable; `:keys`; `or` (there is `or-join`); functions other than
-comparisons; lookup refs; uuidv7 ids, tempids and `#inst` values. These answer `not implemented`.
+comparisons; lookup refs; uuidv7 ids, tempids and `#inst` values; an attribute with a NUL in its name. These answer `not implemented`.
 
 Not checked: the process killed in the middle of writes, concurrency beyond what hosigraph's tests do, speed
 and memory against khana-rkt. The on-disk format is its own.

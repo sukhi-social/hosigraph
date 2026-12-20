@@ -33,6 +33,8 @@ pub struct Spec {
 #[derive(Clone)]
 enum Sub {
     None,
+    /// a component met by `*`: all of it
+    Component,
     Pattern(Vec<Item>),
     /// the level it is in, again; at most so many times
     Again(Option<usize>),
@@ -159,7 +161,7 @@ impl Puller<'_> {
                 // the attribute as it is, even one named like a reverse
                 (s.attr, s.reverse) = (a.clone(), false);
                 if self.attr(a).component() {
-                    s.sub = Sub::Pattern(vec![Item::Star]);
+                    s.sub = Sub::Component;
                 }
                 self.spec(&s, items, e, path, &mut out)?;
             }
@@ -214,6 +216,9 @@ impl Puller<'_> {
             match &s.sub {
                 Sub::None => pulled.push(stub()),
                 Sub::Pattern(sub) => pulled.push(self.entity(sub, id, &next)?.unwrap_or_else(stub)),
+                // a component pulled by * is opened whole, unless that goes round: itself, or one above it
+                Sub::Component if path.seen.contains(&id) => pulled.push(stub()),
+                Sub::Component => pulled.push(self.entity(&[Item::Star], id, &next)?.unwrap_or_else(stub)),
                 Sub::Again(most) => {
                     let done = path.depths.get(&s.key).copied().unwrap_or(0);
                     if path.seen.contains(&id) {

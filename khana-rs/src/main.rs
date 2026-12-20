@@ -51,7 +51,10 @@ impl Khanas {
                 let path = text(field(2)?)?;
                 // the same file open twice is one Database
                 let store = match self.open.values().find(|(p, _)| *p == path) {
-                    Some((_, s)) => s.clone(),
+                    Some((_, s)) => {
+                        s.widen(&text(field(3)?)?, &text(field(4)?)?)?;
+                        s.clone()
+                    }
                     None => {
                         if field(6)? == "0" {
                             let _ = std::fs::remove_file(&path);
