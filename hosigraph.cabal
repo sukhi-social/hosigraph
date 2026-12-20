@@ -122,7 +122,7 @@ library
     hs-source-dirs:  sara/gen
     other-modules:   SaraCarry
     c-sources:       sara/gen/SaraCarry_sara.c
-    cc-options:      -std=gnu2x -O2
+    cc-options:      -std=gnu2x -O2 -D_DARWIN_C_SOURCE
   if flag(khana-rust) && !flag(khana-racket)
     cpp-options:     -DKHANA_RACKET -DKHANA_RUST
     extra-libraries: rust_khana
