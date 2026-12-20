@@ -50,7 +50,7 @@ import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pulled(..), Query(..), Term(..), clauseVars, parseQuery)
 import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
-import           Hosigraph.Internal.Khana (addsOnly, metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
+import           Hosigraph.Internal.Khana (addsOnly, syncKhana, setSchemaMark, metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
 import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
@@ -2740,6 +2740,18 @@ additiveTests be =
         void (write h [Create (Id e) "p/new" (Lit (VInt 1)), Delete (Id e) "p/new" (Lit (VInt 1))])
       mark dir
       with dir new $ \_ -> checkEq "made again" False =<< kept dir)
+
+  , ("additive schema: stopped after the new mark, before the new schema: the old schema makes the khana again, the new one keeps it", withTmp $ \dir ->
+      forM_ [(old, False), (new, True)] $ \(next, stays) -> do
+        let d = dir </> show stays
+        _ <- history d old [("p/a", VStr "x"), ("p/n", VInt 1)] True
+        rt <- newKhanaRuntime be
+        (do k <- openKhana rt be (d </> "khana-rkt") old
+            (setSchemaMark k new >> syncKhana k) `finally` closeKhana k) `finally` closeKhanaRuntime rt
+        mark d
+        with d next $ \h -> do
+          checkEq "kept" stays =<< kept d
+          checkEq "agrees" [] =<< verify h)
 
   , ("additive schema: what is taken as only adding", do
       let m = Just (schemaMark old)
