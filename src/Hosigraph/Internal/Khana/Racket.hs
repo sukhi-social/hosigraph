@@ -25,7 +25,7 @@ module Hosigraph.Internal.Khana.Racket
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
-  , rktHighest, rktHighestIn, rktLookupValues, rktQueryCells, rktQueryMany, rktRetractRanges, rktCompactTo
+  , rktHighest, rktHighestIn, rktLookupValues, rktQueryCells, rktQueryMany, rktRetractRanges, rktCompactTo, rktBackfillTuples
   , rktSchemaAttrs, rktSync
     -- * Text we send (pure; for the tests)
   , rktVal, rktKw, rktSchemaEdn
@@ -372,6 +372,17 @@ rktCompactTo r dst = do
   createDirectoryIfMissing True dst
   path <- makeAbsolute (dst </> "khana.redb")
   void (op r ("{:op :copy-to :path " <> ednStr (T.pack path) <> "}"))
+
+-- | Make the tuples the file does not have yet out of their parts, 2000 entities a write.  khana-rs only.
+rktBackfillTuples :: Rkt -> IO ()
+rktBackfillTuples r = go "0"
+  where
+    go lo = do
+      e <- op r ("{:op :backfill-tuples :lo " <> lo <> " :n 2000}")
+      case e of
+        ENil   -> pure ()
+        EInt n -> go (T.pack (show n))
+        _      -> bad ("where to go on backfilling: " ++ T.unpack (renderEdn e))
 
 -- | The attributes of the schema the file keeps: every one it was ever opened with (khana-rkt lays the schema it is
 -- given over the kept one, and never takes an attribute out).

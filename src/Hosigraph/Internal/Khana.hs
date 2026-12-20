@@ -39,7 +39,7 @@ module Hosigraph.Internal.Khana
   , Tokenizer(..)
   , metaEntity, foldedSeqAttr, eraseGenAttr, schemaMarkAttr, schemaMark, schemaMarkIn, khanaSchema
   , forReplay, openKhana, closeKhana, foldedSeq, setFoldedSeq, khanaStanding, applyEvents, applyForward, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
-  , khanaFoldedAndCount
+  , khanaBackfillTuples, khanaFoldedAndCount
     -- * Erasing
   , peekKhana, addsOnly, syncKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
   , khanaEntity, khanaEntities, khanaLookupValues, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
@@ -282,16 +282,17 @@ peekKhana (KhanaRuntime sc rp _) backend dir = do
 -- | The attributes the new schema adds to the one a khana was folded under, if adding them is all it does; 'Nothing'
 -- if anything else differs, or it cannot be told.  @kept@ is what the khana's own schema names and @mark@ is what it
 -- was stamped with: the new schema cut down to the kept names must give the very same mark, so every old attribute is
--- there, with the same type, cardinality, uniqueness, tuple and fulltext.  An added attribute may not be a tuple or
--- fulltext (both are made from facts).  Whether the log has events of an added one is the caller's to ask: an
--- attribute nobody declared can be written.
+-- there, with the same type, cardinality, uniqueness, tuple and fulltext.  An added attribute may not be fulltext (made
+-- from facts), and an added tuple may not be unique or made of a tuple (a plain one the caller makes from its parts).
+-- Whether the log has events of an added one is the caller's to ask: an attribute nobody declared can be written.
 addsOnly :: Maybe [Keyword] -> Maybe Text -> Schema -> Maybe [Keyword]
 addsOnly (Just kept) (Just mark) new
   | schemaMark old == mark, not (M.null added), all plain (M.elems added) = Just (M.keys added)
   where
     old     = M.restrictKeys new (S.fromList kept)
     added   = new `M.difference` old
-    plain a = null (asTuple a) && not (asFulltext a)
+    plain a = not (asFulltext a) && (null (asTuple a) || asUnique a == NotUnique && not (any tupled (asTuple a)))
+    tupled p = maybe False (not . null . asTuple) (M.lookup p new)
 addsOnly _ _ _ = Nothing
 
 -- | Make what was written to the khana durable now.  (Datalevin's writes already are.)
@@ -332,6 +333,11 @@ setCleanGen k n = case k of
 
 -- | Copy this khana, compacted, into a directory that does not exist yet or is empty ('dtlvCompactTo').  The copy is
 -- not opened here.
+khanaBackfillTuples :: Khana -> IO ()
+khanaBackfillTuples k = case k of
+  DtlvKhana _   -> throwIO (BadArgument "a Datalevin khana is not backfilled")
+  RacketKhana r -> rktBackfillTuples r
+
 khanaCompactTo :: Khana -> FilePath -> IO ()
 khanaCompactTo k dst = case k of
   DtlvKhana d -> dtlvCompactTo d dst
