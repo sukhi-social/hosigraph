@@ -15,7 +15,7 @@ You keep `Repo`, schemas, changesets and `preload`, and you get **facts instead 
 ```elixir
 # mix.exs
 {:ecto_hosi, github: "sukhi-social/hosigraph", sparse: "ecto_hosi"}
-# or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.3.4"
+# or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.3.5"
 ```
 
 You also need:
