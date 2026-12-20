@@ -107,7 +107,7 @@ jobs:
       - name: khana-rs with the sara query planner, its tests and the planners side by side
         run: |
           cargo test --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan
-          cargo run --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan --example plan_bench
+          cargo run --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan --example plan_bench   # rust, greedy, best and learn
 
       - name: Build khana-rs
         run: cargo build --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan

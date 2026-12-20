@@ -380,13 +380,21 @@ pub struct Store {
     /// The one the file keeps now: every handle on the file writes and reads under it.
     schema: RwLock<Schema>,
     writes: AtomicU32,
+    #[cfg(feature = "sara-plan")]
+    learned: crate::learn::Learned,
 }
 
 impl Store {
     /// The schema given is laid over the one the file keeps.
     pub fn open(path: &str, schema: &str, ids: &str) -> Result<Store, String> {
         let db = Database::create(path).map_err(fail)?;
-        let store = Store { db, schema: Default::default(), writes: AtomicU32::new(0) };
+        let store = Store {
+            db,
+            schema: Default::default(),
+            writes: AtomicU32::new(0),
+            #[cfg(feature = "sara-plan")]
+            learned: Default::default(),
+        };
         store.widen(schema, ids)?;
         Ok(store)
     }
@@ -531,7 +539,15 @@ impl Store {
         qs.iter()
             .map(|q| {
                 let [Value::Str(text), inputs] = q.items()? else { return Err("a query is [text inputs]".into()) };
-                query::query(&schema, &eav, &ave, text, inputs.items()?)
+                query::query(
+                    &schema,
+                    &eav,
+                    &ave,
+                    text,
+                    inputs.items()?,
+                    #[cfg(feature = "sara-plan")]
+                    &self.learned,
+                )
             })
             .collect()
     }

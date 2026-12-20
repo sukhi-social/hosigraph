@@ -60,8 +60,15 @@ fn main() {
     for (label, q) in queries {
         let request = format!("{{:op :query-many :qs [[{} []]]}}", edn::write(&edn::Value::Str(q.into())));
         let mut first = None;
-        for planner in ["rust", "greedy", "best"] {
+        for planner in ["rust", "greedy", "best", "learn"] {
             std::env::set_var("RUST_KHANA_PLAN", planner);
+            if planner == "learn" {
+                // the two trial runs, one under each planner
+                let before = rust_khana::visited();
+                op(&request);
+                op(&request);
+                println!("{label:<24} {:>8} {:>10}", "trials", rust_khana::visited() - before);
+            }
             let (before, start) = (rust_khana::visited(), Instant::now());
             let mut answer = String::new();
             for _ in 0..5 {

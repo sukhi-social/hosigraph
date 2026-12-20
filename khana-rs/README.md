@@ -22,6 +22,7 @@ order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA
 |---|---|
 | unset, `greedy` | as without the feature: the cheapest clause that can run, each time |
 | `best` | every order of up to 8 clauses, by estimated rows (more clauses: greedy) |
+| `learn` | tries both on a query and keeps the one that read less (below) |
 | `rust` | the Rust greedy planner |
 
 `cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
@@ -36,6 +37,12 @@ read, on 2026-12-20 (made-up data, the last two chosen to show where each planne
 `best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute,
 and counting for the estimate costs more time than a small query does (1.5 to 7 ms against 0.3 ms). So `greedy`
 stays the default.
+
+`learn` runs a query greedy the first time and `best` the second, then uses whichever looked at fewer index
+entries (every 64th run the other one again, as the data may have changed; `choose` in plan.sara). The orders are
+remembered, so they are not made again. In the table above it ends at the smaller number every time, after paying
+the larger one once. It is kept in memory only, and by query text: inputs that would want different orders share
+one.
 
 ## What it does not do
 

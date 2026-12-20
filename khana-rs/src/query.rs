@@ -292,7 +292,39 @@ pub fn visited() -> u64 {
     VISITED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// One run of a query that is learning: its text, and the planner chosen for it.
+#[cfg(feature = "sara-plan")]
+struct Trial<'a> {
+    learned: &'a crate::learn::Learned,
+    text: &'a str,
+    arm: usize,
+}
+
+/// What decides whether an order can run: each clause's kind and variables, and what is bound.  An order is
+/// remembered under this, so one made for other clauses is never taken (a `not` run too early answers otherwise).
+#[cfg(feature = "sara-plan")]
+fn shape_of(clauses: &[Clause], bound: &BTreeSet<usize>) -> String {
+    let term = |t: &Term| match t {
+        Term::Var(s) => format!("?{s}"),
+        Term::Const(_) => "c".into(),
+        Term::Blank => "_".into(),
+    };
+    let clause = |c: &Clause| match c {
+        Clause::Pattern(e, a, v, _) => format!("p {} {a:?} {}", term(e), term(v)),
+        Clause::Every(e, a, v) => format!("e {} ?{a} {}", term(e), term(v)),
+        Clause::Among(s, _) => format!("in ?{s}"),
+        Clause::Compare(op, a, b) => format!("{op} {} {}", term(a), term(b)),
+        Clause::Not(join, _) => format!("not {join:?}"),
+        Clause::Or(join, _) => format!("or {join:?}"),
+    };
+    format!("{:?} {bound:?}", clauses.iter().map(clause).collect::<Vec<_>>())
+}
+
 struct Db<'a> {
+    #[cfg(feature = "sara-plan")]
+    trial: Option<Trial<'a>>,
+    /// index entries this query has looked at
+    reads: std::cell::Cell<u64>,
     schema: &'a Schema,
     /// what the inputs give a slot, known before the query runs
     known: BTreeMap<usize, Vec<Value>>,
@@ -390,6 +422,7 @@ impl Db<'_> {
     fn plan(&self, mut pending: Vec<Clause>, mut bound: BTreeSet<usize>) -> Result<Vec<Clause>, String> {
         #[cfg(feature = "sara-plan")]
         let order = match std::env::var("RUST_KHANA_PLAN").as_deref() {
+            _ if self.trial.is_some() => self.tried(&pending, &bound)?,
             Ok("rust") => self.greedy(&pending, bound.clone())?,
             // every order is tried, so only a few clauses
             Ok("best") if pending.len() <= 8 => self.by_sara(&pending, &bound, true)?,
@@ -415,6 +448,23 @@ impl Db<'_> {
             out.push(next);
         }
         Ok(out)
+    }
+
+    /// The order of the planner on trial, made once and then remembered.
+    #[cfg(feature = "sara-plan")]
+    fn tried(&self, clauses: &[Clause], bound: &BTreeSet<usize>) -> Result<Vec<usize>, String> {
+        let t = self.trial.as_ref().expect("a trial");
+        let shape = shape_of(clauses, bound);
+        if let Some(order) = t.learned.order(t.text, t.arm, &shape) {
+            return Ok(order);
+        }
+        let order = if t.arm == 1 && clauses.len() <= 8 {
+            self.by_sara(clauses, bound, true)?
+        } else {
+            self.greedy(clauses, bound.clone())?
+        };
+        t.learned.keep(t.text, t.arm, shape, &order);
+        Ok(order)
     }
 
     /// The cheapest that can run, each time.
@@ -803,6 +853,7 @@ impl Db<'_> {
         k: &mut dyn FnMut(&mut Env) -> Result<bool, String>,
     ) -> Result<bool, String> {
         VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.reads.set(self.reads.get() + 1);
         match t {
             Term::Var(s) if env[*s].is_none() => {
                 env[*s] = Some(value);
@@ -970,7 +1021,14 @@ fn sections(q: &Value) -> Result<BTreeMap<String, Vec<Value>>, String> {
     Ok(out)
 }
 
-pub fn query(schema: &Schema, eav: &Eav, ave: &Ave, text: &str, inputs: &[Value]) -> Result<Value, String> {
+pub fn query(
+    schema: &Schema,
+    eav: &Eav,
+    ave: &Ave,
+    text: &str,
+    inputs: &[Value],
+    #[cfg(feature = "sara-plan")] learned: &crate::learn::Learned,
+) -> Result<Value, String> {
     let parts = sections(&edn::read(text)?)?;
     let part = |k: &str| parts.get(k).map(Vec::as_slice).unwrap_or_default();
     let number = |k: &str| part(k).first().map(Value::int).transpose();
@@ -1046,7 +1104,20 @@ pub fn query(schema: &Schema, eav: &Eav, ave: &Ave, text: &str, inputs: &[Value]
     }
     let scalars: BTreeSet<usize> = bound.clone();
     narrow(&mut clauses, &known, &scalars);
-    let db = Db { schema, known, eav, ave };
+    #[cfg(feature = "sara-plan")]
+    let trial = match std::env::var("RUST_KHANA_PLAN").as_deref() {
+        Ok("learn") => Some(Trial { learned, text, arm: learned.start(text)? }),
+        _ => None,
+    };
+    let db = Db {
+        #[cfg(feature = "sara-plan")]
+        trial,
+        reads: Default::default(),
+        schema,
+        known,
+        eav,
+        ave,
+    };
     let (limit, offset) = (number("limit")?, number("offset")?.unwrap_or(0));
     // nil binds to nothing: a nil input leaves no row (khana/engine.rkt `bind-value`)
     let mut rows = Rows::new();
@@ -1072,6 +1143,11 @@ pub fn query(schema: &Schema, eav: &Eav, ave: &Ave, text: &str, inputs: &[Value]
                 rows
             }
         };
+    }
+
+    #[cfg(feature = "sara-plan")]
+    if let Some(t) = &db.trial {
+        t.learned.finish(t.text, t.arm, db.reads.get());
     }
 
     let puller = Puller { schema, eav, ave };
