@@ -318,21 +318,28 @@ recoverKhana h lastS = do
                fs > lastS || gen /= mgen    -- the khana saw a write the events never kept, or has not followed an erase (or is ahead of one)
             || fs == 0 && lastS > 0         -- it holds nothing, and there are events (it was lost)
       -- A schema that only adds attributes the log has no event of folds every event as before: that khana is kept.
-      added <- case addsOnly kept mark (hSchema h) of
+      grown <- case addsOnly kept mark (hSchema h) of
         Just as | not unfit, fs > 0, not same -> do
           written <- E.withEventsLock ev (E.attrsWritten ev)
-          pure (not (any (`S.member` written) as))
-        _ -> pure False
+          pure (if any (`S.member` written) as then Nothing else Just as)
+        _ -> pure Nothing
       let mustRebuild =
                unfit
-            || fs > 0 && not same && not added   -- it was made under another schema, or from before the mark was kept
+            || fs > 0 && not same && isNothing grown   -- it was made under another schema, or from before the mark was kept
       if mustRebuild
         then rebuildBeside same
         else do
-          conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
-          -- only an empty khana with no events behind it gets here unmarked, or one whose schema only grew.  The mark is
-          -- made durable at once: the grown schema already is, and a khana whose two disagree is made again.
-          unless same ((setSchemaMark conn (hSchema h) >> syncKhana conn) `onException` closeKhana conn)
+          let openWith = openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h)
+              stamp c = setSchemaMark c (hSchema h) >> syncKhana c
+          -- A grown schema is stamped first, with the khana still opened under the old one: the backend keeps a schema
+          -- as soon as it is opened with it.  Stopped in between, the old schema finds a mark that is not its own and
+          -- makes the khana again (an earlier build does too), and the new one finds its mark.
+          forM_ grown $ \as -> do
+            before <- openWith (M.withoutKeys (hSchema h) (S.fromList as))
+            stamp before `finally` closeKhana before
+          conn <- openWith (hSchema h)
+          -- only an empty khana with no events behind it gets here unmarked
+          when (not same && isNothing grown) (stamp conn `onException` closeKhana conn)
           catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
           pure conn
   where
