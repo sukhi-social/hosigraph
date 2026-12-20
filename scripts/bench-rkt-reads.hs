@@ -6,7 +6,7 @@
 --
 --   cabal run -f khana-racket hosigraph-bench-rkt-reads -- KHANA_RKT_DIR [RACKET_PREFIX] [ENTITIES] [READS]
 --
--- KHANA_RKT_DIR is khana-rkt/ (its store built, its door compiled); RACKET_PREFIX the Racket whose libracketcs this
+-- KHANA_RKT_DIR is legacy/khana-rkt/ (its store built, its door compiled); RACKET_PREFIX the Racket whose libracketcs this
 -- was linked with (left out: Ubuntu's package).  Run it with +RTS -N so that the Haskell threads are on cores of
 -- their own.
 module Main (main) where

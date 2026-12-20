@@ -51,7 +51,7 @@ module Hosigraph.Internal.Raw
     Hosi(..), HosiConfig(..), PrimaryKey(..), defaultConfig, openHosi, openHosiWith, openHosiShared, closeHosi, withHosi
   , KhanaRuntime, newKhanaRuntime, closeKhanaRuntime
     -- * Where "now" lives
-  , KhanaBackend(..), khanaDirName, RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle
+  , KhanaBackend(..), khanaRust, khanaIsRust, khanaDirName, RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle
     -- * Writing
   , Op(..), Ref(..), Val(..), WriteReport(..), write, writeMany
   , Cond(..), writeIf
@@ -122,7 +122,7 @@ import           Hosigraph.Internal.Events (Events, EventsConfig(..), EventsStat
 import qualified Hosigraph.Internal.Events as E
 import           Hosigraph.Internal.Id
 import           Hosigraph.Internal.Khana
-import           Hosigraph.Internal.Khana.Racket (RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, racketAvailable)
+import           Hosigraph.Internal.Khana.Racket (RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, racketAvailable, khanaIsRust)
 import           Hosigraph.Internal.Manifest (ChunkEntry(..), Manifest(..))
 import           Hosigraph.Lru
 import           Hosigraph.Internal.Probe
@@ -224,6 +224,12 @@ checkBackend (KhanaRacket paths) = do
   okBoot <- doesFileExist (rpBootDir paths </> "racket.boot")
   unless okBoot $ throwIO (BackendMissing ("KhanaRacket: no Racket boot files in " ++ show (rpBootDir paths)))
 #endif
+
+-- | The Rust khana inside this process (khana-rs), as a build with the flag @khana-rust@ (on by default) has it:
+-- nothing else is started, and there is nothing to point it at.  In a build with @khana-racket@ instead, use
+-- 'KhanaRacket' with the paths of that Racket.
+khanaRust :: KhanaBackend
+khanaRust = KhanaRacket (racketPathsUnder "")
 
 -- | A path to an executable file, or a command name found on the PATH.
 runnable :: FilePath -> IO Bool

@@ -71,7 +71,7 @@ data KhanaBackend
                                --   @datalevin-<version>-standalone.jar@
   | KhanaDtlvRepl FilePath     -- ^ the same, through one resident native @dtlv repl@ (the @dtlv@ executable at this path):
                                --   the process stays up, so an operation does not pay for a start (see "Hosigraph.Internal.Khana.Repl")
-  | KhanaRacket RacketPaths    -- ^ khana-rkt (Racket, on redb) inside this process, in the @khana-rkt/@ directory: no other
+  | KhanaRacket RacketPaths    -- ^ khana-rkt (Racket, on redb) inside this process, in the @legacy/khana-rkt/@ directory: no other
                                --   process.  Only in a hosigraph built with the cabal flag @khana-racket@
                                --   (see "Hosigraph.Internal.Khana.Racket").  Its files are not Datalevin's: moving to it makes
                                --   the khana again from the events.

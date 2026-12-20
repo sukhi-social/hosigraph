@@ -103,7 +103,7 @@ MyApp.Repo.explain(from n in MyApp.Note, where: n.content == "hello")
 |---|---|
 | `:dir` | hosigraph のディレクトリ |
 | `:schemas` | ここに置くビュー |
-| `:khana` | `[jvm: jar]`、`[jvm: jar, java: パス]`、`[dtlv: パス]`、`[racket: バンドル]` のどれか。`[racket: …]` は khana-rkt を BEAM と同じプロセスの中で動かします(JVM も別プロセスもなし)。khana-rkt 入りの libhosi と、khana-rkt/scripts/bundle-racket.sh で作ったバンドルが要ります(hosigraph のガイドの「In libhosi」) |
+| `:khana` | `[jvm: jar]`、`[jvm: jar, java: パス]`、`[dtlv: パス]`、`[racket: バンドル]` のどれか。`[racket: …]` は khana-rkt を BEAM と同じプロセスの中で動かします(JVM も別プロセスもなし)。khana-rkt 入りの libhosi と、legacy/khana-rkt/scripts/bundle-racket.sh で作ったバンドルが要ります(hosigraph のガイドの「In libhosi」) |
 | `:open` | hosigraph を開くときの追加オプション |
 | `:timeout` | 書き込みを待つ時間(ミリ秒)。既定 15000 |
 | `:precheck_unique` | 既定 `true`。unique の値が使われていないか、書く前に問い合わせる |

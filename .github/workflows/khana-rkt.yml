@@ -1,4 +1,4 @@
-# khana-rkt/: hosigraph's "now" as a Datalog engine in Racket.
+# legacy/khana-rkt/: hosigraph's "now" as a Datalog engine in Racket.
 #
 # Its unit tests (the engine, the ActivityPub and Matrix vocabularies, and the store on redb), and the
 # 120 queries of conformance/ whose answers are pinned in conformance/expected.edn, with the db in
@@ -14,14 +14,14 @@ name: khana-rkt
 on:
   pull_request:
     paths:
-      - "khana-rkt/**"
+      - "legacy/khana-rkt/**"
       - ".github/workflows/khana-rkt.yml"
       - ".github/actions/linux-racket/**"
   push:
     branches:
       - main
     paths:
-      - "khana-rkt/**"
+      - "legacy/khana-rkt/**"
       - ".github/workflows/khana-rkt.yml"
       - ".github/actions/linux-racket/**"
   workflow_dispatch:
@@ -47,7 +47,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: khana-rkt
+        working-directory: legacy/khana-rkt
         shell: bash
     steps:
       - uses: actions/checkout@v4
@@ -71,8 +71,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            khana-rkt/store/target
-          key: khana-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/store/Cargo.lock', 'khana-rkt/store/Cargo.toml') }}
+            legacy/khana-rkt/store/target
+          key: khana-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('legacy/khana-rkt/store/Cargo.lock', 'legacy/khana-rkt/store/Cargo.toml') }}
           restore-keys: |
             khana-store-${{ runner.os }}-${{ runner.arch }}-
       - name: Build the store (redb, through a small Rust layer)

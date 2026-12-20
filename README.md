@@ -5,9 +5,8 @@
 A small embedded database that **keeps the past as events**, and keeps **"now" as a copy you can put down**.
 
 > [!NOTE]
-> **0.3 is for one process on one machine, on a local disk.** It is written in Haskell, and it brings [Datalevin](https://github.com/datalevin/datalevin) along:
-> the `dtlv` program, or JDK 21 and the standalone jar.
-> There is also a third way, still experimental: [khana-rkt](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental), a khana in Racket that lives inside your process, so nothing else is started.
+> **0.3 is for one process on one machine, on a local disk.** It is made of [Haskell, sara and Rust](#haskell-sara-and-rust). The khana can also be
+> [Datalevin](https://github.com/datalevin/datalevin), which is older and does more: [what the Rust khana does not do yet](khana-rs/README.md#what-it-does-not-do).
 > What 0.1.0 wrote is still readable, but 0.3 is an API break: the default `Hosigraph` API exposes host primary ids and hides internal numeric ids. **S3 is not here yet** (it waits in 0.4).
 > 0.3 keeps the event format. It moves the 0.2 numeric-id API to `Hosigraph.Internal.Raw`, adds migration helpers, typed public query conversion, and public-id erase/history/newest-first operations.
 > Come and sit with it for a while; if anything puzzles you, an issue is welcome.
@@ -37,6 +36,31 @@ flowchart LR
 
 It promises one thing first: **write, seal, restart, and get the same answers.**
 The tests stop the system in five places and check what comes back.
+
+## Haskell, sara and Rust
+
+| Part | What it does | Where |
+|---|---|---|
+| **Haskell** | the library: the events, the chunks, every read and write of files | `src/` |
+| **sara** | decides, as pure rules that read and write nothing. Today one rule of the library: what `carry` keeps of a closed month | `sara/` ([README](sara/README.md)) |
+| **Rust** | keeps "now": a khana on redb, linked into your program | `khana-rs/` ([README](khana-rs/README.md)) |
+
+This is new, and it is what a plain build gives (cabal flags `khana-rust` and `sara-rules`, both on).
+It needs Rust (cargo) and a C compiler with C23: gcc 13 or newer, or clang. No sara compiler: the rules' C is committed.
+
+```sh
+scripts/khana-rs.sh    # builds khana-rs, and tells cabal where it is (cabal.project.local)
+cabal build all
+cabal test
+```
+
+```haskell
+cfg = defaultConfig { hcKhanaBackend = khanaRust }   -- khanaIsRust says whether this build has it
+```
+
+The other ways are all still here: `-f -khana-rust` leaves the Rust khana out (Datalevin only, no cargo needed),
+`-f -sara-rules` uses the carry rule written in Haskell, and `-f khana-racket` takes [khana-rkt](legacy/khana-rkt/README.md)
+in place of the Rust khana. The libhosi and hex packages that are released are built as before, without either.
 
 ## A taste
 
@@ -93,7 +117,7 @@ The repository holds more than one package. Most people need only a few of them.
 
 | You write in | You use | And "now" lives in |
 |---|---|---|
-| Haskell | `hosigraph` (`src/`) | Datalevin (`dtlv`, or the JVM), or khana-rkt (experimental) |
+| Haskell | `hosigraph` (`src/`) | khana-rs (new), Datalevin (`dtlv`, or the JVM), or khana-rkt |
 | Elixir, with Ecto | `ecto_hosi`, which uses `hosi` | through libhosi: Datalevin, or khana-rkt (experimental, Linux only) |
 | Elixir, without Ecto | `hosi` (`hosigraph-ex/`) | through libhosi: Datalevin, or khana-rkt (experimental, Linux only) |
 | C, Go, Python, or anything with a C FFI | `libhosi` (`hosigraph-abi/`) | Datalevin, or khana-rkt inside libhosi (experimental, Linux only) |
@@ -102,8 +126,10 @@ The repository holds more than one package. Most people need only a few of them.
 What each directory is:
 
 * `src/`, `test/`, `app/`: hosigraph itself, its tests, and a small demo (`hosigraph-demo`).
+* `khana-rs/`: the khana in Rust ([README](khana-rs/README.md)).
+* `sara/`: rules written in sara, and the C and Haskell made from them ([README](sara/README.md)).
 * `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md)).
-* `khana-rkt/`: a Datalog engine in Racket, which can be the khana inside your process ([README](khana-rkt/README.md)).
+* `legacy/khana-rkt/`: the earlier khana inside the process, a Datalog engine in Racket ([README](legacy/khana-rkt/README.md)). Still built and tested.
 * `setu/`: writes the C door from one description of an API; made to move to a repository of its own ([README](setu/README.md)).
 * `hosigraph-abi/`: that door for hosigraph: the shared library `libhosi`, and the `hosigraph` program (`hosigraph stdio`).
 * `hosigraph-ex/`: `hosi`, hosigraph from Elixir through libhosi ([README](hosigraph-ex/README.md)).
@@ -111,23 +137,23 @@ What each directory is:
 * `example/hosi-mikke/`: Japanese words for `fulltext`, from Sudachi (experimental).
 * `docs/`, `scripts/`: the guide and the design notes; benchmarks and the release script.
 
-If you are not sure which khana to take, start with Datalevin: it is the one tested the longest, and the only one with `fulltext`.
+If you need rules, `or`, lookup refs or `fulltext`, take Datalevin: it is the one tested the longest, and the only one with `fulltext`.
 
 ## Running it
 
 ```sh
+scripts/khana-rs.sh
 cabal build all
 cabal test
-cabal run hosigraph-demo
+cabal run hosigraph-demo   # the demo uses Datalevin
 ```
 
 Tested with GHC 9.10.3 on macOS arm64, and on Linux x86_64 (the JVM khana, and the native `dtlv` 1.2.11).
 Why the native khana is Datalevin's own GraalVM build, and not Datalevin compiled with jank: [the native khana](docs/native-khana.md).
 
 > [!TIP]
-> "Now" lives in [Datalevin](https://github.com/datalevin/datalevin). Bring either the `dtlv` executable, or JDK 21 and the standalone jar.
+> The tests of the Rust khana (`[rkt]`, named after the door it shares with khana-rkt) need nothing else. For [Datalevin](https://github.com/datalevin/datalevin), bring either the `dtlv` executable, or JDK 21 and the standalone jar.
 > Without them the tests still run, and print which parts they skipped. How to point hosigraph at Datalevin: [the long guide](docs/guide.md).
-> Or, experimental: build with the cabal flag `khana-racket` and use khana-rkt, which starts no other program; building it needs Racket CS, and Rust for its store. [How](docs/guide.md#khana-rkt-inside-the-process-khanaracket-experimental).
 
 ## Where it is
 
@@ -138,7 +164,8 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir
 - [x] 0.3: host public primary ids by default; internal numeric ids move to `Hosigraph.Internal.Raw`
-- [x] Experimental: [khana-rkt](khana-rkt/README.md), a khana inside the process (`KhanaRacket`; Linux, macOS and Windows), and inside libhosi and Elixir too (Linux only, so far). No `fulltext` on it yet
+- [x] Experimental: [khana-rkt](legacy/khana-rkt/README.md), a khana inside the process (`KhanaRacket`; Linux, macOS and Windows), and inside libhosi and Elixir too (Linux only, so far). No `fulltext` on it yet
+- [x] Haskell, sara and Rust: the khana in Rust and the first sara rule, on by default (new)
 - [ ] S3 ([plan](TODO.md), for 0.4)
 
 Speed is only roughly measured, and the guide lists the limits.

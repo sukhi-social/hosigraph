@@ -67,7 +67,7 @@ defmodule Ecto.Hosi.Config do
   @doc """
   hosigraph's `:khana` from the Repo's short form, or nil when `:khana` is not given:
   `[jvm: jar]`, `[jvm: jar, java: java]`, `[dtlv: executable]` or `[racket: bundle_dir]` (khana-rkt
-  inside this process, from a bundle of khana-rkt/scripts/bundle-racket.sh; libhosi must be built with
+  inside this process, from a bundle of legacy/khana-rkt/scripts/bundle-racket.sh; libhosi must be built with
   the cabal flag khana-racket).
   """
   def khana(config) do

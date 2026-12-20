@@ -1,0 +1,7 @@
+# The Rust khana, which hosigraph links by default, built before cabal (scripts/khana-rs.sh).
+name: khana-rs
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: scripts/khana-rs.sh

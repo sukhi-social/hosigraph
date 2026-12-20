@@ -104,6 +104,9 @@ jobs:
           SARALIB_STD: ${{ github.workspace }}/.saralib-std/std
         run: sara/generate.sh
 
+      - name: The carry's generated files are the ones committed
+        run: git diff --exit-code -- sara/gen
+
       - name: khana-rs with the sara query planner, its tests and the planners side by side
         run: |
           cargo test --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan
@@ -120,7 +123,7 @@ jobs:
 
       - name: The carry's tests and the khana's
         run: |
-          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/legacy/khana-rkt
           flags=(-f sara-rules -f khana-rust --extra-lib-dirs="$LD_LIBRARY_PATH")
           cabal update
           cabal build "${flags[@]}" --enable-tests hosigraph:test:spec

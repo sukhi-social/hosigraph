@@ -5,7 +5,7 @@
     python3 -I hosigraph-abi/test/abi_racket.py PATH/TO/libhosi.so BUNDLE_DIR
 
 libhosi is built with the cabal flag khana-racket (and a Racket built with -fPIC); BUNDLE_DIR is
-what khana-rkt/scripts/bundle-racket.sh made from that Racket.  Opened with :khana [:racket BUNDLE_DIR],
+what legacy/khana-rkt/scripts/bundle-racket.sh made from that Racket.  Opened with :khana [:racket BUNDLE_DIR],
 the world is written, read and queried, from several threads at once; closed and opened again, it is
 still there; and no process was started for any of it.  Exit status 0 if every check passed.
 """

@@ -45,7 +45,7 @@
 -- @:khana@ is how the khana is run: @[:jvm java jar]@ (a resident JVM, the default), or @[:dtlv-repl exe]@
 -- (one resident native @dtlv repl@).  They open the same
 -- files.  @[:racket dir]@ runs khana-rkt inside this process, from a bundle made by
--- @khana-rkt/scripts/bundle-racket.sh@ (no other process at all); only a libhosi built with the cabal flag
+-- @legacy/khana-rkt/scripts/bundle-racket.sh@ (no other process at all); only a libhosi built with the cabal flag
 -- @khana-racket@ has it (another says so when it is opened), and its khana is a file of its own.  Only the JVM has fulltext through this door (the native khanas have it with a tokenizer, 'Hosigraph.hcTokenizer', which
 -- is not an option here).
 --

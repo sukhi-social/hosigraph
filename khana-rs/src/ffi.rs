@@ -1,5 +1,5 @@
 //! The door for a host that embeds the khana (C, or Haskell through its FFI).  The functions have the names and
-//! shapes of khana-rkt's host (khana-rkt/embed/khana_host.h), so hosigraph's Hosigraph.Internal.Khana.Racket
+//! shapes of khana-rkt's host (legacy/khana-rkt/embed/khana_host.h), so hosigraph's Hosigraph.Internal.Khana.Racket
 //! links against this library instead without a change:
 //!
 //!   khana-open-file (path, schema, ids, readers) -> [:ok handle]

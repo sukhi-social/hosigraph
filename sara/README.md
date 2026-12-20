@@ -4,11 +4,11 @@ A trial of writing the pure parts of hosigraph in [sara](https://github.com/sara
 It follows the Lean model in `spec/Hosigraph`: each Core and Impl file has a sara file next to the same name.
 The tests give the same result on stage0 (`isara`) and through `sara2c` + a C compiler.
 
-By default nothing here is used by the Haskell library or khana-rkt. With the cabal flag `sara-rules` the library's
-carry is decided by `hosi/impl/carry.sara` (run `generate.sh` first); [bridge/](bridge/README.md) is a separate check
-of the rules called from Haskell.
+The library's carry is decided by `hosi/impl/carry.sara` (cabal flag `sara-rules`, on; its C and Haskell are
+committed in `gen/`, made again with `generate.sh`, and CI checks they match). Nothing else here is used by the
+library; [bridge/](bridge/README.md) is a separate check of the rules called from Haskell.
 
-With `-f sara-rules -f khana-rust` the three are one program: **Haskell does the IO** (the log, chunks, threads),
+With the default flags the three are one program: **Haskell does the IO** (the log, chunks, threads),
 **sara decides**, **Rust keeps "now"** (`../khana-rs/`). Only the carry is decided in sara; a write is still checked
 and folded by the khana. IO, the store on disk, threads and FFI stay where they are.
 

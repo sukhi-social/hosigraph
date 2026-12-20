@@ -142,7 +142,9 @@ runTests = do
       dtlvRun = replRun ++ jvmRun ++ mixedRun ++ rktRun
       -- khana-rkt inside the process: HOSIGRAPH_KHANA_RKT names the khana-rkt directory (its door compiled, its store built),
       -- in a hosigraph built with the khana-racket flag.  Racket's own files are where Ubuntu's racket package puts them.
-      rktRun = case mrkt of
+      -- the Rust khana needs nothing to point at, so it is tested wherever it is built in
+      rktRun | khanaIsRust = tag "[rkt]" (hosiTests khanaRust ++ uuidHosiTests khanaRust ++ formatHosiTests khanaRust ++ keyedTests khanaRust ++ rktTests khanaRust)
+             | otherwise = case mrkt of
         Just dir -> let paths = case (mrktHomePaths, mrktPrefix) of
                           (Just hp, _) -> hp
                           (_, Just p)  -> racketPathsIn p dir
