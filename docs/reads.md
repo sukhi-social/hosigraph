@@ -1,5 +1,12 @@
 # Choose a read path
 
+There are several ways to read from hosigraph. This page helps you pick one.
+
+* **Now** (what is true at this moment) comes from the **khana**, the database built from the events.
+* **The past** comes from the events themselves (`history`).
+
+New to these words? Read [Concepts](guide/concepts.md) first.
+
 | What you need | Haskell | Elixir |
 | --- | --- | --- |
 | Entities whose IDs you know | `getEntities` with public IDs (`getEntitiesByPrimaryId` in `Hosigraph.Internal.Raw` for numeric ones and migration) | `Hosi.get_entities` with IDs or `[:lookup, attr, value]` references |
@@ -10,7 +17,12 @@
 
 ## Page an index
 
-For a global timeline, declare `note/at` as a long. For the timeline of selected authors, also declare `note/by` (a typed author key) and derive `note/by+at` as `tuple ["note/by", "note/at"]`. Hosigraph updates the tuple when either part changes. Keep the tuple non-unique to allow notes from the same author at the same time.
+**Paging** means reading a long, ordered list a little at a time. A **cursor** is the bookmark for the next page.
+
+1. Declare the time attribute, `note/at`, as a long. That is enough for a timeline of everything.
+2. For the timeline of chosen authors, also declare `note/by` (a typed author key).
+3. Also declare `note/by+at` as `tuple ["note/by", "note/at"]`, a pair made from the two. hosigraph updates it when either part changes.
+4. Do not make the tuple unique: one author may write two notes at the same time.
 
 ```haskell
 wholeSite <- indexPage h (ByAttribute "note/at") Nothing 20
@@ -36,13 +48,19 @@ if cursor do
 end
 ```
 
-For EDN requests use `:index-page` with `:source [:attribute :note/at]` or `:source [:keys :note/by+at ["alice" "bob"]]` and a positive `:limit`. The reply contains `:entries` and `:next`; pass a non-nil `:next` as `:after` with the same source. Each entry has `:val` and `:id`, plus `:key` for the keyed source.
+**Through the C interface (EDN):** use `:index-page` with `:source [:attribute :note/at]` or `:source [:keys :note/by+at ["alice" "bob"]]`, and a positive `:limit`. The reply has `:entries` and `:next`. Pass a non-nil `:next` as `:after`, with the same source. Each entry has `:val` and `:id`, and for the keyed source also `:key`.
 
-Entries are facts, so a many-valued attribute can return an entity more than once. Results are in descending order of value, then ID. A cursor is exclusive, so it resumes within a group of equal timestamps without losing ties. The operation checks one extra fact for a next page: `Nothing` or `nil` means no more facts matched on that read, even if the last page was full. Later pages and separate entity reads can see intervening writes.
+**How pages behave**
+
+* Entries are facts, so a many-valued attribute can return an entity more than once.
+* Results are in descending order of value, then id.
+* A cursor is exclusive (it does not repeat its own entry). So it can resume inside a group of equal timestamps without losing any.
+* To know whether there is a next page, one extra fact is checked. `Nothing` or `nil` means no more facts matched on that read, even if the last page was full.
+* Later pages, and separate entity reads, can see writes made in between.
 
 ## Automatic index paths for Datalog
 
-You can also write the first page as a Datalog relation. Hosigraph recognizes these whole vector forms and reads the existing index directly:
+You can also write the first page as a Datalog query. When the query has exactly one of these two forms, hosigraph reads the existing index directly, which is fast:
 
 ```clojure
 ;; One typed long attribute: one reverse AVE seek.
@@ -61,15 +79,28 @@ You can also write the first page as a Datalog relation. Hosigraph recognizes th
  :limit 20]
 ```
 
-Use `InColl` in Haskell or `[:coll, keys]` as the one input in Elixir. The time attribute must be a declared long. For the keyed form, both component attributes must be cardinality one and the key must be a typed string, long, or ref. The literal limit is 1–1,024; the keyed form takes at most 1,024 supplied keys. Both forms return `[entity, time]` in Datalog result order, including descending entity IDs at equal timestamps.
+For the second form, pass the keys as `InColl` in Haskell, or `[:coll, keys]` as the one input in Elixir.
 
-The matcher recognizes these vector forms as written, with variable names and whitespace allowed to vary. The global form may spell out `:in $`; the two keyed patterns can appear in either order. Predicates, joins, other projections or directions, offsets (including zero), map queries, comments, and other variations go through Datalevin. A keyed query also falls back if there is no matching tuple. The same choice applies to single queries and batches. Use `indexPage` when you want a reusable continuation cursor.
+**Conditions**
+
+* The time attribute must be a declared long.
+* For the keyed form, both component attributes must hold one value each (cardinality one), and the key must be a typed string, long, or ref.
+* The literal limit is 1–1,024. The keyed form takes at most 1,024 keys.
+
+Both forms return `[entity, time]` in Datalog result order, with entity ids descending at equal timestamps.
+
+**What is recognized.** The vector forms as written; variable names and whitespace may differ. The global form may spell out `:in $`. The two patterns of the keyed form can be in either order.
+**Anything else goes to Datalevin:** predicates, joins, other columns or directions, offsets (even zero), map queries, comments, and other variations. A keyed query also goes to Datalevin if there is no matching tuple. The same choice applies to single queries and batches.
+
+Use `indexPage` when you want a cursor you can reuse.
 
 ## How the paths fit together
 
-- **Entity lookup** uses the entity ID index to fetch facts. Unique public keys can first be resolved through Datalevin's attribute and value index.
-- **Datalog** uses the direct index paths above when eligible and Datalevin's query planner otherwise. Use it for conditions such as visibility, tags or relationships. A limit alone does not promise a short index read.
-- **Ordered pages** use the existing `highest` and `highestIn` scans. A single attribute uses a reverse seek; a tuple uses a reverse seek per selected key and merges the heads in order. Both call Datalevin's public index API. The page layer adds one shared entry and cursor shape.
-- **History** reads events by entity. It does not need to ask the khana for the previous values.
+| Path | How it works | Use it for |
+|---|---|---|
+| **Entity lookup** | uses the entity id index to fetch facts. A unique public key can first be resolved through Datalevin's attribute and value index | ids you already have |
+| **Datalog** | uses the direct index paths above when it can, and Datalevin's query planner otherwise | conditions such as visibility, tags or relationships. A limit alone does not promise a short index read |
+| **Ordered pages** | uses the `highest` and `highestIn` scans: one attribute is a reverse seek; a tuple is a reverse seek per chosen key, merged in order. Both call Datalevin's public index API, and the page layer adds one shared entry and cursor shape | timelines |
+| **History** | reads events by entity; it does not ask the khana for old values | the past |
 
-The direct scans trade flexibility for predictable access. A keyed page does one starting seek per distinct key, even for keys with no matches, and advances only the runs that supply results. Large groups of equal values can require additional work when resuming from a cursor.
+The direct scans trade flexibility for predictable cost. A keyed page does one starting seek for each distinct key, even for keys with no matches, and moves only the runs that give results. Large groups of equal values can need extra work when resuming from a cursor.

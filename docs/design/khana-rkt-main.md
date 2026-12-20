@@ -1,7 +1,9 @@
 # khana-rkt as the main khana, with many readers
 
-> Since 2026-12-20 the khana a plain build takes is [khana-rs](../../khana-rs/README.md), and khana-rkt is in `legacy/`.
-> This plan is kept as it was written.
+> [!WARNING]
+> **This plan is out of date.** Since 2026-12-20 a plain build takes the Rust khana, [khana-rs](../../khana-rs/README.md), and khana-rkt is in `legacy/`.
+> So khana-rkt did not become the main khana. The text below is kept as it was written; do not read it as what hosigraph does now.
+> For that, see [where "now" is kept](../guide/khana.md).
 
 A plan, written 2026-12-04. Nothing here is promised by 0.3. It says what "khana-rkt is the main khana" means,
 what is missing for it, and how readers (many of them, in this process and in others) are to work, since that

@@ -49,6 +49,10 @@ The tests stop the system in 5 places and check the result. They also test a kha
 | **Datalog** | the query language. You say the pattern you want: `[:find ?n :where [?e :person/name ?n]]` reads "find every name". `?e` and `?n` are blanks to fill in. |
 | **EDN** | the way Clojure writes data: `{:op :abi}`. Queries and the C interface use it. |
 | **Datalevin** | a Datalog database, a separate program. It is one of the places a khana can live. See [where "now" lives](khana.md). |
+| **khana backend** | the program part that keeps the khana. You choose one: see [where "now" is kept](khana.md). |
+| **C interface** | the way other languages call hosigraph, through the shared library `libhosi`. Some headings call it the "C door". |
+| **seq** | the number each event gets, in order |
+| **seal** | freeze the tail log into chunks |
 | **schema** | the attributes and their types, which you give when you open a world |
 | **host id**, **public id** | the id *your* program chooses for an entity. See [ids](writing.md#host-ids-and-uuids). |
 | **ABI**, **FFI** | the way a program in one language calls a library written in another |

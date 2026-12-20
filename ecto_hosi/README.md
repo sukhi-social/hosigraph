@@ -1,14 +1,16 @@
 # ecto_hosi
 
-An [Ecto](https://hex.pm/packages/ecto) adapter for [hosigraph](https://github.com/sukhi-social/hosigraph),
-a database where an append-only event log is the truth and "now" is a Datalevin (Datalog) copy folded from it.
+Use [hosigraph](https://github.com/sukhi-social/hosigraph) from Elixir with [Ecto](https://hex.pm/packages/ecto), the usual way Elixir programs talk to a database.
 
-You keep `Repo`, schemas, changesets and `preload`, and you get **facts instead of tables**,
-**Datalog with recursive rules**, the **history** of any record, and **real erasure**.
+**What hosigraph is:** a database where every change is kept as an event, and "now" is a Datalog database (Datalevin) built from those events.
+**What you keep:** `Repo`, schemas, changesets and `preload`.
+**What is different:** you get **facts instead of tables**, **Datalog with recursive rules** (a query language that can follow links any number of steps), the **history** of any record, and **real erasure**.
+
 日本語: [README.ja.md](README.ja.md)
 
-> 0.3, not on Hex. Tested on Linux aarch64 only. It does not read data that 0.2.0 wrote until you run
-> `mix hosi.migrate_ids -r MyApp.Repo` once; it preserves existing integer ids.
+> [!IMPORTANT]
+> Version 0.3, not on Hex. Tested on Linux aarch64 only.
+> It does not read data that 0.2.0 wrote until you run `mix hosi.migrate_ids -r MyApp.Repo` once; that keeps the existing integer ids.
 
 ## Install
 
@@ -18,15 +20,17 @@ You keep `Repo`, schemas, changesets and `preload`, and you get **facts instead 
 # or pinned to a release: ..., sparse: "ecto_hosi", tag: "ecto-hosi-v0.3.4"
 ```
 
-You also need:
+You also need two things:
 
-* **libhosi**, hosigraph's compiled core. Prebuilt downloads exist only for releases that publish them;
-  from a checkout, build it with GHC 9.10.3 + cabal (`cabal build hosigraph-abi:flib:hosi`) and compile
-  your app with `HOSI_BUILD=source HOSI_LIB_DIR=<dir of libhosi.so> HOSI_INCLUDE_DIR=<hosigraph-abi/gen/include>`
-  ([hosigraph-ex](../hosigraph-ex/README.md#getting-libhosi); the `HOSI_LIB_DIR` route was not tried here).
-* **Datalevin** 1.2.10: JDK 21+ with the standalone jar, or the native `dtlv`.
+1. **libhosi**, hosigraph's compiled core (a shared library).
+   * Prebuilt downloads exist only for releases that publish them.
+   * From a checkout, build it with GHC 9.10.3 and cabal: `cabal build hosigraph-abi:flib:hosi`.
+   * Then compile your app with `HOSI_BUILD=source HOSI_LIB_DIR=<dir of libhosi.so> HOSI_INCLUDE_DIR=<hosigraph-abi/gen/include>` (see [hosigraph-ex](../hosigraph-ex/README.md#getting-libhosi); the `HOSI_LIB_DIR` route was not tried here).
+2. **Datalevin** 1.2.10: JDK 21 or newer with the standalone jar, or the native `dtlv`.
 
 ## A taste
+
+A **view** is an Ecto schema here: it says which facts make a record show up. One record can show up in two views.
 
 ```elixir
 defmodule MyApp.Repo do
@@ -76,8 +80,10 @@ MyApp.Repo.get!(MyApp.Pinned, note.id).content   #=> "hello"
 MyApp.Repo.explain(from n in MyApp.Note, where: n.content == "hello")
 ```
 
-Run `mix hosi.doctor` to check that the pieces are there, and read the **[guide](docs/guide.md)**:
-facts and views, from Ecto to Datalog, create / update / delete / erase, transactions, and the limits.
+Then:
+
+1. Run `mix hosi.doctor` to check that the pieces are there.
+2. Read the **[guide](docs/guide.md)**: facts and views, from Ecto to Datalog, create / update / delete / erase, transactions, and the limits.
 
 ## What is there
 
@@ -92,15 +98,27 @@ facts and views, from Ecto to Datalog, create / update / delete / erase, transac
 
 ## Ids in 0.3
 
-Ecto still sees positive integer `:id` values, but they are **host public ids chosen by ecto_hosi**, not hosigraph's internal numeric ids. The adapter writes them to the reserved unique `ecto-hosi/id` attribute and converts references at the ABI edge. hosigraph's internal id never appears in Ecto, Datalog answers, history, or erase reports.
+Ecto still sees positive integer `:id` values. They are **public ids chosen by ecto_hosi**, not hosigraph's internal numbers.
+
+* The adapter writes them to the reserved unique attribute `ecto-hosi/id`, and converts references at the edge of the C interface.
+* hosigraph's internal id never appears in Ecto, Datalog answers, history, or erase reports.
 
 ## Recovering a world with legacy values
 
-Back up the closed world and work on a copy with the original schema. Add `open: %{config: %{:"legacy-replay" => true}}` to the Repo options (merge it into any existing `open:` settings). When opening through `Hosi.start_link` directly, put the same key in `open.config`; the EDN ABI spelling is `:config {:legacy-replay true}`. Haskell uses `hcLegacyReplay = True`.
+Read this only if an old database fails to rebuild because its values do not match today's types.
 
-This allows older logged integers in double attributes, floats in long attributes, and strings in keyword attributes to replay. Run `verify` on the copy after recovery. The option preserves old coercions, including unreliable indexing of legacy keyword strings, and leaves history intact. Use it again when rebuilding that history, or export normalized facts to a new world. It does not relax type checks on new writes.
+1. Close the database and back it up. Work on a **copy**, with the original schema.
+2. Add `open: %{config: %{:"legacy-replay" => true}}` to the Repo options (merge it into any `open:` settings you have).
+    * When opening with `Hosi.start_link` directly, put the same key in `open.config`.
+    * The EDN spelling is `:config {:legacy-replay true}`. In Haskell it is `hcLegacyReplay = True`.
+3. Run `verify` on the copy.
 
-This is separate from the public ID migration. It does not convert old Ecto tables into views.
+This lets older logged values replay: integers in double attributes, floats in long attributes, and strings in keyword attributes.
+
+* It keeps the old conversions, **including unreliable indexing of old keyword strings**, and leaves history as it is.
+* Use it again whenever you rebuild that history, or export clean facts into a new database.
+* It does not relax type checks on new writes.
+* This is separate from the public-id migration. It does not turn old Ecto tables into views.
 
 ## Different from SQL
 
@@ -112,12 +130,18 @@ This is separate from the public ID migration. It does not convert old Ecto tabl
 
 ## Config keys
 
-`:dir`, `:schemas` (the views), `:khana` (`[jvm: jar]`, `[jvm: jar, java: path]`, `[dtlv: path]`, or
-`[racket: bundle]`: khana-rkt inside the BEAM's own process, with no JVM and no other process; it needs a libhosi
-built with khana-rkt in it and a bundle of legacy/khana-rkt/scripts/bundle-racket.sh, see hosigraph's guide, "In libhosi"),
-`:open` (extra open options of hosigraph), `:timeout` (how long a write waits, default 15000),
-`:precheck_unique` (default `true`), `:join` (a second Repo over the same database), `:hosi` (the module
-that talks to hosigraph, default `Hosi`).
+| Key | Meaning |
+|---|---|
+| `:dir` | the database directory |
+| `:schemas` | the views |
+| `:khana` | where "now" is kept: `[jvm: jar]`, `[jvm: jar, java: path]`, `[dtlv: path]`, or `[racket: bundle]` (below) |
+| `:open` | extra open options of hosigraph |
+| `:timeout` | how long a write waits, in ms (default 15000) |
+| `:precheck_unique` | default `true` |
+| `:join` | a second Repo over the same database |
+| `:hosi` | the module that talks to hosigraph (default `Hosi`) |
+
+`[racket: bundle]` runs khana-rkt inside the BEAM's own process, with no JVM and no other process. It needs a libhosi built with khana-rkt in it, and a bundle made by `legacy/khana-rkt/scripts/bundle-racket.sh`. See [hosigraph's guide, "In libhosi"](../docs/guide/khana.md#in-libhosi-a-database-with-no-other-process).
 
 ## Testing your app
 
