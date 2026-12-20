@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- SPDX-License-Identifier: BlueOak-1.0.0
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 -- |
@@ -215,10 +216,14 @@ checkBackend (KhanaDatalevinJvm java jar) = do
   unless okJar $ throwIO (BackendMissing ("KhanaDatalevinJvm: no Datalevin jar at " ++ show jar))
 checkBackend (KhanaRacket paths) = do
   unless racketAvailable $ throwIO (BackendMissing "KhanaRacket: this hosigraph was built without the khana-racket flag (cabal build -f khana-racket)")
+#ifdef KHANA_RUST
+  pure ()   -- the Rust khana is linked in: the paths are of a Racket, and are not looked at
+#else
   okDoor <- doesFileExist (rpEmbedRkt paths)
   unless okDoor $ throwIO (BackendMissing ("KhanaRacket: no khana-rkt door at " ++ show (rpEmbedRkt paths)))
   okBoot <- doesFileExist (rpBootDir paths </> "racket.boot")
   unless okBoot $ throwIO (BackendMissing ("KhanaRacket: no Racket boot files in " ++ show (rpBootDir paths)))
+#endif
 
 -- | A path to an executable file, or a command name found on the PATH.
 runnable :: FilePath -> IO Bool

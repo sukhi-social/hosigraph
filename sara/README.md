@@ -4,7 +4,7 @@ A trial of writing the pure parts of hosigraph in [sara](https://github.com/sara
 It follows the Lean model in `spec/Hosigraph`: each Core and Impl file has a sara file next to the same name.
 The tests give the same result on stage0 (`isara`) and through `sara2c` + a C compiler.
 
-Nothing here is used by the Haskell library or khana-rkt yet. IO, the store on disk, threads and FFI stay where they are.
+Nothing here is used by the Haskell library or khana-rkt yet ([bridge/](bridge/README.md) tries calling it from Haskell). IO, the store on disk, threads and FFI stay where they are.
 
 ## Files
 
@@ -15,6 +15,7 @@ Nothing here is used by the Haskell library or khana-rkt yet. IO, the store on d
 | Core/Store.lean | hosi/core/store.sara | Store (empty, absorb, read), absorbAll, build, direct, chunks (Merge) |
 | Core/Kept.lean | hosi/core/kept.sara | Kept (log, st, folded), init, write, writeUncertain, catchUp, caughtUp?, inv? |
 | Core/Lattice.lean | hosi/core/lattice.sara | catchUpFrom, idem? |
+| (none) | hosi/impl/cell.sara | The rules for one fact, on Ints only: stamps, joinPart, holdsOne / holdsMany, keepsLeft. khana.sara and registry.sara use them; `sara2c --lib` makes them callable from Haskell |
 | (none) | hosi/core/tree3.sara | A balanced (AVL) tree keyed by three Ints: tput, tget?, tpairs, ofSorted, and unionWith (merge two trees, combining equal keys) |
 | Spec/Basic.lean | hosi/spec/basic.sara | Card, Schema, Op, idAttr |
 | Spec/Khana.lean | hosi/spec/khana.sara | step, fold (the reference for correctness) |

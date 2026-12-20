@@ -11,6 +11,7 @@ use hosi.core.summary;
 use hosi.core.tree3;
 use hosi.spec.basic;
 use hosi.impl.event;
+use hosi.impl.cell;
 
 (* Lean の Lww。鍵 (e | a | v) ごとの Cell (stamp | createSeq) の木。ない鍵は (0 | 0) *)
 (* Lww は、型としては Tree (Int | Int)。stage0 では type Lww := Tree (..) と書くと、構成子 Tree を持つ別の型になってしまうので、別名は置かない *)
@@ -23,7 +24,7 @@ rows : Tree (Int | Int) => ((Int | Int | Int) | (Int | Int))*;
 rows := _ -> tpairs;
 
 maxI : (Int | Int) => Int;
-maxI := _ -> (a | b) |-> { (a > b)? -> a ; else -> b };
+maxI := _ -> (a | b) |-> b -> joinPart a;
 
 maxCell : ((Int | Int) | (Int | Int)) => (Int | Int);
 maxCell := _ -> (a | b) |-> ((a.1 | b.1) -> maxI | (a.2 | b.2) -> maxI);
@@ -42,8 +43,8 @@ join := unionWith maxCell;
 (* 一つのイベントの Cell(Lean の cellOf) *)
 cellOf : (Int | Op) => Tree (Int | Int);
 cellOf := _ -> (n | o) |-> o -> {
-  Create(e | a | v) |-> tip -> tput (e | a | v) (2 * n + 1 | n) ;
-  Delete(e | a | v) |-> tip -> tput (e | a | v) (2 * n | 0)
+  Create(e | a | v) |-> tip -> tput (e | a | v) (n -> createStamp | n) ;
+  Delete(e | a | v) |-> tip -> tput (e | a | v) (n -> deleteStamp | 0)
 };
 
 lwwS : Summary (Int | Op) (Tree (Int | Int));
@@ -67,12 +68,9 @@ rec slotMax e a := _ -> {
 
 (* 事実が成り立つか(Lean の holds)。stamp が奇数で、1 値の属性なら createSeq が (e | a) でいちばん新しい *)
 holds? : Schema => Tree (Int | Int) => [(Int | Int | Int) => u'(Int | Int | Int) +| d'(Int | Int | Int)];
-holds? s st := _ -> k |-> st -> cellAt k -> c |-> {
-  ((c.1 mod 2) = 1)? -> k.2 -> many? s -> {
-    Up |-> k -> inU ;
-    Down |-> { ((st -> slotMax k.1 k.2) > c.2)? -> k -> inD ; else -> k -> inU }
-  } ;
-  else -> k -> inD
+holds? s st := _ -> k |-> st -> cellAt k -> c |-> k.2 -> many? s -> {
+  Up |-> { ((c.1 -> holdsMany) = 1)? -> k -> inU ; else -> k -> inD } ;
+  Down |-> { (((st -> slotMax k.1 k.2) -> holdsOne c.1 c.2) = 1)? -> k -> inU ; else -> k -> inD }
 };
 
 (* 成り立つ事実の列(テストで Spec.fold と比べるため) *)

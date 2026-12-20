@@ -1,0 +1,60 @@
+# sara/: the trial of the pure parts in sara.  Its tests through sara2c (cotta), and sara/bridge: the rules
+# called from Haskell, checked against the spec's fold.  cotta and saralib-std are pinned; move the commits to
+# take newer ones.
+name: sara
+
+on:
+  pull_request:
+    paths:
+      - "sara/**"
+      - ".github/workflows/sara.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "sara/**"
+      - ".github/workflows/sara.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sara-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sara-panna/cotta
+          ref: 21668970b87c2759d00700e67477f7b994fde7a5
+          path: .cotta
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sara-panna/saralib-std
+          ref: ace9b333c7060d7c3df2780fab8f00139e2db70f
+          path: .saralib-std
+
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.3"
+
+      - name: OCaml and dune
+        run: sudo apt-get update && sudo apt-get install -y ocaml ocaml-dune
+
+      - name: sara2c
+        working-directory: .cotta
+        run: dune build sara2c/sara2c.exe
+
+      - name: Tests, and the bridge
+        env:
+          SARA2C: ${{ github.workspace }}/.cotta/_build/default/sara2c/sara2c.exe
+          SARALIB_STD: ${{ github.workspace }}/.saralib-std/std
+        run: sara/bridge/run.sh

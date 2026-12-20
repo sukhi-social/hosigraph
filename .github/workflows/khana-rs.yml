@@ -1,0 +1,93 @@
+# khana-rs/: the trial khana in Rust.  hosigraph's [rkt] tests on it in place of khana-rkt (cabal flag
+# khana-rust), and its answers to the requests of compare/edge.py beside khana-rkt's own.
+name: khana-rs
+
+on:
+  pull_request:
+    paths:
+      - "khana-rs/**"
+      - "khana-rkt/**"
+      - "src/**"
+      - "takka/**"
+      - "test/**"
+      - "hosigraph.cabal"
+      - ".github/workflows/khana-rs.yml"
+      - ".github/actions/linux-racket/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "khana-rs/**"
+      - "khana-rkt/**"
+      - "src/**"
+      - "takka/**"
+      - "test/**"
+      - "hosigraph.cabal"
+      - ".github/workflows/khana-rs.yml"
+      - ".github/actions/linux-racket/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: khana-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GHC_VERSION: "9.10.3"
+  CABAL_VERSION: "3.14.2.0"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+            khana-rs/target
+          key: khana-rs-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'khana-rs/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            khana-rs-${{ runner.os }}-ghc${{ env.GHC_VERSION }}-${{ hashFiles('hosigraph.cabal', 'takka/takka.cabal', 'khana-rs/Cargo.lock') }}-
+
+      - name: Build khana-rs
+        run: cargo build --release --locked --manifest-path khana-rs/Cargo.toml
+
+      - name: Its own tests
+        run: cargo test --release --locked --manifest-path khana-rs/Cargo.toml
+
+      - name: hosigraph on it
+        env:
+          HOSIGRAPH_TEST_ONLY: "[rkt]"
+        run: |
+          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          flags=(-f khana-rust --extra-lib-dirs="$LD_LIBRARY_PATH")
+          cabal update
+          cabal build "${flags[@]}" --enable-tests hosigraph:test:spec
+          "$(cabal list-bin "${flags[@]}" --enable-tests hosigraph:test:spec)"
+
+      - uses: ./.github/actions/linux-racket
+
+      - name: The same answers as khana-rkt
+        run: |
+          cargo build --release --manifest-path khana-rkt/store/Cargo.toml
+          (cd khana-rkt && raco make khana/embed.rkt khana/embed-reader.rkt)
+          python3 -I khana-rs/compare/edge.py > "$RUNNER_TEMP/edge"
+          K=$PWD/khana-rkt/khana
+          A="racket $PWD/khana-rs/compare/serve-rkt.rkt $K"
+          B=$PWD/khana-rs/target/release/rust-khana
+          racket khana-rs/compare/compare.rkt "$K" "$RUNNER_TEMP/edge" "$A" "$B"
+          # the early stops of an ordered read, always taken, and given up at once: the data is small
+          RUST_KHANA_SELECTIVE=0 racket khana-rs/compare/compare.rkt "$K" "$RUNNER_TEMP/edge" "$A" "$B"
+          RUST_KHANA_SELECTIVE=0 RUST_KHANA_BUDGET=3 racket khana-rs/compare/compare.rkt "$K" "$RUNNER_TEMP/edge" "$A" "$B"

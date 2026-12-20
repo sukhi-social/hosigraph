@@ -1,0 +1,24 @@
+(* ログ全体を sara に畳ませる入口(sara2c --lib のリストと組の受け渡しを使う)。
+   イベントは (種類 | 実体 | 属性 | 値)、種類は 1 が create、ほかは delete。seq は並びの順に 1 から。
+   属性 2 以上は多値(Main.hs と同じ)。答えは成り立つ事実の列(順は決めない) *)
+use hosi.core.summary;
+use hosi.spec.basic;
+use hosi.spec.khana;
+use hosi.impl.event;
+use hosi.impl.khana;
+
+sch : Schema;
+sch := fn [ a |-> { (a > 1)? -> () -> Card.Many ; else -> () -> Card.One } ] -> Schema.Schema;
+
+opOf4 : (Int | Int | Int | Int) => Op;
+opOf4 := _ -> (k | e | a | v) |-> { (k = 1)? -> (e | a | v) -> Op.Create ; else -> (e | a | v) -> Op.Delete };
+
+(* LWW の khana にしてから、成り立つ事実を読む(Impl) *)
+foldLww : (Int | Int | Int | Int)* => (Int | Int | Int)*;
+foldLww := _ -> map opOf4 -> numberedFrom 1 -> run lwwS -> facts sch;
+
+(* 一件ずつ順に畳む(Spec) *)
+foldStep : (Int | Int | Int | Int)* => (Int | Int | Int)*;
+foldStep := _ -> map opOf4 -> fold sch;
+
+export foldLww, foldStep;

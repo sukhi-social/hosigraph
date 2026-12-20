@@ -10,14 +10,11 @@ use hosi.core.summary;
 use hosi.core.tree3;
 use hosi.spec.basic;
 use hosi.impl.event;
+use hosi.impl.cell;
 
 (* 二つの (seq | 実体) から、先のもの(Lean の pick の some どうし) *)
 pick : ((Int | Int) | (Int | Int)) => (Int | Int);
-pick := _ -> (x | y) |-> {
-  (x.1 < y.1)? -> x ;
-  (x.1 = y.1)? -> { (y.2 < x.2)? -> y ; else -> x } ;
-  else -> y
-};
+pick := _ -> (x | y) |-> { ((y.2 -> keepsLeft x.1 x.2 y.1) = 1)? -> x ; else -> y };
 
 (* 公開 ID が指すもの *)
 firstAt? : Int => Tree (Int | Int) => u'(Int | Int) +| d'();
