@@ -75,7 +75,10 @@ fn main() {
         let mut first = None;
         // without the feature `leapfrog` that name is just greedy
         let planners = ["rust", "greedy", "best", "rank", "learn", "uct", "leapfrog"];
-        for planner in planners.into_iter().take(if cfg!(feature = "leapfrog") { 7 } else { 6 }) {
+        // BENCH_PLANNERS=rank,best runs only those
+        let only = std::env::var("BENCH_PLANNERS").ok();
+        let take = if cfg!(feature = "leapfrog") { 7 } else { 6 };
+        for planner in planners.into_iter().take(take).filter(|p| only.as_ref().is_none_or(|o| o.split(',').any(|x| x == *p))) {
             std::env::set_var("RUST_KHANA_PLAN", planner);
             if planner == "learn" || planner == "uct" {
                 // the first runs, in which it is still trying

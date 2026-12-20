@@ -11,7 +11,7 @@ use crate::edn::{self, Float, Value};
 use crate::pull::{self, Puller};
 #[cfg(feature = "sara-plan")]
 use crate::sara_plan::How;
-use crate::store::{av_prefix, bound_prefix, holders, values_of, Schema};
+use crate::store::{av_prefix, bound_prefix, has, holders, values_in, values_of, Schema};
 
 pub type Eav = ReadOnlyTable<&'static [u8], &'static str>;
 pub type Ave = ReadOnlyTable<&'static [u8], &'static str>;
@@ -339,6 +339,11 @@ struct Db<'a> {
     work: std::cell::Cell<u64>,
     #[cfg(feature = "sara-plan")]
     limit: std::cell::Cell<u64>,
+    #[cfg(feature = "sara-plan")]
+    stats: &'a crate::stats::Stats,
+    /// what `estimate` has counted for this query: each clause is asked about four times
+    #[cfg(feature = "sara-plan")]
+    held: std::cell::RefCell<BTreeMap<(String, Vec<Value>), usize>>,
     schema: &'a Schema,
     /// what the inputs give a slot, known before the query runs
     known: BTreeMap<usize, Vec<Value>>,
@@ -577,10 +582,20 @@ impl Db<'_> {
                     _ => None,
                 };
                 let all = || -> Result<usize, String> {
-                    let (from, to) = span.clone().unwrap_or_else(|| whole(a));
-                    count(self.ave, &from, &to, WIDE)
+                    Ok(match span {
+                        Some((from, to)) => count(self.ave, from, to, WIDE)?,
+                        None => self.stats.of(self.ave, a)? as usize,
+                    })
                 };
-                let holding = |vs: &[Value]| self.holding(a, vs, WIDE);
+                let holding = |vs: &[Value]| -> Result<usize, String> {
+                    let key = (a.clone(), vs.to_vec());
+                    if let Some(&n) = self.held.borrow().get(&key) {
+                        return Ok(n);
+                    }
+                    let n = self.holding(a, vs, WIDE)?;
+                    self.held.borrow_mut().insert(key, n);
+                    Ok(n)
+                };
                 let unique = self.schema.get(a).is_some_and(|p| p.unique());
                 match (e_known, v_const) {
                     (true, Some(v)) => (ONE, holding(std::slice::from_ref(v))? as i64 * ONE / all()?.max(1) as i64),
@@ -600,6 +615,8 @@ impl Db<'_> {
                         };
                         let n = match input {
                             Some(values) => holding(values)? as i64 * ONE / values.len().max(1) as i64,
+                            // a value bound earlier: a guess.  The attribute's average was tried instead and was
+                            // worse where a few values have most of the datoms: it hides them
                             None => if unique { ONE } else { 50 * ONE },
                         };
                         (n, n)
@@ -690,10 +707,26 @@ impl Db<'_> {
                 Ok(false)
             }
             Clause::Pattern(e, a, v, span) => match (get(e, env), get(v, env)) {
-                (Some(Value::Int(id)), _) => {
+                // both ends known: one key says it, however many values the entity has
+                (Some(Value::Int(id)), Some(value)) => {
+                    VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.reads.set(self.reads.get() + 1);
                     #[cfg(feature = "sara-plan")]
                     self.spend()?;
-                    for found in values_of(self.eav, id, a)? {
+                    if has(self.eav, id, a, &value)? {
+                        self.run(rest, env, k)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                (Some(Value::Int(id)), None) => {
+                    #[cfg(feature = "sara-plan")]
+                    self.spend()?;
+                    let values = match span {
+                        Some((from, to)) => values_in(self.eav, id, a, from, to)?,
+                        None => values_of(self.eav, id, a)?,
+                    };
+                    for found in values {
                         if self.bind(v, found, env, rest, k)? {
                             return Ok(true);
                         }
@@ -717,7 +750,7 @@ impl Db<'_> {
                     for row in self.ave.range(from.as_slice()..to.as_slice()).map_err(|e| e.to_string())? {
                         let (key, value) = row.map_err(|e| e.to_string())?;
                         let id = crate::store::trailing_eid(key.value());
-                        let value = edn::read(value.value())?;
+                        let value = edn::stored(value.value())?;
                         let stop = match e {
                             Term::Var(s) => {
                                 env[*s] = Some(Value::Int(id));
@@ -837,7 +870,7 @@ impl Db<'_> {
         let ended = loop {
             let Some(row) = range.next() else { break true };
             let (key, value) = row.map_err(|e| e.to_string())?;
-            let value = edn::read(value.value())?;
+            let value = edn::stored(value.value())?;
             if enough.as_ref().is_some_and(|last| last.compare(&value).is_ne()) {
                 break true;
             }
@@ -1163,6 +1196,10 @@ pub fn query(
         work: Default::default(),
         #[cfg(feature = "sara-plan")]
         limit: u64::MAX.into(),
+        #[cfg(feature = "sara-plan")]
+        stats: &learned.2,
+        #[cfg(feature = "sara-plan")]
+        held: Default::default(),
         schema,
         known,
         eav,

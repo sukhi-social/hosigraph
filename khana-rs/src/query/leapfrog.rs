@@ -137,7 +137,7 @@ impl Column<'_> {
                 prefix.extend(a.as_bytes());
                 prefix.push(0);
                 match first(db.eav, &prefix, &from_value(&prefix, t))? {
-                    Some((k, v)) => Ok(Some((k[prefix.len()..].to_vec(), crate::edn::read(&v)?))),
+                    Some((k, v)) => Ok(Some((k[prefix.len()..].to_vec(), crate::edn::stored(&v)?))),
                     None => Ok(None),
                 }
             }
@@ -152,7 +152,7 @@ impl Column<'_> {
                 }
                 let found = first(db.ave, &prefix, &from)?.filter(|(k, _)| span.is_none_or(|(_, high)| k < high));
                 match found {
-                    Some((k, v)) => Ok(Some((k[prefix.len()..k.len() - 8].to_vec(), crate::edn::read(&v)?))),
+                    Some((k, v)) => Ok(Some((k[prefix.len()..k.len() - 8].to_vec(), crate::edn::stored(&v)?))),
                     None => Ok(None),
                 }
             }

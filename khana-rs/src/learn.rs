@@ -40,7 +40,7 @@ struct Search {
 }
 
 #[derive(Default)]
-pub struct Learned(Mutex<HashMap<String, Query>>, Mutex<HashMap<String, Search>>);
+pub struct Learned(Mutex<HashMap<String, Query>>, Mutex<HashMap<String, Search>>, pub crate::stats::Stats);
 
 impl Learned {
     fn queries(&self) -> MutexGuard<'_, HashMap<String, Query>> {

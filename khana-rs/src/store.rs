@@ -206,7 +206,7 @@ fn by_datom(x: &Datom, y: &Datom) -> std::cmp::Ordering {
 fn datom(key: &[u8], value: &str) -> Result<Datom, String> {
     let rest = &key[8..];
     let nul = rest.iter().position(|&b| b == 0).ok_or("a broken key")?;
-    Ok((un_eid(&key[..8]), String::from_utf8(rest[..nul].to_vec()).map_err(fail)?, edn::read(value)?))
+    Ok((un_eid(&key[..8]), String::from_utf8(rest[..nul].to_vec()).map_err(fail)?, edn::stored(value)?))
 }
 
 /// The datoms of the entities `lo..=hi`, in (entity, attribute, value) order.
@@ -260,7 +260,46 @@ pub fn values_of(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i64, 
     let to = after(&from);
     let mut out = Vec::new();
     for row in eav.range(from.as_slice()..to.as_slice()).map_err(fail)? {
-        out.push(edn::read(row.map_err(fail)?.1.value())?);
+        out.push(edn::stored(row.map_err(fail)?.1.value())?);
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether the entity has the value, by its one key.
+pub fn has(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i64, a: &str, v: &Value) -> Result<bool, String> {
+    let mut key = eid(e).to_vec();
+    match av_prefix(a, v) {
+        Ok(av) => key.extend(av),
+        // what the index cannot hold, no entity has
+        Err(_) => return Ok(false),
+    }
+    Ok(eav.get(key.as_slice()).map_err(fail)?.is_some())
+}
+
+/// The entity's values of `a` whose keys lie in `from..to`, a range of the `ave` table of `a`.
+pub fn values_in(
+    eav: &impl ReadableTable<&'static [u8], &'static str>,
+    e: i64,
+    a: &str,
+    from: &[u8],
+    to: &[u8],
+) -> Result<Vec<Value>, String> {
+    let mut prefix = eid(e).to_vec();
+    prefix.extend(a.as_bytes());
+    prefix.push(0);
+    let bytes = a.len() + 1;
+    let low = [prefix.as_slice(), from.get(bytes..).unwrap_or_default()].concat();
+    // the end of every value of `a` is past them all and does not start as they do
+    let high = match to.get(..bytes) {
+        Some(start) if start == &prefix[8..] => [prefix.as_slice(), &to[bytes..]].concat(),
+        _ => after(&prefix),
+    };
+    let mut out = Vec::new();
+    if low < high {
+        for row in eav.range(low.as_slice()..high.as_slice()).map_err(fail)? {
+            out.push(edn::stored(row.map_err(fail)?.1.value())?);
+        }
     }
     out.sort();
     Ok(out)
@@ -292,6 +331,8 @@ struct Tx<'t> {
     #[cfg(feature = "leapfrog")]
     aev: Table<'t, &'static [u8], &'static str>,
     touched: BTreeSet<i64>,
+    /// datoms added and retracted
+    changes: u64,
 }
 
 impl Tx<'_> {
@@ -318,6 +359,7 @@ impl Tx<'_> {
         #[cfg(feature = "leapfrog")]
         self.aev.remove(aev_key(&ave)?.as_slice()).map_err(fail)?;
         self.touched.insert(e);
+        self.changes += 1;
         Ok(())
     }
 
@@ -346,6 +388,7 @@ impl Tx<'_> {
         #[cfg(feature = "leapfrog")]
         self.aev.insert(aev_key(&ave)?.as_slice(), edn::write(v).as_str()).map_err(fail)?;
         self.touched.insert(e);
+        self.changes += 1;
         Ok(())
     }
 
@@ -502,9 +545,14 @@ impl Store {
                 #[cfg(feature = "leapfrog")]
                 aev: w.open_table(AEV).map_err(fail)?,
                 touched: BTreeSet::new(),
+                changes: 0,
             };
             answer = work(&mut tx)?;
             tx.tuples()?;
+            #[cfg(feature = "sara-plan")]
+            self.learned.2.wrote(tx.changes);
+            #[cfg(not(feature = "sara-plan"))]
+            let _ = tx.changes;
         }
         w.commit().map_err(fail)?;
         Ok(answer)
@@ -744,7 +792,7 @@ impl Store {
                 break;
             }
             let (k, v) = entry.map_err(fail)?;
-            let (e, v) = (trailing_eid(k.value()), edn::read(v.value())?);
+            let (e, v) = (trailing_eid(k.value()), edn::stored(v.value())?);
             if cursor.is_some_and(|(at, ce)| v == *at && e >= ce) {
                 continue;
             }

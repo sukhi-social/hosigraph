@@ -34,12 +34,14 @@ read, on 2026-12-20 (made-up data, the last two chosen to show where each planne
 |---|---|---|---|
 | four ordinary joins | 41 to 297 | the same, and slower | the same, and slower |
 | two tags, one author | 3280 | 3280 | 1680 |
-| few members who post a lot, a tag | 20015 | 150 | 150 |
-| few members who post once, a tag | 21 | 300 | 300 |
+| few members who post a lot, a tag | 40010 | 150 | 150 |
+| few members who post once, a tag | 30 | 300 | 300 |
 
-`best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute,
-and counting for the estimate costs more time than a small query does (1.5 to 7 ms against 0.3 ms). So `greedy`
-stays the default.
+`best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute.
+So `greedy` stays the default. How many datoms an attribute has is counted once and kept (`src/stats.rs`), not
+counted for every query: that made the small queries' planning 3 to 20 times faster with the same orders. The
+attribute's average rows for a value was tried in place of the 50 and left out: where one author had 3000 posts
+and the others 20, `best` went from 3280 reads to 121 680.
 
 `learn` runs a query once each under `greedy`, `best`, `rank` and (with its feature) `leapfrog`, and then picks by
 UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT uses at each node of its tree; here the tree is one node
@@ -49,8 +51,9 @@ far one now and then. The orders are remembered, and made again every 64th run. 
 query text: inputs that would want different orders share one. It counts index entries, not time: a seek of
 `leapfrog` takes several times as long as a row of a scan.
 
-In the bench, with both features, it ends at the smallest of the reads on all eight queries, among them 128 where
-greedy reads 20015 and 948 099 where greedy reads 16 840 000. The first runs pay for the trying.
+In the bench, with both features, it ends at or near the smallest of the reads: 128 where greedy reads 40010. Reads
+are not time, though: on the triangles it settles on 1 225 368 reads in 340 ms where greedy takes 1 641 230 in
+250 ms. The first runs pay for the trying.
 
 `rank` is IKKBZ (Ibaraki and Kameda 1984; Krishnamurthy, Boral and Zaniolo 1986). Running a then b costs
 `cost a + rows a * cost b`, so of two neighbours the one with the smaller `(rows - 1) / cost` goes first. The
@@ -68,10 +71,10 @@ best order runs instead. A filter runs as soon as it can, and after the first cl
 goes before one that would multiply the rows. Only top-level clauses are searched; the ordered read for `:limit`
 keeps greedy.
 
-On a query of nine clauses in the bench, greedy reads 402 600 index entries, `rank` 965, and `uct` 185 after 200
-runs. Those 200 runs together read 417 077, little more than the first one, which is greedy's order. Where every
+On a query of nine clauses in the bench, greedy reads 802 500 index entries, `rank` 965, and `uct` 185 after 200
+runs. Those 200 runs together read 784 846, about what the first one, greedy's order, reads alone. Where every
 order reads about the same (the triangles) it finds nothing. On the small queries of the table above, 200 runs
-read 13 to 45% more than 200 greedy runs: the price of trying. The tree is in memory, by query text, and grown again every 4096 runs.
+read 10 to 45% more than 200 greedy runs: the price of trying. The tree is in memory, by query text, and grown again every 4096 runs.
 
 ## Leapfrog Triejoin (a trial)
 
@@ -84,17 +87,19 @@ written in Rust; the sara planner orders only what falls back and, while learnin
 It needs a third index, `aev` (attribute, entity, value): every write keeps it too, and it is made again from
 `ave` each time a file is opened, as a build without the feature does not keep it.
 
-Index entries read and time (the same made-up data; a seek counts as one):
+Index entries read and time (the same made-up data; a seek or a lookup counts as one):
 
 | query | greedy | leapfrog |
 |---|---|---|
-| follow triangles, 40 000 edges | 16 840 000, 1.6 s | 948 099, 0.43 s |
-| few members who post a lot, a tag | 20015, 11 ms | 123, 0.2 ms |
-| two tags, one author | 3280, 2.1 ms | 1841, 2.5 ms |
-| late posts of a team | 297, 0.4 ms | 892, 1.3 ms |
-| small joins | 21 to 120 | 42 to 262, up to twice the time |
+| follow triangles, 40 000 edges | 1 641 230, 252 ms | 948 128, 390 ms |
+| few members who post a lot, a tag | 40010, 5 ms | 123, 0.2 ms |
+| nine clauses | 802 500, 112 ms | 2091, 2.5 ms |
+| two tags, one author | 3280, 0.8 ms | 1841, 1.3 ms |
+| late posts of a team | 297, 0.2 ms | 892, 0.6 ms |
+| small joins | 30 to 120 | 42 to 262, up to three times the time |
 
-It is much better on a cycle and where greedy starts from the wrong end, and somewhat worse on small joins.
+It is much better where greedy starts from the wrong end. On the triangles the nested loops, which ask for an edge
+by its one key, take less time though they look at more; on small joins they take less too.
 
 ## What it does not do
 
