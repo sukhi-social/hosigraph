@@ -13,9 +13,9 @@ SARALIB="$lib" "$SARA2C" --lib "$lib/hosi/impl/carry.sara" -o "$here/gen/SaraCar
 # khana-rs's query planner (cargo feature sara-plan)
 SARALIB="$lib" "$SARA2C" --lib "$lib/hosi/impl/plan.sara" -o "$here/gen/SaraPlan"
 
-# Older clang (some that GHC brings, or Apple's) has no nullptr in C.  gcc 12 cannot compile the rules at all: gcc 13 or newer.
+# Older clang (some that GHC brings, or Apple's) lacks nullptr, static_assert, thread_local and alignas in C.  gcc 12 cannot compile the rules at all: gcc 13 or newer.
 for c in "$here"/gen/*_sara.c "$here"/gen/*_sara.h; do
   [ -e "$c" ] || continue
-  { printf '#if defined(__STDC_VERSION__) && __STDC_VERSION__ < 202311L\n#include <stdbool.h>\n#include <stddef.h>\n#define nullptr NULL\n#endif\n'; cat "$c"; } > "$c.tmp"
+  { printf '#if defined(__STDC_VERSION__) && __STDC_VERSION__ < 202311L\n#include <stdbool.h>\n#include <stddef.h>\n#define nullptr NULL\n#define static_assert _Static_assert\n#define thread_local _Thread_local\n#define alignas _Alignas\n#define alignof _Alignof\n#endif\n'; cat "$c"; } > "$c.tmp"
   mv "$c.tmp" "$c"
 done
