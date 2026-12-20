@@ -1,6 +1,6 @@
 # khana-rkt as the main khana, with many readers
 
-> Since 2026-12-20 the khana a plain build takes is [khana-rs](../khana-rs/README.md), and khana-rkt is in `legacy/`.
+> Since 2026-12-20 the khana a plain build takes is [khana-rs](../../khana-rs/README.md), and khana-rkt is in `legacy/`.
 > This plan is kept as it was written.
 
 A plan, written 2026-12-04. Nothing here is promised by 0.3. It says what "khana-rkt is the main khana" means,
@@ -186,7 +186,7 @@ system (redb's range locks are not safe there, and neither is `flock`). Reader p
 | 5 | The `sharing` mark, `hosi.rkt`'s reader open, `openHosiReader`, the cut for the past | a reader process sees each write after it returns; a rebuild under a reader; the tail cut during a seal |
 | 6 | Pins and `events/retired`; `clean` with readers | a long read through a busy writer finishes; `clean` says what readers hold |
 | 7 | The C door, hosi-ex, ecto_hosi `read_only: true` | `abi_racket.py` with a reader process beside a writer |
-| 8 | Measured against Datalevin; bundles with Racket by default; the README and the guide tell khana-rkt first | the numbers are in `docs/perf-notes.md`, including where Datalevin is better |
+| 8 | Measured against Datalevin; bundles with Racket by default; the README and the guide tell khana-rkt first | the numbers are in `docs/design/perf-notes.md`, including where Datalevin is better |
 
 Steps 1 to 3 do not depend on readers, and can go first, in any order.
 

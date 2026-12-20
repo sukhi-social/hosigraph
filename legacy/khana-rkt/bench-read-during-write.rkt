@@ -1,5 +1,5 @@
 #lang racket/base
-;; Do reads wait for a write?  (docs/khana-rkt-main.md, "In the writer's process")
+;; Do reads wait for a write?  (docs/design/khana-rkt-main.md, "In the writer's process")
 ;;
 ;; A khana on disk; this thread writes big transactions one after another, and N readers ask a short question
 ;; (one person's age, by handle) as fast as they can, each through a view of its own (db-view), the whole time.

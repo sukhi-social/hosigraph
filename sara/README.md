@@ -1,5 +1,14 @@
 # hosigraph in sara (trial)
 
+[sara](https://github.com/sara-panna/sara-lang) is a small language for writing pure rules: functions that read and write no files.
+**You do not need it to use or build hosigraph.** Read this if you want to change a rule.
+
+| Directory | What it holds |
+|---|---|
+| `hosi/` | the rules, their specification, and their tests |
+| `gen/` | C and Haskell made from the carry rule; committed, so a build needs no sara compiler |
+| `bridge/` | a separate check of calling the rules from Haskell |
+
 A trial of writing the pure parts of hosigraph in [sara](https://github.com/sara-panna/sara-lang).
 It follows the Lean model in `spec/Hosigraph`: each Core and Impl file has a sara file next to the same name.
 The tests give the same result on stage0 (`isara`) and through `sara2c` + a C compiler.

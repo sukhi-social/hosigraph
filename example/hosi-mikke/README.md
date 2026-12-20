@@ -16,17 +16,20 @@ A morphological analyzer cuts a text into words and gives each word a normal for
 ```haskell
 import Hosigraph
 import Hosigraph.Mikke.Sudachi
+import qualified Data.Map as M
 
 main = do
   tk <- newSudachi (SudachiSpec "/usr/local/bin/sudachi" "/path/to/system_core.dic" ModeA)
-  let cfg = defaultConfig { hcKhanaBackend = KhanaDtlvRepl "/usr/local/bin/dtlv", hcTokenizer = Just tk }
+  let cfg = defaultConfig { hcKhanaBackend = KhanaDtlvRepl "/usr/local/bin/dtlv", hcTokenizer = Just tk
+                          , hcPrimaryKey = Just (PrimaryKey "note/public-id" TString) }
       schema = M.fromList [ ("note/body", fulltext (attr TString)) ]
   h <- openHosiWith cfg "world" schema
-  _ <- write h [Create (Tmp 1) "note/body" (Lit (VStr "うちの猫が毎朝起こしに来る。"))]
-  query h "[:find ?e :in $ ?q :where [(fulltext $ :note/body ?q) [[?e ?a ?v]]]]" [InScalar (VStr "猫")]
+  _ <- write h [ Create (NewEntity 1) "note/public-id" (Lit (VStr "n1"))
+               , Create (NewEntity 1) "note/body" (Lit (VStr "うちの猫が毎朝起こしに来る。")) ]
+  query h "[:find ?e :in $ ?q :where [(fulltext $ :note/body ?q) [[?e ?a ?v]]]]" [InScalar (VStr "猫")] [REntity] >>= print
 ```
 
-What hosigraph does with a tokenizer (the second attribute `note/body.words`, the query rewritten, the schema mark, `clean`) is in [the guide](../../docs/guide.md#words-of-your-own-a-tokenizer-experimental); this README is about the Japanese part.
+What hosigraph does with a tokenizer (the second attribute `note/body.words`, the query rewritten, the schema mark, `clean`) is in [the guide](../../docs/guide/queries.md#words-of-your-own-a-tokenizer-experimental); this README is about the Japanese part.
 
 * **You bring two things.** `sudachi` ([sudachi.rs](https://github.com/WorksApplications/sudachi.rs), Apache-2.0; a `cargo build --release` gives it) and a dictionary ([SudachiDict](https://github.com/WorksApplications/SudachiDict); the `core` one is `system_core.dic`, 200 MB). Neither is in this package.
   If the program or the dictionary is not there, `newSudachi` throws `BackendMissing`, and nothing is started.
@@ -57,7 +60,7 @@ On 2026-11-22, 4,602 public notes of one instance (the data stays on the machine
 The queries are the dictionary forms of content words (385 of them, which is not what people type) and long compound nouns that mode A cuts into several words (73). Mode A only.
 
 * **A word searched alone** found every such note: 385 of 385 queries gave exactly that set, through the whole of hosigraph. The pairs of the JVM, on the same yardstick, found 3% of the notes of a one-character word (猫, 絵, 日), 60% of those of a two-character word and 43% over all (another form of a verb: 描く does not find 描いた), at a precision of 0.91 (あり finds ありがとう).
-* **A word that A cuts into several** (誕生日 is 誕生 and 日) is a search of several words, and that finds the notes that have **all** of them, within the best `:top` by BM25 ([the guide](../../docs/guide.md#words-of-your-own-a-tokenizer-experimental) says how). When it was OR (Datalevin's own way) only 6% of the notes it gave had the words in a row, and a page of 20 for a word with fewer than 20 such notes was mostly notes that have one part of it (67 of the 73 words).
+* **A word that A cuts into several** (誕生日 is 誕生 and 日) is a search of several words, and that finds the notes that have **all** of them, within the best `:top` by BM25 ([the guide](../../docs/guide/queries.md#words-of-your-own-a-tokenizer-experimental) says how). When it was OR (Datalevin's own way) only 6% of the notes it gave had the words in a row, and a page of 20 for a word with fewer than 20 such notes was mostly notes that have one part of it (67 of the 73 words).
   Now, for the 73 words, **no note that was returned lacks a word**, and with the best 10, 20 or *R* asked for, **no word came back with fewer notes than it could** (0 of 73 each time). What is returned also has the notes whose words are apart (誕生を祝う日), so against "in a row" the precision is 0.945: that is the whole set of notes that have all the words, 508 of them, with the 477 that have them in a row (all found, 73 of 73, with `:top` as big as the notes). The best *R* alone found 465 of the 477 (63 of 73 words entirely): BM25 puts some notes whose words are apart before some whose words are in a row.
 * **What it costs**: the 4,602 notes were written in 0.7 to 1.9 s (the words made in the same round; the faster runs came with the dictionary already in the file cache), 458 searches took 0.13 to 0.2 s (the same for `:top` 10, 20, *R* and as big as the notes), the world is 24 MB, `verify` found nothing, `rebuildKhana` took 0.8 s. The `sudachi` process holds about 160 MB and the `dtlv repl` about 160 MB (206 MB after a rebuild).
 * **Junk it taught**: the colons of custom emoji were 10% of the words (43% of the notes had some) until a word with no letter or digit was left out. URLs split into words (`https`, `com`) and `#tag`, `@user` are words. Common parts (御, 日, 方, 目, 語, 的) are words like any other. 楽しみ is 楽しい and 味 (the normal form of the suffix み is 味): a way mode A has.

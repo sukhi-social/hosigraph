@@ -1,7 +1,7 @@
 /-
 # What `highestIn` costs (CSLib's `TimeM`)
 
-docs/guide.md, "`highestIn`": "the newest *n* of some keys" walks a short run for each key and merges them; "what
+docs/guide/queries.md, "`highestIn`": "the newest *n* of some keys" walks a short run for each key and merges them; "what
 it costs is one seek for each key and one for each fact it gives, and so it does not depend on how many notes
 those keys have".  Walking `highest` and dropping what is not the keys' "costs a read for every fact newer than
 the last one that passes: nothing when the keys are busy, the whole attribute when they are quiet".

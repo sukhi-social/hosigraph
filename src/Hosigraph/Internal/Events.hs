@@ -1156,7 +1156,7 @@ historyIn k i (mf, ts, erased) = do
 -- \"no\" is the answer.  The first three need no file at all; the filter reads a small part of one.
 --
 -- The design document asks the erase record last (\"filter → MPHF → key → invalidation\"); here it is asked before
--- the filter, because it is in memory (docs/design-notes.md, 9.1).  Asked last, it would be asked of the events the
+-- the filter, because it is in memory (docs/design/design-notes.md, 9.1).  Asked last, it would be asked of the events the
 -- probe found, not of the chunk.
 data Skip
   = OtherMonth   -- ^ zone map: the chunk is of another creation month than the id
