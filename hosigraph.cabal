@@ -21,6 +21,8 @@ extra-source-files:
   sara/gen/SaraCarry_sara.h
   sara/gen/SaraCarry_sara.c
   docs/*.md
+  docs/guide/*.md
+  docs/design/*.md
   test/fixtures/world-0.1.0/expected.txt
   test/fixtures/world-0.1.0/events/manifest
   test/fixtures/world-0.1.0/events/tail.log
@@ -44,7 +46,7 @@ common shared
 -- host (legacy/khana-rkt/embed/khana_host.c).  Off by default.  It wants Racket CS's headers and libracketcs.a
 -- (Ubuntu's racket package has them in /usr/include/racket and /usr/lib; on macOS and Windows, racket-lang.org's
 -- Racket, linked dynamically: see below), and khana-rkt's store built
--- (cargo build --release in legacy/khana-rkt/store).  See docs/guide.md, "khana-rkt inside the process".
+-- (cargo build --release in legacy/khana-rkt/store).  See docs/guide/khana.md, "khana-rkt inside the process".
 flag khana-racket
   description: Link khana-rkt (Racket CS) as an in-process khana (KhanaRacket)
   default:     False

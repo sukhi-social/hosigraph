@@ -1,7 +1,8 @@
 # setu
 
-*setu* is Pali for "bridge". A Haskell library says **once** what it offers: the operations, the shape of what goes in and
-out of each, and the kinds of error. setu writes the doors other languages use to call it, from that one description.
+*setu* is Pali for "bridge". Use it when you have a Haskell library and want programs in other languages to call it.
+
+You describe the library **once**: its operations, the shape of what goes in and out of each, and the kinds of error. From that one description, setu writes the interfaces other languages use.
 
 What it writes (as text; there is no C in this package, and no Template Haskell):
 
@@ -10,12 +11,15 @@ What it writes (as text; there is no C in this package, and no Template Haskell)
 * a small **C layer** that starts the Haskell runtime, guards every call (before init, after shutdown), and passes the options that
   keep the host's signal handlers (`--install-signal-handlers=no`).
 
-The door is the "ticket" interface: a request is handed in with a **number** the caller chooses and a body, and is answered
-**exactly once**, through a callback, with a status and a body. Bodies are UTF-8 EDN: `{:op :add :args {:a 1 :b 2}}` goes in,
-`{:ok 3}` or `{:error :kind :message "..."}` comes back. (A comma is whitespace in EDN, and the writer puts one between the pairs of a map,
-as Clojure's printer does: `{:a 1, :b 2}`. A reader of the answers has to skip commas.) The rules of that interface (T-01 ... T-14: answered once, a cancel racing a finish,
-callbacks never on the thread that called, `close` returning after the last callback) are kept by `Setu.Ticket`
-and tried by its tests, so a library that uses setu does not have to get them right again.
+**How a call works** (the "ticket" interface):
+
+1. The caller hands in a request with a **number** it chooses, and a body.
+2. It is answered **exactly once**, through a callback, with a status and a body.
+3. Bodies are UTF-8 EDN (the way Clojure writes data): `{:op :add :args {:a 1 :b 2}}` goes in, `{:ok 3}` or `{:error :kind :message "..."}` comes back.
+
+A comma is whitespace in EDN, and the writer puts one between the pairs of a map, as Clojure's printer does: `{:a 1, :b 2}`. A reader of the answers has to skip commas.
+
+The rules of this interface (T-01 ... T-14: answered once, a cancel racing a finish, callbacks never on the thread that called, `close` returning after the last callback) are kept by `Setu.Ticket` and tried by its tests, so a library that uses setu does not have to get them right again.
 
 ## What you write
 

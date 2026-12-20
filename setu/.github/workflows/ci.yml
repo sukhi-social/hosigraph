@@ -3,7 +3,7 @@
 # This file is for the repository that setu will have of its own.  While setu is a directory of the
 # hosigraph repository GitHub does not read it (only the .github at the top of a repository counts);
 # after `git subtree split --prefix=setu` it is at the top, where it belongs.  It asks for no more
-# than a cabal.project there: see docs/split-setu.md in the hosigraph repository (the file to rename
+# than a cabal.project there: see docs/design/split-setu.md in the hosigraph repository (the file to rename
 # is cabal.project.standalone).
 name: test
 

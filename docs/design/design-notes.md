@@ -2,7 +2,7 @@
 
 > About names: the design document calls the "now" part the "core material" (芯材). In hosigraph, it is the **khana** (刹那, "a moment" = now).
 > The part that groups the tail log, the chunks, and the manifest is called **Events**.
-> In these notes, "core material" means the khana (see "What the names mean" in docs/guide.md).
+> In these notes, "core material" means the khana (see "What the names mean" in docs/guide/concepts.md).
 
 These notes list the open points of the Phase 1 prototype of the [design document v0.2.0-draft](hosiDB-design-v0.2.0-draft.md).
 Each note says what the prototype does and asks what the design document wants. Item 9 was added for Phase 3 (the local part: Erase, cleaning, freezing). Item 10 was added for the backfill (reading the past into a khana, newest first).
@@ -116,7 +116,7 @@ They make it easy to put another khana on top.
 
 ## 9. Phase 3 (the local part): where the prototype differs from the design document
 
-What `erase`, `clean` and `freeze` do is in [the guide](guide.md#erase-clean-and-freeze). These are the places where the prototype chose differently from the design document,
+What `erase`, `clean` and `freeze` do is in [the guide](../guide/maintenance.md#erase-clean-and-freeze). These are the places where the prototype chose differently from the design document,
 or where the document says nothing. Each one asks the design document to take the choice, or to say why not.
 
 1. **The erase record is asked right after the zone map, not last.** The design's read order is "filter → MPHF → key → invalidation". Here it is "zone map → record → filter → MPHF → key".
@@ -161,7 +161,7 @@ or where the document says nothing. Each one asks the design document to take th
 ## 10. Backfill: reading the past into a khana, newest first
 
 `backfillSince` builds a khana for the entities created from a month onward, reading the events from the newest to the oldest, and says after each step what can be asked
-(what it does is in [the guide](guide.md#reading-the-past-into-a-khana-newest-first)). The design document does not have this; these are the choices.
+(what it does is in [the guide](../guide/maintenance.md#reading-the-past-into-a-khana-newest-first)). The design document does not have this; these are the choices.
 
 1. **The order is the order of writing, not of creation.** The newest writes come first, and the creation month is only the stop line. This was the choice for this version: show today's content first and go back into the past.
    The other order also works: read the newest *month* first, all its chunks together, newest event first. An entity's events all live in the chunks of its creation month (item 2), so each month would be whole as soon

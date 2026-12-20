@@ -4,6 +4,9 @@
 
 A small embedded database that **keeps the past as events**, and keeps **"now" as a copy you can put down**.
 
+*Embedded* means it is a library inside your program, not a server you run.
+Use it when you want to ask what is true now, and also what happened before.
+
 > [!NOTE]
 > **0.3 is for one process on one machine, on a local disk.** It is made of [Haskell, sara and Rust](#haskell-sara-and-rust). The khana can also be
 > [Datalevin](https://github.com/datalevin/datalevin), which is older and does more: [what the Rust khana does not do yet](khana-rs/README.md#what-it-does-not-do).
@@ -13,8 +16,8 @@ A small embedded database that **keeps the past as events**, and keeps **"now" a
 
 ## The idea
 
-1. Every change is an **event**: a `Create` or a `Delete` of one fact. Events are only added, never edited. **The events are the truth.**
-2. **"Now"** is a Datalog database called the **khana**, built by folding the events. Lose it, or stop trusting it? Throw it away; the events build it again.
+1. Every change is an **event**: a `Create` or a `Delete` of one fact, such as *this person's name is Frege*. Events are only added, never edited. **The events are the truth.**
+2. **"Now"** is a database called the **khana**, built by folding the events (applying them in order). Lose it, or stop trusting it? Throw it away; the events build it again.
 3. So there are two ways to read:
 
 | You ask about | You get it from | Call |
@@ -37,6 +40,51 @@ flowchart LR
 It promises one thing first: **write, seal, restart, and get the same answers.**
 The tests stop the system in five places and check what comes back.
 
+## Try it
+
+You need GHC 9.10 or newer (tested with 9.10.3), cabal, Rust (cargo), and a C compiler with C23 (gcc 13 or newer, or clang).
+You need no database program.
+
+```sh
+git clone https://github.com/sukhi-social/hosigraph && cd hosigraph
+scripts/khana-rs.sh          # builds the Rust part and tells cabal where it is
+cabal build hosigraph
+cabal exec -- ghc -package hosigraph -package containers -outputdir /tmp/first-build -o /tmp/first example/first/First.hs
+/tmp/first
+```
+
+It writes three facts about Frege and prints them as "now", then as the past:
+
+```
+fromList [(:person/age,[VInt 70]),(:person/name,[VStr "Frege"]),(:person/public-id,[VStr "u_frege"])]
+[[VStr "Frege"]]
+Event {evSeq = 1, evKind = KCreate, evId = IdStr "u_frege", evAttr = :person/public-id, evVal = VStr "u_frege"}
+Event {evSeq = 2, evKind = KCreate, evId = IdStr "u_frege", evAttr = :person/name, evVal = VStr "Frege"}
+Event {evSeq = 3, evKind = KCreate, evId = IdStr "u_frege", evAttr = :person/age, evVal = VInt 70}
+```
+
+The heart of [that program](example/first/First.hs):
+
+```haskell
+cfg = defaultConfig
+  { hcKhanaBackend = khanaRust                                               -- where "now" lives
+  , hcPrimaryKey   = Just (PrimaryKey "person/public-id" TString) }          -- the ids your program chooses
+
+main = bracket (openHosiWith cfg "/tmp/hosi-first" schema) closeHosi $ \h -> do
+  r <- write h [ Create (NewEntity 1) "person/public-id" (Lit (VStr "u_frege"))
+               , Create (NewEntity 1) "person/name"      (Lit (VStr "Frege"))
+               , Create (NewEntity 1) "person/age"       (Lit (VInt 70)) ]
+  let frege = wrTemps r M.! 1
+  getEntity h frege >>= print                                                -- now
+  query h "[:find ?n :where [?e :person/name ?n]]" [] [RAttr "person/name"] >>= print
+  _ <- seal h                                                                -- freeze the log into chunks
+  history h frege >>= mapM_ print                                            -- the past
+```
+
+A write goes in whole, or not at all. `verify` rebuilds a khana from the events and checks that it equals yours.
+
+**Next:** [Concepts](docs/guide/concepts.md) → [Getting started](docs/guide/getting-started.md) → [Writing and reading](docs/guide/writing.md). All documents: [docs/](docs/README.md).
+
 ## Haskell, sara and Rust
 
 | Part | What it does | Where |
@@ -48,44 +96,18 @@ The tests stop the system in five places and check what comes back.
 This is new, and it is what a plain build gives (cabal flags `khana-rust` and `sara-rules`, both on).
 It needs Rust (cargo) and a C compiler with C23: gcc 13 or newer, or clang. No sara compiler: the rules' C is committed.
 
-```sh
-scripts/khana-rs.sh    # builds khana-rs, and tells cabal where it is (cabal.project.local)
-cabal build all
-cabal test
-```
-
-```haskell
-cfg = defaultConfig { hcKhanaBackend = khanaRust }   -- khanaIsRust says whether this build has it
-```
-
-The other ways are all still here: `-f -khana-rust` leaves the Rust khana out (Datalevin only, no cargo needed),
+The other ways are all still here: `-f -khana-rust` leaves the Rust khana out (no cargo needed; bring Datalevin),
 `-f -sara-rules` uses the carry rule written in Haskell, and `-f khana-racket` takes [khana-rkt](legacy/khana-rkt/README.md)
 in place of the Rust khana. The libhosi and hex packages that are released are built as before, without either.
 
-## A taste
-
-```haskell
-main = bracket (openHosiWith cfg "/tmp/hosi" schema) closeHosi $ \h -> do
-  r <- write h [ Create (NewEntity 1) "person/public-id" (Lit (VStr "u_frege"))
-               , Create (NewEntity 1) "person/name" (Lit (VStr "Frege"))
-               , Create (NewEntity 1) "person/age"  (Lit (VInt 70)) ]
-  let frege = wrTemps r M.! 1                                     -- the host public id
-  getEntity h frege >>= print                                     -- now
-  query h "[:find ?n :where [?e :person/name ?n]]" [] [RAttr "person/name"] >>= print
-  _ <- seal h                                                     -- freeze the tail log into chunks
-  history h frege >>= mapM_ print                                 -- the past
-```
-
-A write goes in whole, or not at all. `verify` rebuilds a khana from the events and checks that it equals yours.
-
-See [Choose a read path](docs/reads.md) for entity lookups, Datalog, ordered pages, and history.
+`defaultConfig` itself still names Datalevin (a JVM and its jar), so set `hcKhanaBackend = khanaRust` to use the Rust khana.
 
 ## A timeline
 
 "The newest 20 notes of the people I follow", a page after a page: what a feed asks for.
 
 ```haskell
--- the schema: ("note/by", attr TString), ("note/at", attr TLong), and the pair of the two, which the khana keeps for you:
+-- open with a primary key, as above. The schema: ("note/by", attr TString), ("note/at", attr TLong), and the pair of the two, which the khana keeps for you:
 --             ("note/by+at", tuple ["note/by", "note/at"])
 let source = ByKeys "note/by+at" (map VStr followed)
 page1 <- indexPage h source Nothing 20
@@ -94,7 +116,7 @@ page1 <- indexPage h source Nothing 20
 
 It takes a short walk for each person and merges them, so what it costs follows the number of people.
 On 200,000 made-up notes, the underlying `highestIn` scan took **3.9 ms** for 400 people with 400 notes each (the same question as a query, `:order-by … :limit 20`, took 240 ms). For a few people who wrote little, the query does as well.
-[Where it stops, and the numbers](docs/guide.md#highestin-the-newest-n-of-some-keys).
+[Where it stops, and the numbers](docs/guide/queries.md#highestin-the-newest-n-of-some-keys).
 
 <details>
 <summary><b>How does it ask the past without waking everything?</b></summary>
@@ -113,7 +135,7 @@ A chunk that the filter turns away is **never opened**. A test checks this.
 
 ## Which pieces do I need?
 
-The repository holds more than one package. Most people need only a few of them.
+The repository holds more than one package. Most people need only one row of this table.
 
 | You write in | You use | And "now" lives in |
 |---|---|---|
@@ -123,44 +145,61 @@ The repository holds more than one package. Most people need only a few of them.
 | C, Go, Python, or anything with a C FFI | `libhosi` (`hosigraph-abi/`) | Datalevin, or khana-rkt inside libhosi (experimental, Linux only) |
 | anything that can talk over a pipe | the `hosigraph stdio` program (`hosigraph-abi/`) | Datalevin, or khana-rkt (experimental) |
 
-What each directory is:
+## What is in this repository
 
-* `src/`, `test/`, `app/`: hosigraph itself, its tests, and a small demo (`hosigraph-demo`).
-* `khana-rs/`: the khana in Rust ([README](khana-rs/README.md)).
-* `sara/`: rules written in sara, and the C and Haskell made from them ([README](sara/README.md)).
-* `takka/`: the words hosigraph and Datalevin share ([README](takka/README.md)).
-* `legacy/khana-rkt/`: the earlier khana inside the process, a Datalog engine in Racket ([README](legacy/khana-rkt/README.md)). Still built and tested.
-* `setu/`: writes the C door from one description of an API; made to move to a repository of its own ([README](setu/README.md)).
-* `hosigraph-abi/`: that door for hosigraph: the shared library `libhosi`, and the `hosigraph` program (`hosigraph stdio`).
-* `hosigraph-ex/`: `hosi`, hosigraph from Elixir through libhosi ([README](hosigraph-ex/README.md)).
-* `ecto_hosi/`: an Ecto adapter on `hosi` ([README](ecto_hosi/README.md)).
-* `example/hosi-mikke/`: Japanese words for `fulltext`, from Sudachi (experimental).
-* `docs/`, `scripts/`: the guide and the design notes; benchmarks and the release script.
+**The library**
+
+| Directory | What it is |
+|---|---|
+| `src/` | hosigraph itself (Haskell) |
+| `test/` | its tests, and small saved worlds that must stay readable |
+| `takka/` | the words hosigraph and Datalevin share: values, EDN, Datalog syntax ([README](takka/README.md)) |
+| `khana-rs/` | the khana in Rust, part of a plain build ([README](khana-rs/README.md)) |
+| `sara/` | rules written in sara, and the C and Haskell made from them ([README](sara/README.md)) |
+
+**For other languages**
+
+| Directory | What it is |
+|---|---|
+| `hosigraph-abi/` | the shared library `libhosi` and the `hosigraph stdio` program ([README](hosigraph-abi/README.md)) |
+| `setu/` | the generator that writes that C interface from one description; meant to get its own repository ([README](setu/README.md)) |
+| `hosigraph-ex/` | `hosi`, the Elixir package ([README](hosigraph-ex/README.md)) |
+| `ecto_hosi/` | an Ecto adapter on `hosi` ([README](ecto_hosi/README.md)) |
+
+**Around it**
+
+| Directory | What it is |
+|---|---|
+| `docs/` | the documents ([map](docs/README.md)) |
+| `example/`, `app/` | [example programs](example/README.md); `app/` is the demo `hosigraph-demo` |
+| `scripts/` | build, benchmark and release scripts ([README](scripts/README.md)) |
+| `spec/` | a model of the design in Lean, with proofs ([README](spec/README.md)) |
+| `legacy/khana-rkt/` | the earlier in-process khana, in Racket; still built and tested ([README](legacy/khana-rkt/README.md)) |
 
 If you need rules, `or`, lookup refs or `fulltext`, take Datalevin: it is the one tested the longest, and the only one with `fulltext`.
 
-## Running it
+## Run the tests and the demo
 
 ```sh
 scripts/khana-rs.sh
 cabal build all
 cabal test
-cabal run hosigraph-demo   # the demo uses Datalevin
+HOSIGRAPH_DATALEVIN_JAR=/path/to/datalevin-1.2.10-standalone.jar cabal run hosigraph-demo   # the demo uses Datalevin
 ```
 
 Tested with GHC 9.10.3 on macOS arm64, and on Linux x86_64 (the JVM khana, and the native `dtlv` 1.2.11).
-Why the native khana is Datalevin's own GraalVM build, and not Datalevin compiled with jank: [the native khana](docs/native-khana.md).
+Why the native khana is Datalevin's own GraalVM build, and not Datalevin compiled with jank: [the native khana](docs/design/native-khana.md).
 
 > [!TIP]
 > The tests of the Rust khana (`[rkt]`, named after the door it shares with khana-rkt) need nothing else. For [Datalevin](https://github.com/datalevin/datalevin), bring either the `dtlv` executable, or JDK 21 and the standalone jar.
-> Without them the tests still run, and print which parts they skipped. How to point hosigraph at Datalevin: [the long guide](docs/guide.md).
+> Without them the tests still run, and print which parts they skipped. How to point hosigraph at Datalevin: [Getting started](docs/guide/getting-started.md#run-the-tests-against-datalevin).
 
 ## Where it is
 
 - [x] Phase 1: events, chunks, the khana, restart-safe
 - [x] Phase 2, first half: the filter, and reading a chunk by ranges
-- [x] A C interface, `libhosi`, written by [setu](docs/guide.md#from-other-languages-setu-hosigraph-abi) (seen working on macOS and Linux; not yet on Windows)
-- [x] `hosigraph stdio`: the same operations over stdin and stdout, one line each, EDN or (`--json`) JSON ([guide](docs/guide.md#hosigraph-stdio))
+- [x] A C interface, `libhosi`, written by [setu](docs/guide/other-languages.md) (seen working on macOS and Linux; not yet on Windows)
+- [x] `hosigraph stdio`: the same operations over stdin and stdout, one line each, EDN or (`--json`) JSON ([guide](docs/guide/other-languages.md#hosigraph-stdio))
 - [x] Phase 3, the local part: `erase` (ids, a span of ids or time, or what an account owns), `clean`, `freeze` (cold chunks), also through the C door
 - [x] 0.2: an order and a cut (`:order-by`, `:limit`), pairs (`tuple`), words (`fulltext`), and the newest *n* (`highest`, `highestIn`), also through the C door and in Elixir
 - [x] 0.3: host public primary ids by default; internal numeric ids move to `Hosigraph.Internal.Raw`
@@ -168,14 +207,13 @@ Why the native khana is Datalevin's own GraalVM build, and not Datalevin compile
 - [x] Haskell, sara and Rust: the khana in Rust and the first sara rule, on by default (new)
 - [ ] S3 ([plan](TODO.md), for 0.4)
 
-Speed is only roughly measured, and the guide lists the limits.
+Speed is only roughly measured, and the guide lists [the limits](docs/guide/reference.md#limits).
 
 ## More
 
-- [The long guide](docs/guide.md): Datalevin setup, file layout, limits, and what the names mean
-- [The design this grew from](docs/hosiDB-design-v0.2.0-draft.md) (it was called hosiDB then) and [design notes](docs/design-notes.md)
-- [takka](takka/README.md): the small library of words hosigraph and Datalevin share
-- [hosi-mikke](example/hosi-mikke/README.md): an example, Japanese words for `fulltext` from Sudachi (experimental)
+- [All documents](docs/README.md)
+- [The design this grew from](docs/design/hosiDB-design-v0.2.0-draft.md) (it was called hosiDB then) and [design notes](docs/design/design-notes.md)
+- [CHANGELOG](CHANGELOG.md) and [what is left to do](TODO.md)
 
 *P.S.* `Hosi` + `Khana` sounds like *hoshi kana*: "is it a star?"
 

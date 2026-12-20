@@ -137,7 +137,7 @@ What came out clean, in that the proofs are a few lines and say no more than the
 * **Sealing is invisible.**  `events_sealTail` is `simp`.
 * **Readers need no lock.**  Append-only plus a generation that only an erase moves is exactly what a reader
   needs (`Steps.grows_of_gen`, `cut_consistent`): read the khana, take its `folded` as the cut, read the events
-  up to it whenever, check the generation.  This is the plan in `docs/khana-rkt-main.md`, and it is sound.
+  up to it whenever, check the generation.  This is the plan in `docs/design/khana-rkt-main.md`, and it is sound.
 * **Backends are interchangeable** by one law (`view_apply`); nothing above them cases on which one it is.
 * **Sharing from a mark** makes "a writer refused because of a reader" impossible by construction.
 

@@ -2,6 +2,9 @@
 
 hosigraph's khana in Rust, on redb. New, and what a plain build of hosigraph takes (cabal flag `khana-rust`, on).
 
+The **khana** is the database of what is true *now* ([Concepts](../docs/guide/concepts.md)). [redb](https://github.com/cberner/redb) is a small key-value store written in Rust.
+In Haskell you choose it with `hcKhanaBackend = khanaRust`.
+
 `librust_khana.a` is linked into the program. It has the same four C functions as khana-rkt's host (`khr_start`,
 `khr_call`, `khr_call_reply`, `khr_free`, see `src/ffi.rs`), so `KhanaRacket` talks to it unchanged, with no Racket
 in the program; `khanaRust` is that backend, with no paths to give.

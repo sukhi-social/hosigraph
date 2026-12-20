@@ -1,5 +1,9 @@
 # khana-rkt
 
+> [!NOTE]
+> This is the **earlier** khana inside the process. A plain build of hosigraph now uses the Rust one, [khana-rs](../../khana-rs/README.md).
+> khana-rkt is still built and tested (cabal flag `khana-racket`).
+
 A Datalog engine for hosigraph's "now" (the khana). It is written in Racket, and it can be embedded in a process.
 It aims at the daily work of an SNS: the questions of fixed shape that ActivityPub and Matrix ask again and again (a timeline, the next page, a lookup by IRI, a thread, the state of a room now), answered in a few milliseconds.
 日本語: [README.ja.md](README.ja.md)
@@ -146,7 +150,7 @@ khana-op-async    handle request-edn reply tag   ; that read, by a reader. => [:
 * A clash of unique values is refused in the same words as Datalevin. hosigraph reads the attribute and the holder from that sentence.
 * A keyword that cannot be written in EDN (an IRI, say) goes in as `#hosi/kw "…"` and comes out as `(hosi/kw "…")`. Rules go in as `#hosi/rules "[…]"`.
 
-hosigraph's `KhanaRacket` uses this from inside the process (`docs/guide.md`, "khana-rkt inside the process").
+hosigraph's `KhanaRacket` uses this from inside the process (`docs/guide/khana.md`, "khana-rkt inside the process").
 
 **Called from any thread.** `embed/khana_host.c` boots Racket on a thread of its own, and hands a call from any other thread to that thread and waits for the answer.
 
@@ -206,7 +210,7 @@ On macOS and Windows it links racket-lang.org's Racket CS dynamically. `RACKET_H
 
 * macOS: it links by pointing at `lib/Racket.framework/Versions/<version>/Racket` by path (this framework has no `Versions/Current`, so `-framework Racket` does not find it). This library names itself by a relative path, which dyld does not search, so inside the linked program that name is rewritten to `@rpath/…`, and the program is signed again. The boot files are inside the framework too.
 * Windows: it links with the import library for `lib/libracketcs_*.dll` that `scripts/racket-link-lib.sh` makes, and copies the DLL beside the program. The boot files are in `lib/`.
-* From Haskell (`-f khana-racket`), `scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library that `-lracketcs` finds: on macOS, a copy of the library that names itself `@rpath/libracketcs.dylib`; on Windows, an import library made from the `.def` that Racket ships. The steps are in `docs/guide.md`.
+* From Haskell (`-f khana-racket`), `scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library that `-lracketcs` finds: on macOS, a copy of the library that names itself `@rpath/libracketcs.dylib`; on Windows, an import library made from the `.def` that Racket ships. The steps are in `docs/guide/khana.md`.
 * Install a Racket of the machine's own architecture. An x86_64 Racket on Apple Silicon runs under Rosetta, and cannot read an arm64 store.
 
 **arm64.** CI also runs on Linux arm64 and macOS arm64. On Linux, both x64 and arm64 use Racket 9.3 built from its source. Windows arm64 is not in CI: racket-lang.org's arm64 build (from 8.14) does not start on GitHub's Windows arm64 runner.
@@ -216,7 +220,7 @@ On macOS and Windows it links racket-lang.org's Racket CS dynamically. `RACKET_H
 * `scripts/build-pic-racket.sh PREFIX`: builds Racket CS (9.3 by default) from its source with `-fPIC`. Its `libracketcs.a` can go into a shared library.
 * `scripts/bundle-racket.sh PREFIX DIR`: gathers into `DIR` that Racket's boot files and collects, khana-rkt compiled by the same Racket, and the store (about 22 MB on Linux). Of the collects, it puts in only the compiled modules khana-rkt loads (found by `scripts/collects-used.rkt`), and no source. The boot files are compressed by `build-pic-racket.sh`. There are no absolute paths inside, so it can be moved anywhere.
 
-hosigraph's libhosi uses this with `:khana [:racket DIR]` (`docs/guide.md`, "In libhosi").
+hosigraph's libhosi uses this with `:khana [:racket DIR]` (`docs/guide/khana.md`, "In libhosi").
 
 ## How it works
 
@@ -280,7 +284,7 @@ There is one place where it differs on purpose: `_` in a rule call means "anythi
 
 * **Around the link to hosigraph**: it runs as a khana inside the process, as hosigraph's `KhanaRacket` (the 67 tests that every backend runs pass). What is not there yet:
   * `fulltext` is not taken yet.
-  * Questions and scans are read by the readers. Writes, and point reads (an entity, a lookup, …), are one at a time on Racket's thread (`docs/guide.md`, "How it runs" and "Speed").
+  * Questions and scans are read by the readers. Writes, and point reads (an entity, a lookup, …), are one at a time on Racket's thread (`docs/guide/khana.md`, "How it runs" and "Speed").
   * It goes into libhosi (the C ABI) with a Racket built with `-fPIC` (`:khana [:racket DIR]`; "A form you can carry", above). Ubuntu's `libracketcs.a` is not position-independent, so it does not go in. Tried on Linux (x86_64) only.
 * **On disk**: writing on a branch from an old db value (a "try adding this" like `db-with` in memory) cannot be done. Writes take about 3 times as long as in memory. Sizes past RAM have not been measured.
 * **At the embedding door**: there is no way yet to pass a seq and durability to `khana-transact`, nor a door for `db-sync!` and the checks. 4 readers are about 2.3 times as fast, which does not grow with the number of cores. Garbage collection, measured, was about 2% of the time of reads from a C host, and not the main cause. For short reads, it is almost all handing the request over and the answer back (copying between places, and waiting for sleeping threads to wake).

@@ -33,7 +33,7 @@ This tree is `0.3.0` (tag `v0.3.0`). The versions are `hosigraph` and `hosigraph
 
 * **A shared lock for readers.** A world has one opener: a second process that only wants to read (a backup, an inspector, a second reader of the same world) gets `WorldBusy`. A `LOCK_SH` on the same `events/lock` is possible with the same `flock`: readers share it, the writer takes it exclusively.
   Open: a reader would see a world whose owner may seal or erase underneath it (a chunk directory swapped, a file gone), so it needs a read that survives that, or a promise that its answers are for one manifest.
-  **Planned** with khana-rkt as the main khana: [docs/khana-rkt-main.md](docs/khana-rkt-main.md), "Readers" (reader processes beside the writer through redb's `SingleWriter` mode, one cut of the khana and the events, pins for long reads). The store can already share its file.
+  **Planned** with khana-rkt as the main khana: [docs/design/khana-rkt-main.md](docs/design/khana-rkt-main.md), "Readers" (reader processes beside the writer through redb's `SingleWriter` mode, one cut of the khana and the events, pins for long reads). The store can already share its file.
 * **Many threads.** Not tested: `clean` from two threads at once, many readers while `seal` or `erase` runs, and "the world changed between the read and the lock" in a rewrite.
 * **A `verify` that walks both khanas in one `dtlv` process.** It asks for a page at a time, and each page is a `dtlv` process (about 110 of them on real data; the 65 s is 34 s of rebuild and about 30 s of this walk, not measured call by call). The JVM keeps one process and takes 22 s. `verify` is rare work.
 * **A time limit for a call to the resident khana.** Done in fixed form: a silent `KhanaDtlvRepl` or JVM sidecar call fails after five minutes and the process is restarted on the next call. Remaining: make the limit configurable if real workloads need longer.
@@ -94,7 +94,7 @@ Both ride on what hosigraph has today, so **nothing here blocks them**. Each ite
 
 ## Backfill: live serving
 
-Built: `startLiveBackfill` (see [the guide](docs/guide.md#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place)) reads a step at a time with the lock held for that step only, folds the writes that arrive meanwhile
+Built: `startLiveBackfill` (see [the guide](docs/guide/maintenance.md#a-live-backfill-writes-go-on-and-it-can-take-the-khanas-place)) reads a step at a time with the lock held for that step only, folds the writes that arrive meanwhile
 (forward, and settled in `Back` so an older event cannot override them), and swaps a whole backfill in (`swapInBackfill`). A partial one (from a later month) is a separate thing you ask by name, never the world's khana.
 What is left:
 
@@ -102,7 +102,7 @@ What is left:
   a chunk that was rewritten, and reads its replacement).
 * **A restart.** A live backfill does not outlive its `Hosi`; the next open removes it. Taking it up again would need its `Back` and its plan kept on disk.
 * **The order.** The reading is by write order (newest first). Reading by month (the newest month first, all its chunks) also works and makes each month whole as soon as it is read; see note 10, item 1, of
-  `docs/design-notes.md`. Only `backPlan` would change (`eventsBackEach` and the live backfill both read what it plans).
+  `docs/design/design-notes.md`. Only `backPlan` would change (`eventsBackEach` and the live backfill both read what it plans).
 * **Speed.** The time was nearly all `dtlv`, one process for each transaction of 2,000 facts (the program's own CPU time was 2.8 s of 107 s on the real world). `KhanaDtlv` (`dtlv exec`) is gone, so a transaction no longer
   pays for a start: 200,000 facts in 1.8 s through the repl against 4.1 s through `exec` (2,000 a transaction; a larger one was slower through the repl: 2.1 s at 20,000). Not measured on the real world (528,000 events).
 
@@ -170,7 +170,7 @@ Start RustFS (podman), make a bucket, then try by hand and write down what reall
 * With `curl --aws-sigv4 "aws:amz:us-east-1:s3" --user ...`: does a PUT need `x-amz-content-sha256` set by hand (e.g. `UNSIGNED-PAYLOAD`) or does curl add it?
 * How long one range GET takes on localhost (only to have a floor; it says nothing about a real network).
 
-The answers decide items 1 and 4. Put them in `docs/design-notes.md` when known.
+The answers decide items 1 and 4. Put them in `docs/design/design-notes.md` when known.
 
 ### 1. Open decision: the transport
 
@@ -235,7 +235,7 @@ Open and lookup against RustFS on localhost, with the request counts from item 3
 
 ### 12. Docs
 
-README: how to configure the store; how to start RustFS for the tests. `docs/design-notes.md`: what the spike found, and where RustFS differs from the S3 the design document pictures.
+README: how to configure the store; how to start RustFS for the tests. `docs/design/design-notes.md`: what the spike found, and where RustFS differs from the S3 the design document pictures.
 
 ### Not now
 

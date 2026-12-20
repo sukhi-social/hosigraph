@@ -1,6 +1,12 @@
 # ecto_hosi: a guide
 
-Read it in order. Each part needs only the ones before it.
+This guide takes you from setup to the limits. Read it in order: each part needs only the ones before it.
+
+**Three words first**
+
+* A **fact** says one thing about one record: `[17 :content "hello"]`.
+* A **view** is an Ecto schema. It says which facts make a record show up.
+* The **khana** is the database of what is true now. hosigraph builds it from the events (the list of every change).
 
 0. [Set up](#0-set-up)
 1. [Facts and views](#1-facts-and-views)
@@ -11,7 +17,7 @@ Read it in order. Each part needs only the ones before it.
 
 ## 0. Set up
 
-You need two things besides the packages:
+Besides the packages, you need two things.
 
 * **libhosi**, hosigraph's compiled core. Prebuilt downloads exist only for releases that publish
   them; from a checkout, build it with GHC 9.10.3: `cabal build hosigraph-abi:flib:hosi`
@@ -33,13 +39,13 @@ config :my_app, MyApp.Repo,
   # khana: [dtlv: "/opt/datalevin/dtlv"]
 ```
 
-Then ask whether the pieces are there, and add the Repo to your supervision tree:
+Then check that the pieces are there, and add the Repo to your supervision tree:
 
 ```sh
 mix hosi.doctor
 ```
 
-(*khana* is hosigraph's word for "now": the Datalevin copy of the current facts.)
+(Here the khana is a Datalevin database.)
 
 ## 1. Facts and views
 
@@ -52,7 +58,7 @@ hosigraph keeps **facts**: `[record attribute value]`.
 [17  :pinned_at 1767225600000000]
 ```
 
-A **record** is an integer public id and the facts it has. There are no tables. The integer belongs to ecto_hosi/host use; hosigraph's internal numeric id is hidden behind the ABI.
+A **record** is an integer public id and the facts it has. **There are no tables.** The integer is for ecto_hosi and your app; hosigraph's own internal number is hidden (behind its C interface, the ABI).
 
 An Ecto schema is a **view** of facts. It says which facts make a record show up, and which
 attributes its fields read and write. One record can show up in several views: record 17 above is a
@@ -193,8 +199,9 @@ in front of it. Use `source:` for another name (`source: :"s3/path"`), or a voca
 that name one attribute share it, so give two meanings two names. `:id` is ecto_hosi's public number
 for the record; an id that you give to clients is an attribute of its own (`ap/uri` here).
 
-**UUIDv7 ids.** A Repo with `ids: :uuidv7` makes a UUIDv7 for each new record, and the app sees it
-as UUID text through the type `Ecto.Hosi.UUIDv7`, on the primary key and on the references:
+### UUIDv7 ids
+
+By default ids are integers (`ids: :integer`). A Repo with `ids: :uuidv7` makes a UUIDv7 (a UUID that sorts by time) for each new record. Your app sees it as UUID text through the type `Ecto.Hosi.UUIDv7`, on the primary key and on references:
 
 ```elixir
 config :my_app, MyApp.Repo, ids: :uuidv7, ...
@@ -205,25 +212,24 @@ schema "note" do
 end
 ```
 
-So a row of PostgreSQL (`uuid`) and a record here can have one id. An insert, a row of
-`insert_all`, or an insert step of `write_batch`, may give its own id (one PostgreSQL's `uuidv7()` made, say); one that a record has
-already is refused, and nothing is written. With `ids: :integer`, the default, an id is never given.
-The ids of one BEAM go up in the order they were made. `Ecto.Hosi.UUIDv7` takes only a UUIDv7.
+So a PostgreSQL row (`uuid`) and a record here can share one id.
 
-With a given id, `on_conflict` is about that one record. A conflict on the record that has the id
-is an upsert of it, or nothing to do. The id does not make an upsert idempotent: an update such as
-an `inc` runs again each time; `on_conflict: :nothing` is the one that can be sent again safely. A
-conflict with another record is refused, so a success always means the record has the given id:
-with `conflict_target` on a record the view shows, as `Ecto.Hosi.Error` `{:id_differs, id}`;
-otherwise `:nothing` does not pass over it, and it is the unique error an insert without
-`on_conflict` gives (a record the view does not show is not named).
+**Giving your own id**
 
-`Repo.facts`, `Repo.history` and `Repo.erase_account` take the id as UUID text too, so a caller
-that holds only the id (PostgreSQL's, say) need not load the record first. `facts` and `history`
-answer references as UUID text.
+* An insert, a row of `insert_all`, or an insert step of `write_batch` may give its own id (for example one made by PostgreSQL's `uuidv7()`).
+* An id that a record already has is refused, and nothing is written.
+* With `ids: :integer`, an id is never given.
+* The ids of one BEAM go up in the order they were made. `Ecto.Hosi.UUIDv7` takes only a UUIDv7.
 
-`ids: :uuidv7` is one way: once a world has UUID ids, a Repo with `ids: :integer`, or an ecto_hosi
-before 0.3, cannot read them. Going back means making the world again.
+**`on_conflict` with a given id** is about that one record.
+
+* A conflict on the record that has the id is an upsert of it, or nothing to do.
+* The id does **not** make an upsert idempotent (safe to repeat): an update such as an `inc` runs again each time. `on_conflict: :nothing` is the one that can safely be sent again.
+* A conflict with **another** record is refused, so success always means the record has the given id. With `conflict_target` on a record the view shows, you get `Ecto.Hosi.Error` `{:id_differs, id}`. Otherwise `:nothing` does not pass over it, and you get the unique error that an insert without `on_conflict` gives (a record the view does not show is not named).
+
+`Repo.facts`, `Repo.history` and `Repo.erase_account` take the id as UUID text too, so you need not load the record first. `facts` and `history` answer references as UUID text.
+
+**Warning: `ids: :uuidv7` is one way.** Once a database has UUID ids, a Repo with `ids: :integer`, or an ecto_hosi before 0.3, cannot read it. Going back means making the database again.
 
 ### Field types
 
@@ -329,13 +335,14 @@ attribute, or a string where a keyword or a UUID is kept, raises (`check: false`
 
 ### Newest first
 
-`order_by` and `limit` are applied after every matching record is read, but for one case: ordered
-by `id` alone, with nothing to check on the records, only the records the `offset` and `limit`
-keep are read. With `ids: :uuidv7` and a `limit`, Datalog itself orders the ids and keeps that
-window (`:order-by`, `:offset`, `:limit`), unless an integer id from before matches the `where`
-(asked in the same call, so from the same snapshot) or the engine refuses that Datalog.
+**By default, `order_by` and `limit` are applied after every matching record is read.** There are two exceptions.
+
+* Ordered by `id` alone, with nothing to check on the records: only the records kept by `offset` and `limit` are read.
+* With `ids: :uuidv7` and a `limit`: Datalog itself orders the ids and keeps that window (`:order-by`, `:offset`, `:limit`). This does not happen if an integer id from before matches the `where` (asked in the same call, so from the same snapshot), or if the engine refuses that Datalog.
+
 `Repo.explain/1` shows both requests.
-To order by anything else, these two walk an index instead:
+
+To order by anything else, use one of these two calls. They walk an index instead:
 
 ```elixir
 # the newest values of one attribute: {records, last}; the next page: after: last
@@ -346,8 +353,7 @@ MyApp.Repo.highest_in(MyApp.Note, {:author_id, :published_at}, followed_ids, 20)
 #=> [%{id: 31, key: 12, at: ~U[...]}, ...]     the next page: after: the last place
 ```
 
-With `load:`, `highest` may answer fewer than asked: the index holds every record with the
-attribute, and those the view does not show are left out. Go on from `last`.
+With `load:`, `highest` may answer fewer than you asked: the index holds every record with the attribute, and those the view does not show are left out. Go on from `last`.
 
 ### One record
 
@@ -357,7 +363,7 @@ MyApp.Repo.history(note)  #=> %{content: [%{seq: 4, kind: :create, value: "hello
 MyApp.Repo.history(17)    #=> every event, as hosigraph gives them
 ```
 
-History keeps order (`seq`), not time. A new value of a single-valued attribute is a `:create`;
+History keeps order (`seq`, a number that goes up with each event), not time. A new value of a single-valued attribute is a `:create`;
 there is no `:delete` of the value it replaces.
 
 ## 3. Create, update, delete, erase
@@ -436,12 +442,11 @@ A record type with a `hosi_tombstone` leaves the tombstone; without one, the fac
 `final` and `hosi_file` attributes and `hosi/owner` stay in a tombstone anyway. References follow
 their `on_delete`, in the same atomic write.
 
-**The old content stays in history and on disk until it is erased.** If it has to go sooner, erase
-the record and run `clean`.
+**Delete is not erase.** The old content stays in history and on disk until it is erased. If it has to go, erase the record and run `clean`.
 
 ### Erase
 
-Erase removes records for real, history included. It cannot be undone.
+**Erase removes records for real, history included. It cannot be undone.**
 
 ```elixir
 MyApp.Repo.erase([[:ids, [id]]])   # these records
@@ -455,36 +460,43 @@ MyApp.Repo.erase_account(account, delete_files: fn paths -> MyApp.Files.delete_a
 #=> {:ok, %{erased: [...], left: []}}
 ```
 
-It erases every record whose `hosi/owner` is the account, first handing the file names to
-`delete_files:`, follows other records' references to them (`on_delete`), and keeps the account as
-its tombstone. It can be run again after an interruption.
+What it does:
 
-For that to be safe, write your data this way:
+1. Hands the file names to `delete_files:`.
+2. Erases every record whose `hosi/owner` is the account.
+3. Follows other records' references to them (`on_delete`).
+4. Keeps the account as its tombstone (a small record saying it was there).
 
-1. Every record an account makes has the account as its maker (`hosi_owner`): a note its author, a
-   like the liker, a follow the follower.
-2. The account's own record holds identity only (type, URI, name). Profile and keys are records it
-   owns: erase removes whole records.
+It can be run again after an interruption.
+
+**For that to be safe, write your data this way:**
+
+1. Every record an account makes has the account as its maker (`hosi_owner`): a note its author, a like the liker, a follow the follower.
+2. The account's own record holds identity only (type, URI, name). Profile and keys are records it owns, because erase removes whole records.
 3. Records with files declare `hosi_file` and a tombstone.
 
-What others wrote stays. A reference whose target was erased cannot be named from hosigraph 0.3's public ids, so ecto_hosi reads it as `nil`. Erase does not reach backups or other servers.
+**What erase does not reach:** what others wrote stays. A reference whose target was erased cannot be named by hosigraph 0.3's public ids, so ecto_hosi reads it as `nil`. Erase does not reach backups or other servers.
 
 ## 4. Transactions are not SQL transactions
 
-hosigraph writes **one batch** atomically. It has no begin and commit around many steps.
+hosigraph writes **one batch** atomically (all of it, or none). It has no begin and commit around many steps.
 
-* `Repo.write_batch/2` is one batch: all or nothing, also if the node stops.
-* An `Ecto.Multi` of known changesets (no function, no `Multi.run`, no options) is turned into one
-  batch.
-* Any other `Repo.transaction` writes at once and **undoes on rollback**. Others see the writes
-  before the commit; a crash between them loses the rollback; the undone writes stay in history;
-  `erase` is not undone.
+| You write with | What happens |
+|---|---|
+| `Repo.write_batch/2` | one batch: all or nothing, also if the node stops |
+| an `Ecto.Multi` of known changesets (no function, no `Multi.run`, no options) | turned into one batch |
+| any other `Repo.transaction` | writes at once and **undoes on rollback** |
 
-Writes are guarded by conditions on what was read, so a write that lost a race is `stale` rather
-than silently applied.
+**Warnings for the last case:**
 
-A write waits `timeout:`, or the Repo's `:timeout` (15 s). When it runs out, the result is
-**unknown**: hosigraph goes on with the write. Look before you try again.
+* Others see the writes before the commit.
+* A crash in between loses the rollback.
+* The undone writes stay in history.
+* `erase` is not undone.
+
+Writes are guarded by conditions on what was read, so a write that lost a race is `stale` rather than silently applied.
+
+A write waits `timeout:`, or the Repo's `:timeout` (15 s). When it runs out, the result is **unknown**: hosigraph goes on with the write. Look before you try again.
 
 ## 5. The limits
 

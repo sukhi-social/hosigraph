@@ -1,5 +1,9 @@
 # khana-rkt
 
+> [!NOTE]
+> これは、プロセスの中に持つ khana の**前の版**です。hosigraph をふつうにビルドすると、いまは Rust の [khana-rs](../../khana-rs/README.md) が使われます。
+> khana-rkt も、cabal の flag `khana-racket` で、引きつづきビルドとテストをしています。
+
 hosigraph の「いま」(khana)のための Datalog エンジンです。Racket で書いてあり、プロセスの中に埋め込めます。
 ねらいは SNS の毎日の仕事です。ActivityPub と Matrix で毎回くりかえされる、決まった形の問い(タイムライン、次のページ、IRI での参照、スレッド、部屋のいまの状態)を、数ミリ秒で返します。
 English: [README.md](README.md)
@@ -146,7 +150,7 @@ khana-op-async    handle request-edn reply tag   ; その読みを読み手に�
 * 一意の値の衝突は、Datalevin と同じ言い方で断ります。hosigraph はその文から属性と持ち主を読みます。
 * EDN で書けないキーワード(IRI など)は、入りは `#hosi/kw "…"`、出は `(hosi/kw "…")` です。ルールは `#hosi/rules "[…]"` で入ります。
 
-hosigraph の `KhanaRacket` が、これをプロセスの中から使います(`docs/guide.md` の「khana-rkt inside the process」)。
+hosigraph の `KhanaRacket` が、これをプロセスの中から使います(`docs/guide/khana.md` の「khana-rkt inside the process」)。
 
 **どのスレッドからでも呼ぶ。** `embed/khana_host.c` は、Racket を専用のスレッドで起動して、ほかのどのスレッドからの呼び出しも、そのスレッドに渡して答えを待ちます。
 
@@ -206,7 +210,7 @@ macOS と Windows では、racket-lang.org の Racket CS に動的にリンク�
 
 * macOS:`lib/Racket.framework/Versions/<版>/Racket` をパスで指してリンクします(このフレームワークには `Versions/Current` がないので、`-framework Racket` では見つかりません)。このライブラリは自分を相対パスで名乗っていて dyld が探さないので、リンクしたプログラムの中でその名を `@rpath/…` に書き換えて、署名し直します。ブートファイルもフレームワークの中にあります。
 * Windows:`scripts/racket-link-lib.sh` が作る `lib/libracketcs_*.dll` のインポートライブラリでリンクして、DLL をプログラムの隣にコピーします。ブートファイルは `lib/` にあります。
-* Haskell(`-f khana-racket`)からは、`scripts/racket-link-lib.sh RACKET_HOME OUT` が `-lracketcs` で引けるライブラリを `OUT` に作ります。macOS では `@rpath/libracketcs.dylib` と名乗るライブラリのコピー、Windows では Racket が添えている `.def` から作るインポートライブラリです。手順は `docs/guide.md` にあります。
+* Haskell(`-f khana-racket`)からは、`scripts/racket-link-lib.sh RACKET_HOME OUT` が `-lracketcs` で引けるライブラリを `OUT` に作ります。macOS では `@rpath/libracketcs.dylib` と名乗るライブラリのコピー、Windows では Racket が添えている `.def` から作るインポートライブラリです。手順は `docs/guide/khana.md` にあります。
 * Racket は、マシンと同じアーキテクチャのものを入れます。Apple Silicon で x86_64 の Racket を使うと Rosetta で動き、arm64 のストアを読めません。
 
 **arm64。** Linux arm64 と macOS arm64 でも CI が回っています。Linux では x64 も arm64 も、ソースから作った Racket 9.3 を使います。Windows arm64 は CI にありません。racket-lang.org の arm64 版(8.14 から)が GitHub の Windows arm64 ランナーで起動しないためです。
@@ -216,7 +220,7 @@ macOS と Windows では、racket-lang.org の Racket CS に動的にリンク�
 * `scripts/build-pic-racket.sh PREFIX`:Racket CS(既定で 9.3)をソースから `-fPIC` で作ります。その `libracketcs.a` は共有ライブラリに入れられます。
 * `scripts/bundle-racket.sh PREFIX DIR`:その Racket のブートファイルと collects、同じ Racket でコンパイルした khana-rkt、ストアを `DIR` に集めます(Linux で約 22 MB)。collects は khana-rkt が読み込むモジュールのコンパイル済みのものだけを入れ(`scripts/collects-used.rkt` で調べます)、ソースは入れません。ブートファイルは `build-pic-racket.sh` が圧縮します。中に絶対パスはないので、どこに動かしても使えます。
 
-hosigraph の libhosi は、`:khana [:racket DIR]` でこれを使います(`docs/guide.md` の「In libhosi」)。
+hosigraph の libhosi は、`:khana [:racket DIR]` でこれを使います(`docs/guide/khana.md` の「In libhosi」)。
 
 ## どう動くか
 
@@ -280,7 +284,7 @@ racket bench-embed.rkt        # 埋め込みの入口で、一つずつと、読
 
 * **hosigraph とのつなぎのまわり**:hosigraph の `KhanaRacket` で、プロセスの中の khana として動きます(全バックエンド共通のテスト 67 件が通ります)。まだないのは、次のところです。
   * `fulltext` はまだ受けません。
-  * 問いとスキャンは読み手が読みます。書き込みと、一点の読み(エンティティ、lookup など)は、Racket のスレッドで一つずつです(`docs/guide.md` の「How it runs」と「Speed」)。
+  * 問いとスキャンは読み手が読みます。書き込みと、一点の読み(エンティティ、lookup など)は、Racket のスレッドで一つずつです(`docs/guide/khana.md` の「How it runs」と「Speed」)。
   * libhosi(C ABI)には、`-fPIC` で作った Racket となら入ります(`:khana [:racket DIR]`。上の「持ち運べる形」)。Ubuntu の `libracketcs.a` は位置独立でないので入りません。Linux(x86_64)でしか試していません。
 * **ディスクの上で**:古い db の値から枝分かれして書くこと(メモリの `db-with` のような「仮に足してみる」)はできません。書き込みはメモリの約 3 倍かかります。RAM を超える大きさでは測っていません。
 * **埋め込みの入口で**:`khana-transact` に seq と durable を渡す口、`db-sync!` と検査の口はまだありません。読み手は 4 つで約 2.3 倍で、コア数どおりには伸びていません。GC を測ると、C のホストからの読みでは時間の 2% ほどで、主な原因ではありませんでした。短い読みでは、頼みと答えの受け渡し(place の間の写しと、眠っているスレッドを起こす待ち)がほとんどです。

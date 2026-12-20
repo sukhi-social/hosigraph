@@ -1,5 +1,8 @@
 # hosi (Elixir)
 
+Use hosigraph from Elixir. If you use Ecto, start with [ecto_hosi](../ecto_hosi/README.md), which is built on this package.
+New to hosigraph? Read [Concepts](../docs/guide/concepts.md) first.
+
 hosigraph from Elixir, through `libhosi` (the C ABI that setu wrote, `hosigraph-abi/gen/include/hosi.h`).
 A small C NIF (`c_src/hosi_nif.c`) turns each `hosi_done` callback into a message; a GenServer per
 connection numbers the requests and gives each answer to its caller. Bodies are EDN (`Hosi.Edn`).

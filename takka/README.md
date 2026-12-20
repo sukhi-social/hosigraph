@@ -16,4 +16,4 @@ The name, takka, is Pali for "reasoning, logic" (the same root as Sanskrit tarka
 
 At first, takka was a small Datalog database built in Haskell on dlmdb (Datalevin's fork of LMDB).
 It was how hosigraph kept its khana inside the process.
-It has been taken out, and the khana is Datalevin only. The code and its tests (76 of them) are in the git history (commit `2aee1d7`).
+It has been taken out, and the khana is no longer kept in takka (see [where "now" lives](../docs/guide/khana.md)). The code and its tests (76 of them) are in the git history (commit `2aee1d7`).
