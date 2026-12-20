@@ -550,7 +550,7 @@ impl Store {
             answer = work(&mut tx)?;
             tx.tuples()?;
             #[cfg(feature = "sara-plan")]
-            self.learned.2.wrote(tx.changes);
+            self.learned.1.wrote(tx.changes);
             #[cfg(not(feature = "sara-plan"))]
             let _ = tx.changes;
         }

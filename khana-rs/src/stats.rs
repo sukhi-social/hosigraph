@@ -18,6 +18,10 @@ pub struct Stats {
 }
 
 impl Stats {
+    pub fn changed(&self) -> u64 {
+        self.changed.load(Ordering::Relaxed)
+    }
+
     pub fn wrote(&self, datoms: u64) {
         self.changed.fetch_add(datoms, Ordering::Relaxed);
     }

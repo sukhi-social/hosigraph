@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use redb::{ReadOnlyTable, ReadableTable};
+#[cfg(feature = "sara-plan")]
+use redb::ReadableTableMetadata;
 
 use crate::edn::{self, Float, Value};
 use crate::pull::{self, Puller};
@@ -301,14 +303,6 @@ pub fn visited() -> u64 {
     VISITED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// One run of a query that is learning: its text, and the planner chosen for it.
-#[cfg(feature = "sara-plan")]
-struct Trial<'a> {
-    learned: &'a crate::learn::Learned,
-    text: &'a str,
-    arm: usize,
-}
-
 /// What decides whether an order can run: each clause's kind and variables, and what is bound.  An order is
 /// remembered under this, so one made for other clauses is never taken (a `not` run too early answers otherwise).
 #[cfg(feature = "sara-plan")]
@@ -330,13 +324,20 @@ fn shape_of(clauses: &[Clause], bound: &BTreeSet<usize>) -> String {
 }
 
 struct Db<'a> {
-    #[cfg(feature = "sara-plan")]
-    trial: Option<Trial<'a>>,
-    /// index entries this query has looked at
-    reads: std::cell::Cell<u64>,
     /// for the tree search: what one order's run has done, lookups that find nothing included, and where to stop
     #[cfg(feature = "sara-plan")]
     work: std::cell::Cell<u64>,
+    /// how many times this query has been asked, when it is learning
+    #[cfg(feature = "sara-plan")]
+    asked: i64,
+    /// while an order is profiled: where its clauses begin, and how often each place was entered
+    #[cfg(feature = "sara-plan")]
+    profile: std::cell::RefCell<Option<(usize, Vec<u64>)>>,
+    /// what clauses have let through before, by (place in the query, ends known), for `estimate`
+    #[cfg(feature = "sara-plan")]
+    seen: std::cell::RefCell<crate::learn::Seen>,
+    /// the ordered read gave up
+    gave_up: std::cell::Cell<bool>,
     #[cfg(feature = "sara-plan")]
     limit: std::cell::Cell<u64>,
     #[cfg(feature = "sara-plan")]
@@ -441,7 +442,6 @@ impl Db<'_> {
     fn plan(&self, mut pending: Vec<Clause>, mut bound: BTreeSet<usize>) -> Result<Vec<Clause>, String> {
         #[cfg(feature = "sara-plan")]
         let order = match std::env::var("RUST_KHANA_PLAN").as_deref() {
-            _ if self.trial.is_some() => self.tried(&pending, &bound)?,
             Ok("rust") => self.greedy(&pending, bound.clone())?,
             // every order is tried, so only a few clauses
             Ok("best") if pending.len() <= 8 => self.by_sara(&pending, &bound, How::Best)?,
@@ -470,22 +470,97 @@ impl Db<'_> {
         Ok(out)
     }
 
-    /// The order of the planner on trial, made once and then remembered.
+    /// Starts counting how often each place of `plan` is entered.
     #[cfg(feature = "sara-plan")]
-    fn tried(&self, clauses: &[Clause], bound: &BTreeSet<usize>) -> Result<Vec<usize>, String> {
-        let t = self.trial.as_ref().expect("a trial");
-        let shape = shape_of(clauses, bound);
-        if let Some(order) = t.learned.order(t.text, t.arm, &shape) {
-            return Ok(order);
+    fn profile(&self, plan: &[Clause]) {
+        *self.profile.borrow_mut() = Some((plan.as_ptr() as usize, vec![0; plan.len() + 1]));
+    }
+
+    #[cfg(feature = "sara-plan")]
+    fn profiled(&self) -> Vec<u64> {
+        self.profile.borrow_mut().take().map(|p| p.1).unwrap_or_default()
+    }
+
+    /// What is left of the plan has been entered: the clauses of a `not` or a branch are elsewhere and not counted.
+    #[cfg(feature = "sara-plan")]
+    fn entered(&self, clauses: &[Clause]) {
+        if let Some((base, counts)) = self.profile.borrow_mut().as_mut() {
+            let from = (clauses.as_ptr() as usize).wrapping_sub(*base);
+            let size = std::mem::size_of::<Clause>();
+            if from % size == 0 && from / size < counts.len() {
+                counts[from / size] += 1;
+            }
         }
-        // leapfrog's arm is here only for a query it does not take, which greedy runs
-        let order = match t.arm {
-            1 if clauses.len() <= 8 => self.by_sara(clauses, bound, How::Best)?,
-            2 => self.by_sara(clauses, bound, How::Rank)?,
-            _ => self.greedy(clauses, bound.clone())?,
+    }
+
+    /// How heavy the scalar inputs are: a query whose input has thousands of datoms wants another order than the
+    /// same text with an input that has a few.  By powers of four.
+    #[cfg(feature = "sara-plan")]
+    fn heaviness(&self, clauses: &[Clause], env: &Env) -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        for c in clauses {
+            if let Clause::Pattern(_, a, Term::Var(s), _) = c {
+                if let Some(value) = &env[*s] {
+                    let n = self.holding(a, std::slice::from_ref(value), Self::CAP)?;
+                    out.push((n + 1).ilog2() / 2);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `learn` and `feedback`: the order of the top level by the planner of the arm, run and learned from.
+    #[cfg(feature = "sara-plan")]
+    fn learned_run(
+        &self,
+        learned: &crate::learn::Learned,
+        key: &str,
+        arm: usize,
+        clauses: &[Clause],
+        bound: &BTreeSet<usize>,
+        env: &Env,
+        find: &[usize],
+    ) -> Result<Rows, String> {
+        use crate::learn::{BEST, FEEDBACK, RANK};
+        let shape = shape_of(clauses, bound);
+        let order = match learned.order(key, arm, &shape) {
+            Some(order) => order,
+            None => {
+                let how = match arm {
+                    BEST | FEEDBACK if clauses.len() <= 8 => Some(How::Best),
+                    RANK | FEEDBACK => Some(How::Rank),
+                    // and leapfrog's arm, here only for a query it does not take
+                    _ => None,
+                };
+                if arm == FEEDBACK {
+                    *self.seen.borrow_mut() = learned.seen(key);
+                }
+                let order = match how {
+                    Some(how) => self.by_sara(clauses, bound, how)?,
+                    None => self.greedy(clauses, bound.clone())?,
+                };
+                self.seen.borrow_mut().clear();
+                learned.keep(key, arm, shape, &order);
+                order
+            }
         };
-        t.learned.keep(t.text, t.arm, shape, &order);
-        Ok(order)
+        // Any but the cheapest so far, greedy too, is given up as the tree search gives up an order, and the
+        // cheapest runs instead
+        let other = learned.cheapest(key).filter(|c| c.0 != arm);
+        let limit = other.map_or(u64::MAX, |c| c.1.saturating_mul(uct::PATIENCE).max(uct::FLOOR));
+        match self.attempt(learned, key, clauses, &order, bound, env, find, limit) {
+            Err(e) if e == uct::OVER => {
+                let order = match other.and_then(|c| learned.order(key, c.0, &shape_of(clauses, bound))) {
+                    Some(order) => order,
+                    None => self.greedy(clauses, bound.clone())?,
+                };
+                let rows = self.attempt(learned, key, clauses, &order, bound, env, find, u64::MAX)?;
+                // the arm is charged what it was allowed
+                self.work.set(limit);
+                Ok(rows)
+            }
+            ran => ran,
+        }
     }
 
     /// The cheapest that can run, each time.
@@ -519,7 +594,14 @@ impl Db<'_> {
     #[cfg(feature = "sara-plan")]
     fn by_sara(&self, clauses: &[Clause], bound: &BTreeSet<usize>, how: How) -> Result<Vec<usize>, String> {
         let best = !matches!(how, How::Greedy);
-        let nodes = clauses.iter().map(|c| self.node(c, best)).collect::<Result<Vec<_>, _>>()?;
+        let mut nodes = clauses.iter().map(|c| self.node(c, best)).collect::<Result<Vec<_>, _>>()?;
+        for (&(i, at), &(into, out)) in self.seen.borrow().iter() {
+            if let Some(node) = nodes.get_mut(i) {
+                // rows out for each in, in thousandths; reading them is at least the one step
+                let fan = i64::try_from(out.saturating_mul(1_000) / into).unwrap_or(i64::MAX / 4).min(1_000_000_000_000);
+                (node.table[at].1, node.table[at].2) = (fan.max(1_000), fan);
+            }
+        }
         let bound: Vec<i64> = bound.iter().map(|&s| s as i64).collect();
         crate::sara_plan::order(&nodes, &bound, how)
     }
@@ -632,6 +714,8 @@ impl Db<'_> {
 
     /// Calls `k` for each way the clauses hold under `env`; stops when `k` answers true.
     fn run(&self, clauses: &[Clause], env: &mut Env, k: &mut dyn FnMut(&mut Env) -> Result<bool, String>) -> Result<bool, String> {
+        #[cfg(feature = "sara-plan")]
+        self.entered(clauses);
         let Some((c, rest)) = clauses.split_first() else { return k(env) };
         let get = |t: &Term, env: &Env| match t {
             Term::Var(s) => env[*s].clone(),
@@ -694,7 +778,7 @@ impl Db<'_> {
                 };
                 for (id, attr, value) in crate::store::datoms(self.eav, lo, hi)? {
                     #[cfg(feature = "sara-plan")]
-                    self.spend()?;
+                    self.pay(crate::learn::ROW)?;
                     let mut inner = env.clone();
                     if unify(e, Value::Int(id), &mut inner)
                         && unify(&Term::Var(*a), edn::kw(&attr), &mut inner)
@@ -710,9 +794,8 @@ impl Db<'_> {
                 // both ends known: one key says it, however many values the entity has
                 (Some(Value::Int(id)), Some(value)) => {
                     VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.reads.set(self.reads.get() + 1);
                     #[cfg(feature = "sara-plan")]
-                    self.spend()?;
+                    self.pay(crate::learn::LOOKUP)?;
                     if has(self.eav, id, a, &value)? {
                         self.run(rest, env, k)
                     } else {
@@ -721,7 +804,7 @@ impl Db<'_> {
                 }
                 (Some(Value::Int(id)), None) => {
                     #[cfg(feature = "sara-plan")]
-                    self.spend()?;
+                    self.pay(crate::learn::LOOKUP)?;
                     let values = match span {
                         Some((from, to)) => values_in(self.eav, id, a, from, to)?,
                         None => values_of(self.eav, id, a)?,
@@ -737,7 +820,7 @@ impl Db<'_> {
                 (Some(_), _) => Ok(false),
                 (None, Some(value)) => {
                     #[cfg(feature = "sara-plan")]
-                    self.spend()?;
+                    self.pay(crate::learn::LOOKUP)?;
                     for id in holders(self.ave, a, &value)? {
                         if self.bind(e, Value::Int(id), env, rest, k)? {
                             return Ok(true);
@@ -893,16 +976,17 @@ impl Db<'_> {
                 enough = Some(value);
             }
         };
+        self.gave_up.set(!ended);
         if std::env::var_os("RUST_KHANA_TRACE").is_some() {
             eprintln!("ordered read: {}", if ended { "done" } else { "gave up" });
         }
         Ok(ended.then_some(rows))
     }
 
-    /// One step of work; past the limit the run is given up.
+    /// The cost of one step; past the limit the run is given up.
     #[cfg(feature = "sara-plan")]
-    fn spend(&self) -> Result<(), String> {
-        self.work.set(self.work.get() + 1);
+    fn pay(&self, cost: u64) -> Result<(), String> {
+        self.work.set(self.work.get() + cost);
         if self.work.get() > self.limit.get() {
             return Err("uct: over budget".into());
         }
@@ -919,9 +1003,8 @@ impl Db<'_> {
         k: &mut dyn FnMut(&mut Env) -> Result<bool, String>,
     ) -> Result<bool, String> {
         VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.reads.set(self.reads.get() + 1);
         #[cfg(feature = "sara-plan")]
-        self.spend()?;
+        self.pay(crate::learn::ROW)?;
         match t {
             Term::Var(s) if env[*s].is_none() => {
                 env[*s] = Some(value);
@@ -1089,16 +1172,6 @@ fn sections(q: &Value) -> Result<BTreeMap<String, Vec<Value>>, String> {
     Ok(out)
 }
 
-/// Whether this run is joined by leapfrog: asked for, or its turn while learning.
-#[cfg(feature = "leapfrog")]
-fn joins(_db: &Db) -> bool {
-    #[cfg(feature = "sara-plan")]
-    if let Some(t) = &_db.trial {
-        return t.arm == crate::learn::LEAPFROG;
-    }
-    std::env::var("RUST_KHANA_PLAN").as_deref() == Ok("leapfrog")
-}
-
 pub fn query(
     schema: &Schema,
     eav: &Eav,
@@ -1183,21 +1256,21 @@ pub fn query(
     }
     let scalars: BTreeSet<usize> = bound.clone();
     narrow(&mut clauses, &known, &scalars);
-    #[cfg(feature = "sara-plan")]
-    let trial = match std::env::var("RUST_KHANA_PLAN").as_deref() {
-        Ok("learn") => Some(Trial { learned, text, arm: learned.start(text)? }),
-        _ => None,
-    };
-    let db = Db {
+    #[allow(unused_mut)]
+    let mut db = Db {
         #[cfg(feature = "sara-plan")]
-        trial,
-        reads: Default::default(),
+        asked: 0,
+        #[cfg(feature = "sara-plan")]
+        profile: Default::default(),
+        #[cfg(feature = "sara-plan")]
+        seen: Default::default(),
+        gave_up: Default::default(),
         #[cfg(feature = "sara-plan")]
         work: Default::default(),
         #[cfg(feature = "sara-plan")]
         limit: u64::MAX.into(),
         #[cfg(feature = "sara-plan")]
-        stats: &learned.2,
+        stats: &learned.1,
         #[cfg(feature = "sara-plan")]
         held: Default::default(),
         schema,
@@ -1205,6 +1278,27 @@ pub fn query(
         eav,
         ave,
     };
+    // what a query is known by while it learns, and the planner this run is for (`learn`, `feedback`)
+    #[cfg(feature = "sara-plan")]
+    let (mode, key, arm) = {
+        let mode = std::env::var("RUST_KHANA_PLAN").unwrap_or_default();
+        if ["learn", "feedback", "uct"].contains(&mode.as_str()) {
+            let key = format!("{text}\n{:?}", db.heaviness(&clauses, &env)?);
+            db.asked = learned.asked(&key, db.eav.len().map_err(|e| e.to_string())?);
+            let arm = match mode.as_str() {
+                "learn" => Some(learned.arm(&key)?),
+                "feedback" => Some(crate::learn::FEEDBACK),
+                _ => None,
+            };
+            (mode, key, arm)
+        } else {
+            (mode, String::new(), None)
+        }
+    };
+    #[cfg(feature = "sara-plan")]
+    let skip_ordered = !key.is_empty() && learned.ordered_gave_up(&key);
+    #[cfg(not(feature = "sara-plan"))]
+    let skip_ordered = false;
     let (limit, offset) = (number("limit")?, number("offset")?.unwrap_or(0));
     // nil binds to nothing: a nil input leaves no row (khana/engine.rkt `bind-value`)
     let mut rows = Rows::new();
@@ -1212,15 +1306,29 @@ pub fn query(
         // an aggregate needs every row; with :with, rows that are one in the answer would count towards the limit
         let aggregated = elements.iter().any(|e| matches!(e, Element::Over(..)));
         let early = match (order.first(), limit) {
-            (Some(&(column, desc)), Some(limit)) if limit >= 0 && !aggregated && part("with").is_empty() => {
+            (Some(&(column, desc)), Some(limit)) if !skip_ordered && limit >= 0 && !aggregated && part("with").is_empty() => {
                 let want = (offset.max(0) as usize).saturating_add(limit as usize);
                 db.ordered(&clauses, &mut env, &find, elements[column].slot(), desc, want)?
             }
             _ => None,
         };
+        #[cfg(feature = "sara-plan")]
+        if db.gave_up.get() && !key.is_empty() {
+            learned.gave_up(&key);
+        }
+        // what was spent reading in order is not the planner's
+        #[cfg(feature = "sara-plan")]
+        db.work.set(0);
         #[cfg(feature = "leapfrog")]
         let early = match early {
-            None if joins(&db) => {
+            None if {
+                #[cfg(feature = "sara-plan")]
+                let asked = arm == Some(crate::learn::LEAPFROG) || mode == "leapfrog";
+                #[cfg(not(feature = "sara-plan"))]
+                let asked = std::env::var("RUST_KHANA_PLAN").as_deref() == Ok("leapfrog");
+                asked
+            } =>
+            {
                 let joined = db.leapfrog(aev, &clauses, &mut env, &find)?;
                 if std::env::var_os("RUST_KHANA_TRACE").is_some() {
                     eprintln!("leapfrog: {}", if joined.is_some() { "joined" } else { "not this query" });
@@ -1233,9 +1341,10 @@ pub fn query(
             Some(rows) => rows,
             None => {
                 #[cfg(feature = "sara-plan")]
-                let searched = match std::env::var("RUST_KHANA_PLAN").as_deref() {
-                    Ok("uct") => Some(db.uct(learned, text, &clauses, &bound, &env, &find)?),
-                    _ => None,
+                let searched = match arm {
+                    Some(arm) => Some(db.learned_run(learned, &key, arm, &clauses, &bound, &env, &find)?),
+                    None if mode == "uct" => Some(db.uct(learned, &key, &clauses, &bound, &env, &find)?),
+                    None => None,
                 };
                 #[cfg(not(feature = "sara-plan"))]
                 let searched: Option<Rows> = None;
@@ -1256,8 +1365,8 @@ pub fn query(
     }
 
     #[cfg(feature = "sara-plan")]
-    if let Some(t) = &db.trial {
-        t.learned.finish(t.text, t.arm, db.reads.get());
+    if let Some(arm) = arm {
+        learned.finish(&key, arm, db.work.get());
     }
 
     let puller = Puller { schema, eav, ave };

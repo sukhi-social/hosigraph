@@ -35,5 +35,21 @@ fn a_query_that_is_learning_answers_as_the_planner_does() {
             assert_eq!(ask(q, ins[at]), want[at], "run {run}: {q}");
         }
     }
+    // much is written: what was learned is forgotten, and the answers are those of the new data
+    for planner in ["learn", "feedback"] {
+        let from = if planner == "learn" { 1_000 } else { 3_000 };
+        let adds: Vec<String> = (from..from + 1_000)
+            .map(|e| format!("[:db/add {e} :n {e}] [:db/add {e} :team {}]", e % 3))
+            .collect();
+        std::env::set_var("RUST_KHANA_PLAN", "rust");
+        assert_eq!(op(&format!("{{:op :transact :ops [{}]}}", adds.join(" "))), "[:ok nil]");
+        let expected: Vec<Vec<String>> = queries.iter().map(|(q, ins)| ins.iter().map(|i| ask(q, i)).collect()).collect();
+        std::env::set_var("RUST_KHANA_PLAN", planner);
+        for run in 0..40 {
+            for ((q, ins), want) in queries.iter().zip(&expected) {
+                assert_eq!(ask(q, ins[run % 2]), want[run % 2], "{planner}, run {run}: {q}");
+            }
+        }
+    }
     let _ = std::fs::remove_file(&path);
 }

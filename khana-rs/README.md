@@ -25,6 +25,7 @@ order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA
 | `rank` | IKKBZ: clauses sorted by rank along the tree of shared variables (below) |
 | `learn` | tries the planners on a query and mostly uses the one that reads least (below) |
 | `uct` | searches the tree of clause orders as the query is asked again (below) |
+| `feedback` | `best` (over 8 clauses: `rank`) with what earlier runs let through in place of guesses |
 | `rust` | the Rust greedy planner |
 
 `cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
@@ -43,17 +44,37 @@ counted for every query: that made the small queries' planning 3 to 20 times fas
 attribute's average rows for a value was tried in place of the 50 and left out: where one author had 3000 posts
 and the others 20, `best` went from 3280 reads to 121 680.
 
-`learn` runs a query once each under `greedy`, `best`, `rank` and (with its feature) `leapfrog`, and then picks by
-UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT uses at each node of its tree; here the tree is one node
-and the planners are its arms (`choose` in plan.sara). The score is the least reads of any planner over this one's,
-plus half of `sqrt(log2 runs / times run)`: the one that reads least is used nearly always, a close one often, a
-far one now and then. The orders are remembered, and made again every 64th run. It is kept in memory only, and by
-query text: inputs that would want different orders share one. It counts index entries, not time: a seek of
-`leapfrog` takes several times as long as a row of a scan.
+`learn` runs a query greedy three times, then tries `best`, `rank`, `feedback` and (with its feature) `leapfrog`,
+and from then on picks by UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT uses at each node of its tree
+(`choose` in plan.sara). The score is the least cost of any planner over this one's, plus half of
+`sqrt(log2 runs / times run)`. Any planner but the cheapest so far is given up past 4 times that cost, and the
+cheapest runs instead.
 
-In the bench, with both features, it ends at or near the smallest of the reads: 128 where greedy reads 40010. Reads
-are not time, though: on the triangles it settles on 1 225 368 reads in 340 ms where greedy takes 1 641 230 in
-250 ms. The first runs pay for the trying.
+### What is learned (`src/learn.rs`, in memory only)
+
+- **Rows each clause let through**, by which of its ends were known. `feedback` plans with these; a new one seen
+  makes `learn` try `feedback` again.
+- **Cost by the kind of step**: a row of a scan 1, a lookup 3, a seek of `leapfrog` 8, about in proportion to
+  their times. Time itself is not used: it varied by a fifth between runs.
+- **How heavy the inputs are**: a query is known by its text and, by powers of four, the datoms each scalar input
+  has.
+- **How often it is asked** (the first three runs are greedy's), **how much has been written** (a fifth of the
+  file: all is forgotten) and **whether the ordered read for `:limit` gave up** (it is then left out).
+
+`cargo run --release --features sara-plan,leapfrog --example learn_bench`, a run after the first 60:
+
+| query | greedy | learn |
+|---|---|---|
+| follow triangles | 240 ms | 240 ms |
+| heavy and light inputs | 0.17 ms | 0.070 ms |
+| two tags, a heavy author | 0.17 ms | 0.059 ms |
+| a few busy users, a tag | 0.065 ms | 0.010 ms |
+| nine clauses | 0.36 ms | 0.021 ms |
+| `:limit` that finds none | 0.33 ms | 0.007 ms |
+
+Taken away one at a time: without the inputs' weight the second row is 0.21 ms; with every step costing 1 the
+triangles are 366 ms; without the three greedy runs the first six runs of the second row take 7.3 ms in place of
+0.5. A query that greedy runs very badly pays for those three runs.
 
 `rank` is IKKBZ (Ibaraki and Kameda 1984; Krishnamurthy, Boral and Zaniolo 1986). Running a then b costs
 `cost a + rows a * cost b`, so of two neighbours the one with the smaller `(rows - 1) / cost` goes first. The
@@ -66,15 +87,17 @@ counting for them.
 `uct` is UCT (Kocsis and Szepesvari 2006) over the order itself, as SkinnerDB (Trummer et al. 2019) uses it for
 join orders, but one order to a run. A query asked again grows a tree of "after these clauses, that one": each
 run walks down it by UCB1 (the same `choose`), adds a node, finishes as greedy would, and writes what it read to
-the nodes it passed. A run that reads over 4 times what the best order read (1000 at least) is given up and the
+the nodes it passed. A run that costs over 4 times what the best order cost (3000 at least) is given up and the
 best order runs instead. A filter runs as soon as it can, and after the first clause one that shares a variable
 goes before one that would multiply the rows. Only top-level clauses are searched; the ordered read for `:limit`
 keeps greedy.
 
 On a query of nine clauses in the bench, greedy reads 802 500 index entries, `rank` 965, and `uct` 185 after 200
-runs. Those 200 runs together read 784 846, about what the first one, greedy's order, reads alone. Where every
-order reads about the same (the triangles) it finds nothing. On the small queries of the table above, 200 runs
-read 10 to 45% more than 200 greedy runs: the price of trying. The tree is in memory, by query text, and grown again every 4096 runs.
+runs. Those 200 runs together read 793 435, about what one greedy run reads alone. Where every order reads about
+the same (the triangles) it finds nothing. On the small queries of the table above, 200 runs read 10 to 60% more
+than 200 greedy runs: the price of trying. Its first three runs are greedy's too.
+
+The tree is in memory, with the rest that is learned, and grown again when it holds 4096 nodes.
 
 ## Leapfrog Triejoin (a trial)
 

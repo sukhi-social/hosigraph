@@ -113,6 +113,7 @@ jobs:
         run: |
           cargo test --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan,leapfrog
           cargo run --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan,leapfrog --example plan_bench
+          cargo run --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan,leapfrog --example learn_bench
 
       - name: Build khana-rs
         run: cargo build --release --locked --manifest-path khana-rs/Cargo.toml --features sara-plan

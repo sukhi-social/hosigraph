@@ -9,13 +9,13 @@
 
 use std::collections::BTreeSet;
 
-use super::{row_of, uses, Clause, Db, Env, Rows};
+use super::{row_of, uses, Clause, Db, Env, Rows, Term};
 use crate::learn::Learned;
 
 /// A run is given up past this many times the best order's reads (and never below `FLOOR`).
-const PATIENCE: u64 = 4;
-const FLOOR: u64 = 1_000;
-const OVER: &str = "uct: over budget";
+pub(super) const PATIENCE: u64 = 4;
+pub(super) const FLOOR: u64 = 3_000;
+pub(super) const OVER: &str = "uct: over budget";
 
 impl Db<'_> {
     pub(super) fn uct(
@@ -28,9 +28,14 @@ impl Db<'_> {
         find: &[usize],
     ) -> Result<Rows, String> {
         let best = learned.best(text);
-        let (order, path) = self.descend(learned, text, clauses, bound)?;
+        // the first runs are greedy's: a query asked once or twice is not worth a search
+        let (order, path) = if self.asked <= crate::learn::WARMUP {
+            (self.greedy(clauses, bound.clone())?, Vec::new())
+        } else {
+            self.descend(learned, text, clauses, bound)?
+        };
         let limit = best.as_ref().map_or(u64::MAX, |b| b.1.saturating_mul(PATIENCE).max(FLOOR));
-        match self.attempt(clauses, &order, bound, env, find, limit) {
+        match self.attempt(learned, text, clauses, &order, bound, env, find, limit) {
             Ok(rows) => {
                 learned.backup(text, &path, self.work.get(), Some(&order));
                 Ok(rows)
@@ -41,7 +46,7 @@ impl Db<'_> {
                 }
                 learned.backup(text, &path, limit, None);
                 let (order, _) = best.expect("a limit comes from a best order");
-                let rows = self.attempt(clauses, &order, bound, env, find, u64::MAX)?;
+                let rows = self.attempt(learned, text, clauses, &order, bound, env, find, u64::MAX)?;
                 // the data may have grown: this is what the best order reads now
                 learned.backup(text, &[], self.work.get(), Some(&order));
                 Ok(rows)
@@ -50,9 +55,13 @@ impl Db<'_> {
         }
     }
 
-    /// One order, run from the start, stopping with `OVER` past `limit` reads.
-    fn attempt(
+    /// One order, run from the start, stopping with `OVER` past a cost of `limit`.  What each clause let through
+    /// is learned, whether the run ended or not.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn attempt(
         &self,
+        learned: &Learned,
+        text: &str,
         clauses: &[Clause],
         order: &[usize],
         bound: &BTreeSet<usize>,
@@ -60,9 +69,20 @@ impl Db<'_> {
         find: &[usize],
         limit: u64,
     ) -> Result<Rows, String> {
+        if order.len() < clauses.len() {
+            return Err("insufficient bindings".into());
+        }
         let mut bound = bound.clone();
         let mut plan = Vec::new();
+        // for each place of the plan: the clause, and which of its ends are known when it runs
+        let mut places = Vec::new();
         for &i in order {
+            if let Clause::Pattern(e, _, v, _) = &clauses[i] {
+                let known = |t: &Term| matches!(t, Term::Const(_)) || matches!(t, Term::Var(s) if bound.contains(s));
+                places.push(Some((i, (known(e) as usize) << 1 | known(v) as usize)));
+            } else {
+                places.push(None);
+            }
             plan.push(match &clauses[i] {
                 Clause::Not(join, body) => Clause::Not(join.clone(), self.plan(body.clone(), bound.clone())?),
                 Clause::Or(join, branches) => {
@@ -75,12 +95,17 @@ impl Db<'_> {
         }
         self.work.set(0);
         self.limit.set(limit);
+        self.profile(&plan);
         let mut rows = Rows::new();
         let ran = self.run(&plan, &mut env.clone(), &mut |env| {
             rows.insert(row_of(env, find)?);
             Ok(false)
         });
         self.limit.set(u64::MAX);
+        let entered = self.profiled();
+        let seen: Vec<_> =
+            places.iter().enumerate().filter_map(|(p, at)| at.map(|at| (at, (entered[p], entered[p + 1])))).collect();
+        learned.saw(text, &seen);
         ran.map(|_| rows)
     }
 

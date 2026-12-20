@@ -103,7 +103,8 @@ fn from_value(prefix: &[u8], t: &Target) -> Vec<u8> {
 impl Column<'_> {
     fn seek(&self, db: &Db, aev: &Aev, env: &Env, t: &Target) -> Result<Found, String> {
         VISITED.fetch_add(1, Ordering::Relaxed);
-        db.reads.set(db.reads.get() + 1);
+        #[cfg(feature = "sara-plan")]
+        db.pay(crate::learn::SEEK)?;
         let held = |of: &Of| match of {
             Of::Is(v) => v.clone(),
             Of::Bound(s) => env[*s].clone().expect("an earlier variable"),
@@ -260,10 +261,7 @@ impl Db<'_> {
                         _ => match p.span.filter(|_| is_v) {
                             // a narrow range is as good a start as a value
                             Some((from, to)) => super::count(self.ave, from, to, Self::CAP)?,
-                            None => {
-                                let (from, to) = super::whole(p.a);
-                                Self::CAP + super::count(self.ave, &from, &to, Self::CAP)?
-                            }
+                            None => Self::CAP + self.size_of(p.a)?,
                         },
                     };
                     size = size.min(n);
@@ -349,6 +347,18 @@ impl Db<'_> {
         let mut rows = Rows::new();
         self.level(aev, &levels, env, find, &mut rows)?;
         Ok(Some(rows))
+    }
+
+    /// The datoms of the attribute, up to `CAP`: kept counts when the planner's statistics are built, as counting
+    /// them for every run takes longer than a small join.
+    fn size_of(&self, a: &str) -> Result<usize, String> {
+        #[cfg(feature = "sara-plan")]
+        return Ok((self.stats.of(self.ave, a)? as usize).min(Self::CAP));
+        #[cfg(not(feature = "sara-plan"))]
+        {
+            let (from, to) = super::whole(a);
+            super::count(self.ave, &from, &to, Self::CAP)
+        }
     }
 
     fn holds(&self, c: &Clause, env: &mut Env) -> Result<bool, String> {
