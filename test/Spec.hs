@@ -50,7 +50,7 @@ import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Edn (Edn(..), readEdn, renderEdn, ednToValue)
 import           Takka.Syntax (Amount(..), Binding(..), Clause(..), Dir(..), Pulled(..), Query(..), Term(..), clauseVars, parseQuery)
 import           Hosigraph.Internal.Id (epochMs, idMs, idRangeBetween, idSeqNo, makeId)
-import           Hosigraph.Internal.Khana (metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
+import           Hosigraph.Internal.Khana (addsOnly, syncKhana, setSchemaMark, metaEntity, schemaMark, schemaMarkAttr, khanaSchema, khanaEntity, closeKhana, newKhanaRuntime, closeKhanaRuntime, openKhana, applyEvents, applyFacts, khanaDatoms, khanaDatomPage, compareKhanas)
 import           Takka.Types (Datom(..), parseUuid, uuidText)
 import           Hosigraph.Internal.Khana.Repl (newDtlvRepl, newDtlvReplWithDeadline, replRequest, stopDtlvRepl)
 import           Hosigraph.Internal.Khana.Sidecar (newSidecarWithDeadline, sidecarRequest, stopSidecar)
@@ -2664,9 +2664,141 @@ pureTests =
         not (isNaN d || isInfinite d) ==> (ednVal (VDouble d) >>= readEdn) === Right (EFloat d))
   ]
 
+-- | A schema that only adds attributes the log has no event of keeps the khana (KhanaRacket).  Whether a khana was
+-- kept or made again is told by a file put beside it: a khana made again takes the whole directory's place.
+additiveTests :: KhanaBackend -> [Test]
+additiveTests be =
+  [ ("additive schema: the khana is kept, agrees with a fresh fold, takes the new attributes, and is kept again", withTmp $ \dir -> do
+      _ <- history dir old [("p/a", VStr "x"), ("p/n", VInt 1)] True
+      mark dir
+      with dir new $ \h -> do
+        checkEq "kept" True =<< kept dir
+        checkEq "agrees with a fresh fold" [] =<< verify h
+        _ <- write h [Create (Tmp 1) "p/new" (Lit (VInt 5))]
+        checkEq "a write of the new attribute" [] =<< verify h
+      with dir new $ \h -> do
+        checkEq "kept at the next open" True =<< kept dir
+        checkEq "agrees" [] =<< verify h)
+
+  , ("additive schema: random histories (overwrites, deletes, sealed and tail) give the same khana as a fresh fold", prop 40 $
+      forAll history' $ \(steps, sealAt) -> monadicIO $ do
+        (wasKept, problems, same) <- run $ withTmp $ \dir -> do
+          with dir old $ \h -> do
+            es <- newIORef []
+            forM_ (zip [0 :: Int ..] steps) $ \(i, (which, a, v)) -> do
+              known <- readIORef es
+              if null known || which == 0 then do
+                w <- write h [Create (Tmp 1) a (Lit v)]
+                writeIORef es (wrTemps w M.! 1 : known)
+              else do
+                let e = known !! (which `mod` length known)
+                [ent] <- getEntities h [e]
+                case M.lookup a ent of
+                  Just (o : _) | even which -> void (write h [Delete (Id e) a (Lit o)])
+                  _                         -> void (write h [Create (Id e) a (Lit v)])
+              when (i == sealAt) (void (seal h))
+          mark dir
+          (wasKept, problems, ds) <- with dir new $ \h -> (,,) <$> kept dir <*> verify h <*> allDatoms h
+          ds' <- with dir new $ \h -> rebuildKhana h >> allDatoms h
+          pure (wasKept, problems, ds == ds')
+        -- a history that deleted everything it made still has events, so its khana is kept like any other
+        assert (wasKept && null problems && same))
+
+  , ("additive schema: the khana is made again for a changed type, cardinality or uniqueness, an added tuple, a removed attribute", withTmp $ \dir -> do
+      let cases = [ ("type", M.insert "p/a" (attr TString) old, M.insert "p/a" (attr TAny) old)
+                  , ("cardinality", old, M.insert "p/a" (many (attr TString)) new)
+                  , ("unique", old, M.insert "p/a" (identity (attr TString)) new)
+                  , ("tuple", old, M.insert "p/a+n" (tuple ["p/a", "p/n"]) new)
+                  , ("removed", M.insert "p/gone" (attr TLong) old, new) ]
+      forM_ cases $ \(name, from, to) -> do
+        let d = dir </> name
+        _ <- history d from [("p/a", VStr "x"), ("p/n", VInt 1)] True
+        mark d
+        with d to $ \h -> do
+          checkEq (name ++ ": made again") False =<< kept d
+          checkEq (name ++ ": agrees") [] =<< verify h)
+
+  , ("additive schema: the khana is made again when the log has events of a new attribute (written undeclared), sealed or in the tail", withTmp $ \dir ->
+      forM_ [True, False] $ \sealed -> do
+        let d = dir </> show sealed
+        -- two values of an undeclared attribute: folded as one value, but both are facts once it is declared many
+        with d old $ \h -> do
+          w <- write h [Create (Tmp 1) "p/a" (Lit (VStr "x"))]
+          let e = wrTemps w M.! 1
+          _ <- write h [Create (Id e) "p/new" (Lit (VInt 1))]
+          _ <- write h [Create (Id e) "p/new" (Lit (VInt 2))]
+          when sealed (void (seal h))
+        mark d
+        with d (M.insert "p/new" (many (attr TLong)) old) $ \h -> do
+          checkEq "made again" False =<< kept d
+          checkEq "agrees" [] =<< verify h)
+
+  , ("additive schema: an attribute that came and went within one batch is still an event of the log", withTmp $ \dir -> do
+      with dir old $ \h -> do
+        w <- write h [Create (Tmp 1) "p/a" (Lit (VStr "x"))]
+        let e = wrTemps w M.! 1
+        void (write h [Create (Id e) "p/new" (Lit (VInt 1)), Delete (Id e) "p/new" (Lit (VInt 1))])
+      mark dir
+      with dir new $ \_ -> checkEq "made again" False =<< kept dir)
+
+  , ("additive schema: stopped after the new mark, before the new schema: the old schema makes the khana again, the new one keeps it", withTmp $ \dir ->
+      forM_ [(old, False), (new, True)] $ \(next, stays) -> do
+        let d = dir </> show stays
+        _ <- history d old [("p/a", VStr "x"), ("p/n", VInt 1)] True
+        rt <- newKhanaRuntime be
+        (do k <- openKhana rt be (d </> "khana-rkt") old
+            (setSchemaMark k new >> syncKhana k) `finally` closeKhana k) `finally` closeKhanaRuntime rt
+        mark d
+        with d next $ \h -> do
+          checkEq "kept" stays =<< kept d
+          checkEq "agrees" [] =<< verify h)
+
+  , ("additive schema: what is taken as only adding", do
+      let m = Just (schemaMark old)
+          ks = Just (M.keys old)
+      checkEq "added" (Just ["p/new", "p/other"]) (addsOnly ks m new)
+      checkEq "a new unique attribute with no events is an addition" (Just ["p/u"]) (addsOnly ks m (M.insert "p/u" (identity (attr TString)) old))
+      checkEq "nothing added" Nothing (addsOnly ks m old)
+      checkEq "a new tuple" Nothing (addsOnly ks m (M.insert "p/t" (tuple ["p/a", "p/n"]) old))
+      checkEq "a new fulltext" Nothing (addsOnly ks m (M.insert "p/f" (fulltext (attr TString)) old))
+      checkEq "an old one made unique" Nothing (addsOnly ks m (M.insert "p/n" (uniqueValue (attr TLong)) new))
+      checkEq "an old one of another type" Nothing (addsOnly ks m (M.insert "p/n" (attr TString) new))
+      checkEq "the file names an attribute the mark does not (a crash between the two)" Nothing (addsOnly (Just (M.keys new)) m new)
+      checkEq "the kept schema cannot be told" Nothing (addsOnly Nothing m new)
+      checkEq "no mark" Nothing (addsOnly ks Nothing new))
+  ]
+  where
+    old = M.fromList [("p/a", attr TString), ("p/n", attr TLong)]
+    new = M.insert "p/new" (attr TLong) (M.insert "p/other" (many (attr TString)) old)
+    with :: FilePath -> Schema -> (Hosi -> IO a) -> IO a
+    with d s = bracket (openHosiWith (backendCfg be) d s) closeHosi
+    history d s kvs sealed = with d s $ \h -> do
+      w <- write h [ Create (Tmp 1) a (Lit v) | (a, v) <- kvs ]
+      when sealed (void (seal h))
+      _ <- write h [Create (Tmp 1) "p/n" (Lit (VInt 2))]
+      pure w
+    marker d = d </> "khana-rkt" </> "kept.marker"
+    mark d = do
+      there <- doesDirectoryExist (d </> "khana-rkt")
+      check ("the khana directory is where the marker expects it: " ++ d) there
+      writeFile (marker d) ""
+    kept d = doesFileExist (marker d)
+    allDatoms h = do
+      rows <- query h "[:find ?e ?a ?v :where [?e ?a ?v]]" []
+      pure (sort (map show rows))
+    history' :: Gen ([(Int, Keyword, Value)], Int)
+    history' = do
+      n <- choose (1, 30)
+      steps <- vectorOf n $ do
+        which <- choose (0, 9)
+        (a, v) <- oneof [ (,) "p/a" . VStr . T.pack . show <$> choose (0, 5 :: Int)
+                        , (,) "p/n" . VInt <$> choose (0, 5) ]
+        pure (which, a, v)
+      (,) steps <$> choose (0, n)
+
 -- | What only KhanaRacket says.
 rktTests :: KhanaBackend -> [Test]
-rktTests be =
+rktTests be = additiveTests be ++
   [ ("reads from 16 threads at once, beside a writer, through the readers: each answer is right, and a read after a write sees it", withTmp $ \dir -> do
       let sch = M.fromList [("p/name", attr TString), ("p/n", attr TLong)]
       bracket (openHosiWith (backendCfg be) dir sch) closeHosi $ \h -> do

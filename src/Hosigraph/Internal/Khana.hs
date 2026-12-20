@@ -41,7 +41,7 @@ module Hosigraph.Internal.Khana
   , forReplay, openKhana, closeKhana, foldedSeq, setFoldedSeq, khanaStanding, applyEvents, applyForward, applyBatched, applyFacts, foldRefused, khanaDatoms, khanaDatomPage, compareKhanas, khanaDatomCount
   , khanaFoldedAndCount
     -- * Erasing
-  , peekKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
+  , peekKhana, addsOnly, syncKhana, setEraseGen, setSchemaMark, cleanGenOf, setCleanGen, khanaCompactTo, eraseRanges
   , khanaEntity, khanaEntities, khanaLookupValues, khanaQuery, khanaQueryMany, khanaQueryCells, khanaQueryCellsMany, khanaHighest, khanaHighestIn
   ) where
 
@@ -264,11 +264,11 @@ markIn m = case M.lookup schemaMarkAttr m of
 --
 -- The khana is opened with only its own bookkeeping declared, and let go of at once.  Datalevin writes the schema it is
 -- opened with into the file, so a schema that may still be refused must not be given to a khana that is to be left as it was.
-peekKhana :: KhanaRuntime -> KhanaBackend -> FilePath -> IO (Word64, Int, Maybe Text)
+peekKhana :: KhanaRuntime -> KhanaBackend -> FilePath -> IO (Word64, Int, Maybe Text, Maybe [Keyword])
 peekKhana _ (KhanaRacket _) dir = do
   r <- openRkt 0 dir (khanaSchema M.empty)                  -- the schema the file keeps, not changed; one read, on Racket's thread
-  m <- rktEntity r metaEntity `finally` closeRkt r
-  pure (seqIn m, genIn m, markIn m)
+  (m, kept) <- ((,) <$> rktEntity r metaEntity <*> rktSchemaAttrs r) `finally` closeRkt r
+  pure (seqIn m, genIn m, markIn m, Just kept)
 peekKhana (KhanaRuntime sc rp _) backend dir = do
   runner <- case backend of
     KhanaDtlvRepl _       -> maybe (throwIO (BadArgument "KhanaDtlvRepl needs a KhanaRuntime made for it (newKhanaRuntime)"))
@@ -277,7 +277,28 @@ peekKhana (KhanaRuntime sc rp _) backend dir = do
                                    (pure . Resident) sc
   d <- attachDtlv runner dir (khanaSchema M.empty)
   m <- dtlvEntity d metaEntity `finally` closeDtlv d
-  pure (seqIn m, genIn m, markIn m)
+  pure (seqIn m, genIn m, markIn m, Nothing)   -- Datalevin: the kept schema is not asked, so any change makes it again
+
+-- | The attributes the new schema adds to the one a khana was folded under, if adding them is all it does; 'Nothing'
+-- if anything else differs, or it cannot be told.  @kept@ is what the khana's own schema names and @mark@ is what it
+-- was stamped with: the new schema cut down to the kept names must give the very same mark, so every old attribute is
+-- there, with the same type, cardinality, uniqueness, tuple and fulltext.  An added attribute may not be a tuple or
+-- fulltext (both are made from facts).  Whether the log has events of an added one is the caller's to ask: an
+-- attribute nobody declared can be written.
+addsOnly :: Maybe [Keyword] -> Maybe Text -> Schema -> Maybe [Keyword]
+addsOnly (Just kept) (Just mark) new
+  | schemaMark old == mark, not (M.null added), all plain (M.elems added) = Just (M.keys added)
+  where
+    old     = M.restrictKeys new (S.fromList kept)
+    added   = new `M.difference` old
+    plain a = null (asTuple a) && not (asFulltext a)
+addsOnly _ _ _ = Nothing
+
+-- | Make what was written to the khana durable now.  (Datalevin's writes already are.)
+syncKhana :: Khana -> IO ()
+syncKhana k = case k of
+  DtlvKhana _   -> pure ()
+  RacketKhana r -> rktSync r
 
 -- | Say that the events in this khana were folded under this schema.  A khana made from the events says it when it is
 -- whole; an empty one (nothing folded yet) is stamped at open.
