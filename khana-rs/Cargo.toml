@@ -4,8 +4,8 @@ version = "0.0.0"
 edition = "2021"
 
 [lib]
-# rlib for the comparison program, cdylib for a host (src/ffi.rs)
-crate-type = ["rlib", "cdylib"]
+# rlib for the comparison program, staticlib for a host (src/ffi.rs): linked in, nothing to find at run time
+crate-type = ["rlib", "staticlib"]
 
 [features]
 # the order of a query's clauses is decided by sara/hosi/impl/plan.sara (run sara/generate.sh first)

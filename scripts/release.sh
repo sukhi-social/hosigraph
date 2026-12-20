@@ -129,6 +129,7 @@ if [ "$do_test" = 1 ]; then
   export HOSIGRAPH_DATALEVIN_JAR HOSIGRAPH_JAVA="${HOSIGRAPH_JAVA:-java}"
 
   echo "--> build"
+  scripts/khana-rs.sh
   cabal build --enable-tests hosigraph takka setu \
     hosigraph-abi:lib:hosigraph-abi hosigraph-abi:exe:hosigraph-abi-gen hosigraph-abi:test:spec
   echo "--> multi-word search on a small JVM heap"

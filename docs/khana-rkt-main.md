@@ -1,5 +1,8 @@
 # khana-rkt as the main khana, with many readers
 
+> Since 2026-12-20 the khana a plain build takes is [khana-rs](../khana-rs/README.md), and khana-rkt is in `legacy/`.
+> This plan is kept as it was written.
+
 A plan, written 2026-12-04. Nothing here is promised by 0.3. It says what "khana-rkt is the main khana" means,
 what is missing for it, and how readers (many of them, in this process and in others) are to work, since that
 shapes the rest.
@@ -202,7 +205,7 @@ to fail. The test named is the one the step is done with.
 
 ## Done
 
-* **The store (`khana-rkt/store`) can share its file.** `Store::open_with(path, Sharing)`: `Exclusive` (as before),
+* **The store (`legacy/khana-rkt/store`) can share its file.** `Store::open_with(path, Sharing)`: `Exclusive` (as before),
   `SharedWriter` (redb's `SingleWriter`; every write durable, whatever the caller asked), `Reader` (read-only; a write
   is `KHS_READ_ONLY`; it does not make or repair a file). An open that another process's open rules out is
   `KHS_BUSY`. `replaced()` says when another file was put at the path. The C entry points are `khs_open_shared`,

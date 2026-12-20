@@ -4,5 +4,7 @@ cabal.project.local
 .drafts/
 khana-rs/target/
 sara/bridge/gen/
-sara/gen/
+# the carry's is kept: the library builds it by default
+sara/gen/*
+!sara/gen/SaraCarry*
 sara/bridge/build/

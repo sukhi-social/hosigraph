@@ -114,7 +114,7 @@ This is separate from the public ID migration. It does not convert old Ecto tabl
 
 `:dir`, `:schemas` (the views), `:khana` (`[jvm: jar]`, `[jvm: jar, java: path]`, `[dtlv: path]`, or
 `[racket: bundle]`: khana-rkt inside the BEAM's own process, with no JVM and no other process; it needs a libhosi
-built with khana-rkt in it and a bundle of khana-rkt/scripts/bundle-racket.sh, see hosigraph's guide, "In libhosi"),
+built with khana-rkt in it and a bundle of legacy/khana-rkt/scripts/bundle-racket.sh, see hosigraph's guide, "In libhosi"),
 `:open` (extra open options of hosigraph), `:timeout` (how long a write waits, default 15000),
 `:precheck_unique` (default `true`), `:join` (a second Repo over the same database), `:hosi` (the module
 that talks to hosigraph, default `Hosi`).

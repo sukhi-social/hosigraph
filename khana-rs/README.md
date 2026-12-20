@@ -1,16 +1,15 @@
 # khana-rs
 
-hosigraph's khana in Rust, on redb: a trial beside khana-rkt, **off by default**.
+hosigraph's khana in Rust, on redb. New, and what a plain build of hosigraph takes (cabal flag `khana-rust`, on).
 
-`librust_khana.so` has the same four C functions as khana-rkt's host (`khr_start`, `khr_call`, `khr_call_reply`,
-`khr_free`, see `src/ffi.rs`), so `KhanaRacket` talks to it unchanged, with no Racket in the program. The paths
-given in `RacketPaths` are not looked at.
+`librust_khana.a` is linked into the program. It has the same four C functions as khana-rkt's host (`khr_start`,
+`khr_call`, `khr_call_reply`, `khr_free`, see `src/ffi.rs`), so `KhanaRacket` talks to it unchanged, with no Racket
+in the program; `khanaRust` is that backend, with no paths to give.
 
 ```sh
-cargo build --release --manifest-path khana-rs/Cargo.toml
-cabal build -f khana-rust --extra-lib-dirs=$PWD/khana-rs/target/release hosigraph:test:spec
-LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt HOSIGRAPH_TEST_ONLY='[rkt]' \
-  "$(cabal list-bin -f khana-rust --extra-lib-dirs=$PWD/khana-rs/target/release hosigraph:test:spec)"
+scripts/khana-rs.sh            # cargo build --release, and extra-lib-dirs in cabal.project.local
+cabal build all
+HOSIGRAPH_TEST_ONLY='[rkt]' cabal test hosigraph:test:spec
 ```
 
 ## The query planner in sara (a trial)
@@ -144,7 +143,7 @@ answer, and a unique-constraint refusal must also read the same.
 
 ```sh
 python3 -I khana-rs/compare/edge.py > /tmp/edge     # its files are under /edge; compare.rkt moves them
-K=$PWD/khana-rkt/khana    # compiled: raco make, and the store built with cargo
+K=$PWD/legacy/khana-rkt/khana    # compiled: raco make, and the store built with cargo
 racket khana-rs/compare/compare.rkt $K /tmp/edge "racket $PWD/khana-rs/compare/serve-rkt.rkt $K" \
   $PWD/khana-rs/target/release/rust-khana
 ```

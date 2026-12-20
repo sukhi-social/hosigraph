@@ -426,7 +426,7 @@ What hosigraph does with it:
 
 ## Where "now" lives
 
-Most often the khana is a Datalevin database, and there are two ways to reach it. A third khana, khana-rkt, lives inside the process: [below](#khana-rkt-inside-the-process-khanaracket-experimental). (A third, `KhanaDtlv`, which ran `dtlv exec` and started a process for each operation, was removed; the numbers measured with it are kept in "Measurements", marked `dtlv exec` (removed). Use `KhanaDtlvRepl` with the same `dtlv` file; the files are the same, so nothing has to be migrated.)
+The khana can be a Datalevin database, and there are two ways to reach it. Two others live inside the process: khana-rs, in Rust, which a plain build links ([below](#khana-rs-inside-the-process-khanarust)), and khana-rkt ([below](#khana-rkt-inside-the-process-khanaracket-experimental)). (A third, `KhanaDtlv`, which ran `dtlv exec` and started a process for each operation, was removed; the numbers measured with it are kept in "Measurements", marked `dtlv exec` (removed). Use `KhanaDtlvRepl` with the same `dtlv` file; the files are the same, so nothing has to be migrated.)
 
 | | `KhanaDatalevinJvm java jar` (default) | `KhanaDtlvRepl path` |
 |---|---|---|
@@ -469,19 +469,31 @@ cfg = defaultConfig { hcKhanaBackend = KhanaDatalevinJvm "java" "/path/to/datale
 * The schema maps to the Datalevin schema (`:db/valueType`, `:db/cardinality`, `:db/unique`). `TAny` has no type. A typed attribute takes a value of that type exactly; in particular a bare string is not accepted for `TKeyword`, because Datalevin accepts it but indexes it incorrectly.
 * Your EDN Datalog goes to Datalevin as it is, and `pull` works in `queryCells`.
 
-### khana-rkt inside the process: `KhanaRacket` (experimental)
+### khana-rs inside the process: `khanaRust`
 
-A third khana needs no other process: **khana-rkt** (`khana-rkt/` in this repository; Datalog in Racket, its indexes in a redb file), linked into your program.
+New. **khana-rs** (`khana-rs/`; Rust, on redb) is linked into your program, so nothing else is started:
 
 ```haskell
-cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/hosigraph/khana-rkt") }
+cfg = defaultConfig { hcKhanaBackend = khanaRust }
+```
+
+Run `scripts/khana-rs.sh` before `cabal build`: it builds the library with cargo and tells cabal where it is.
+`khanaIsRust` is `False` in a build with `-f -khana-rust` or `-f khana-racket`. It does less than Datalevin:
+[what it does not do](../khana-rs/README.md#what-it-does-not-do). `defaultConfig` itself still names Datalevin.
+
+### khana-rkt inside the process: `KhanaRacket` (experimental)
+
+A third khana needs no other process: **khana-rkt** (`legacy/khana-rkt/` in this repository; Datalog in Racket, its indexes in a redb file), linked into your program.
+
+```haskell
+cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/hosigraph/legacy/khana-rkt") }
 ```
 
 * **Build.** It is behind the cabal flag `khana-racket`, off by default: `cabal build -f khana-racket --disable-shared`.
   It links Racket CS (`libracketcs.a`, with its headers), and also `liblz4`, `zlib` and `ncurses`. CI uses Racket 9.3, built from its source (below), on Linux: racket-lang.org's Linux builds have no `libracketcs.a`. Ubuntu's `racket` package has both, in `/usr/lib` and `/usr/include/racket`, and the flag looks there by default; it is 8.10 on Ubuntu 24.04, which CI tested until 0.3.0-rc.3 and no longer does.
   `--disable-shared` is needed because that `libracketcs.a` is not position-independent, so it cannot go into a shared library. A program built without the flag stops with `BackendMissing` at open, before it touches anything.
   * **No prebuilt position-independent Racket was found for Linux.** Racket's own Linux builds and Ubuntu's package have a static `libracketcs.a` only: Racket CS turns `--enable-shared` off.
-  * A Racket built from its source with `-fPIC` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` builds Racket 9.3 CS from `racket-minimal-9.3-src-builtpkgs.tgz` (checked against its SHA-256) with `CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix=PREFIX`, `make` and `make install`. With it, hosigraph builds with its shared library, and the `[rkt]` tests pass. The same Racket is what CI links into programs on Linux:
+  * A Racket built from its source with `-fPIC` goes into a shared library. `legacy/khana-rkt/scripts/build-pic-racket.sh PREFIX` builds Racket 9.3 CS from `racket-minimal-9.3-src-builtpkgs.tgz` (checked against its SHA-256) with `CFLAGS="-fPIC -O2" ./configure --enable-cs --prefix=PREFIX`, `make` and `make install`. With it, hosigraph builds with its shared library, and the `[rkt]` tests pass. The same Racket is what CI links into programs on Linux:
 
     ```sh
     cabal build -f khana-racket --extra-lib-dirs=PREFIX/lib --extra-include-dirs=PREFIX/include/racket ...
@@ -489,7 +501,7 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
     Then give `racketPathsIn PREFIX khanaRktDir`, so that the boot files are that Racket's own (they must match the library). The tests take `HOSIGRAPH_RACKET_PREFIX=PREFIX`.
 * **macOS and Windows** link racket-lang.org's Racket CS dynamically (9.3, as CI uses; on the machine's own architecture: an x86_64 Racket under Rosetta cannot load an arm64 store). `RACKET_HOME` is its top directory, the one with `collects` in it.
-  `khana-rkt/scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library the build links as `-lracketcs`:
+  `legacy/khana-rkt/scripts/racket-link-lib.sh RACKET_HOME OUT` puts in `OUT` a library the build links as `-lracketcs`:
   * on macOS, a copy of the library inside `lib/Racket.framework` that calls itself `@rpath/libracketcs.dylib`. The framework has only `Versions/<version>/`, so `-framework Racket` does not find it, and its library calls itself by a relative path, which dyld does not search;
   * on Windows, an import library for `lib/libracketcs_*.dll`, made from the `.def` Racket ships (GHC's linker does not link a DLL itself).
 
@@ -499,13 +511,13 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
   At run time, macOS finds the library through an rpath: add `--ghc-options=-optl-Wl,-rpath,OUT`. Windows finds the DLL on `PATH` (add `RACKET_HOME/lib`) or beside the program.
   Then give `racketPathsHome RACKET_HOME khanaRktDir`. It is in `IO`, because on macOS it looks for the boot files in the framework. The tests take `HOSIGRAPH_RACKET_HOME=RACKET_HOME`.
-  A path with spaces in it (`/Applications/Racket v9.3`, `C:\Program Files\Racket`) works from Haskell. For `make -C khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
+  A path with spaces in it (`/Applications/Racket v9.3`, `C:\Program Files\Racket`) works from Haskell. For `make -C legacy/khana-rkt/embed`, give a symlink or Windows' short name (`cygpath -m -s`).
   * On Windows, an open khana's file is locked (redb locks it), so it cannot be read or moved until it is closed. A closed khana lets go of its file at once: the snapshots it still holds are closed with it.
 * **arm64.** CI runs khana-rkt and the `[rkt]` tests on Linux arm64 (Racket 9.3 built from its source, as on x64) and on macOS arm64. Not on Windows arm64: racket-lang.org's arm64 Racket (8.14 and later) does not start on GitHub's Windows arm64 runner, and GHC has no Windows arm64 build, so `KhanaRacket` cannot be built there in any case.
-* **Before the first run**, khana-rkt's store is built (`cargo build --release` in `khana-rkt/store`) and its door is compiled (`raco make khana-rkt/khana/embed.rkt`).
+* **Before the first run**, khana-rkt's store is built (`cargo build --release` in `legacy/khana-rkt/store`) and its door is compiled (`raco make legacy/khana-rkt/khana/embed.rkt`).
   `racketPathsUnder` uses the paths of Ubuntu's package for Racket's own files; `racketPathsIn PREFIX` those of a Racket installed under a prefix. Give `RacketPaths` for another install. The door must be compiled by the same Racket version as the one linked in. `khana_host.c` must be compiled against the linked Racket's own `racketcs.h` (`racket_boot_arguments_t` is not the same in 8.10 and 9.3; against another version's, Racket does not boot: `malformed boot file`). The headers in `--extra-include-dirs` win over Ubuntu's in `/usr/include/racket`, which are used only when none are given. After moving to another Racket, build hosigraph again from clean (or in another `--builddir`): cabal does not see that Racket's headers changed.
 * **How it runs.**
-  * Racket is booted once for the process, on a thread of its own (`khana-rkt/embed/khana_host.c`). It can only be called from that thread.
+  * Racket is booted once for the process, on a thread of its own (`legacy/khana-rkt/embed/khana_host.c`). It can only be called from that thread.
   * A call from any Haskell thread is handed to that thread and waited for. Calls run one at a time, in the order they come: they are queued, and Racket's thread runs the queued ones one after another. It is a `safe` foreign call, so other Haskell threads keep running.
   * Waking a sleeping thread costs more than a light call (some 20 µs in a small VM). So between calls Racket's thread spins about 50 µs before it sleeps, and so does one waiting caller (one only, so that spinning callers do not take the cores the readers need).
   * **Queries and scans are read by reader places**, side by side and beside the writes. These are `query`, `queryMany`, `queryCells`, the pages and the datoms. Racket's thread only hands each one over, and the Haskell thread waits for the answer on its own. Each reader reads the newest commit at the moment it starts, so a read made after a write has returned sees that write.
@@ -513,8 +525,8 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
     * Point reads (an entity, a lookup, `highest`, a count) stay on Racket's thread. They take tens of microseconds there, which is less than the hand-over to a reader and back, about 150 µs.
   * While Racket waits for the next call, the thread is deactivated, so Racket's other places can collect garbage.
   * Racket CS collects garbage in every place at once. When the pool of readers grows, what is alive then (mostly code and modules, which live as long as the process) is moved into Chez Scheme's static generation, so a major collection no longer goes over it. That made a major collection with four readers about 45 ms shorter, and so the longest wait of a read too.
-  * Every operation that the Datalevin khana does with Clojure is one EDN request to `khana-rkt/khana/hosi.rkt`, and the answers have the same shapes.
-* **Files.** The khana is `khana-rkt/khana.redb`. It is not Datalevin's file, so switching to `KhanaRacket` makes the khana again from the events, as any other switch does.
+  * Every operation that the Datalevin khana does with Clojure is one EDN request to `legacy/khana-rkt/khana/hosi.rkt`, and the answers have the same shapes.
+* **Files.** The khana is `legacy/khana-rkt/khana.redb`. It is not Datalevin's file, so switching to `KhanaRacket` makes the khana again from the events, as any other switch does.
 * **Types.** Value types are checked as for Datalevin, before anything is sent (khana-rkt itself only checks refs and tuples). A unique value that another entity holds is refused with Datalevin's wording, so `WriteUniqueViolation` carries the attribute and the holder.
 * **Not yet.**
   * `fulltext` attributes are refused (`SchemaRefused`): khana-rkt's search is not Datalevin's.
@@ -524,7 +536,7 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
   ```sh
   cabal build -f khana-racket --disable-shared --enable-tests hosigraph:test:spec
-  HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
+  HOSIGRAPH_KHANA_RKT=$PWD/legacy/khana-rkt $(cabal list-bin -f khana-racket --disable-shared hosigraph:test:spec)
   ```
 
 * **Speed.** `hosigraph-bench-rkt-reads` (built with the flag) reads one world of 2000 entities from 1, 4 and 8 Haskell threads, with 0 and 4 readers. Below are the results with 8 threads, on a machine with 4 cores (Linux x86_64, `+RTS -N4`):
@@ -536,7 +548,7 @@ cfg = defaultConfig { hcKhanaBackend = KhanaRacket (racketPathsUnder "/path/to/h
 
   One query alone, from one thread, waits longer with readers: about 310 µs instead of 185 µs for the point read above, because of the hand-over. What readers add is room for several queries at once.
 
-  Short reads do not scale with cores. Garbage collection is not why: it was about 2% of the time (measured from a C host). Most of the time goes to handing each request over and back (copying it between places, and waking the threads that wait). `make -C khana-rkt/embed host-bench` measures the C host alone: from 8 threads, about 34,000 calls/s that do nothing, 23,000 entity reads/s, and 16,000 queries/s through 4 readers. The comparison with Datalevin has not been made yet.
+  Short reads do not scale with cores. Garbage collection is not why: it was about 2% of the time (measured from a C host). Most of the time goes to handing each request over and back (copying it between places, and waking the threads that wait). `make -C legacy/khana-rkt/embed host-bench` measures the C host alone: from 8 threads, about 34,000 calls/s that do nothing, 23,000 entity reads/s, and 16,000 queries/s through 4 readers. The comparison with Datalevin has not been made yet.
 
 #### In libhosi: a database with no other process
 
@@ -550,8 +562,8 @@ libhosi (the C ABI, `hosigraph-abi`) can carry khana-rkt inside it. Opened with 
 
 It takes three steps to build, and gives two directories to ship:
 
-1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 9.3's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
-2. **The Racket bundle**: `khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 22 MB on Linux: of Racket's collects, only the compiled modules khana-rkt loads, and the boot files compressed). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
+1. **A Racket CS built with `-fPIC`**, since its `libracketcs.a` goes into a shared library. `legacy/khana-rkt/scripts/build-pic-racket.sh PREFIX` downloads Racket 9.3's source and builds it under `PREFIX` (some minutes; it wants a C compiler and the headers of liblz4, zlib and ncurses).
+2. **The Racket bundle**: `legacy/khana-rkt/scripts/bundle-racket.sh PREFIX DIR`, after `cargo build --release` in `legacy/khana-rkt/store`. `DIR` holds that Racket's boot files and collects, and khana-rkt compiled by that same Racket, with its store (about 22 MB on Linux: of Racket's collects, only the compiled modules khana-rkt loads, and the boot files compressed). It has no absolute paths in it, so it can be moved anywhere. This `DIR` is what `:khana [:racket DIR]` names (and `racketPathsBundle DIR` from Haskell).
 3. **libhosi with the flag**:
 
    ```sh

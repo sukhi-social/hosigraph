@@ -46,6 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/khana-rs
+
       - uses: haskell-actions/setup@v2
         id: setup
         with:
@@ -86,6 +88,8 @@ jobs:
           - { part: "setu, abi", shard: "" }
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/khana-rs
 
       - uses: haskell-actions/setup@v2
         id: setup
@@ -153,6 +157,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/khana-rs
+
       - uses: haskell-actions/setup@v2
         id: setup
         with:
@@ -216,13 +222,13 @@ jobs:
       - uses: ./.github/actions/linux-racket
 
       - name: khana-rkt (its store, its door)
-        working-directory: khana-rkt
+        working-directory: legacy/khana-rkt
         run: |
           cargo build --release --manifest-path store/Cargo.toml
           raco make khana/embed.rkt khana/embed-reader.rkt
 
       - name: Racket on a thread of its own, called from 8 threads
-        run: make -C khana-rkt/embed host-test
+        run: make -C legacy/khana-rkt/embed host-test
 
       - name: Build
         run: |
@@ -232,7 +238,7 @@ jobs:
 
       - name: Test
         env:
-          HOSIGRAPH_KHANA_RKT: ${{ github.workspace }}/khana-rkt
+          HOSIGRAPH_KHANA_RKT: ${{ github.workspace }}/legacy/khana-rkt
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: |
           export HOSIGRAPH_RACKET_PREFIX=$RACKET_PREFIX
@@ -241,7 +247,7 @@ jobs:
 
   # The same on other machines: Linux on arm64 (Racket built from its source, as above), macOS on arm64 and Windows on x64, with
   # racket-lang.org's Racket linked dynamically (its framework's library on macOS, its DLL through an import library
-  # on Windows: khana-rkt/scripts/racket-link-lib.sh).  Windows has not been seen green often, so that leg may fail
+  # on Windows: legacy/khana-rkt/scripts/racket-link-lib.sh).  Windows has not been seen green often, so that leg may fail
   # without turning the run red; take `experimental` out once it is steady.  Not Windows on arm64: GHC has no build
   # for it (an x64 GHC under emulation makes x64 programs, which cannot load an arm64 Racket); khana-rkt.yml tries
   # khana-rkt itself and its C host there.
@@ -307,7 +313,7 @@ jobs:
           ls "$home/lib"
 
       - name: khana-rkt (its store, its door)
-        working-directory: khana-rkt
+        working-directory: legacy/khana-rkt
         run: |
           cargo build --release --manifest-path store/Cargo.toml
           raco make khana/embed.rkt khana/embed-reader.rkt
@@ -320,7 +326,7 @@ jobs:
             flags+=(--extra-include-dirs="$RACKET_PREFIX/include/racket" --extra-lib-dirs="$RACKET_PREFIX/lib")
           else
             flags+=(--extra-include-dirs="$RACKET_HOME/include")
-            khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
+            legacy/khana-rkt/scripts/racket-link-lib.sh "$RACKET_HOME" "$RUNNER_TEMP/racket-lib"
           fi
           if [ "$RUNNER_OS" = macOS ]; then
             flags+=(--extra-lib-dirs="$RUNNER_TEMP/racket-lib" --ghc-options="-optl-Wl,-rpath,$RUNNER_TEMP/racket-lib")
@@ -334,7 +340,7 @@ jobs:
         env:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: |
-          export HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          export HOSIGRAPH_KHANA_RKT=$PWD/legacy/khana-rkt
           [ -n "${RACKET_HOME:-}" ] && export HOSIGRAPH_RACKET_HOME=$RACKET_HOME       # macOS, Windows
           [ -n "${RACKET_PREFIX:-}" ] && export HOSIGRAPH_RACKET_PREFIX=$RACKET_PREFIX   # Linux
           if [ "$RUNNER_OS" = Windows ]; then
@@ -346,7 +352,7 @@ jobs:
 
   # libhosi with khana-rkt inside it: no other process at all.  A Racket CS built from its source with
   # -fPIC (Ubuntu's libracketcs.a cannot go into a shared library), kept in the cache once built; khana-rkt
-  # bundled with it (khana-rkt/scripts/bundle-racket.sh); libhosi built with the flag khana-racket and gathered
+  # bundled with it (legacy/khana-rkt/scripts/bundle-racket.sh); libhosi built with the flag khana-racket and gathered
   # with what it needs (bundle-libhosi.sh); both moved elsewhere and driven through ctypes,
   # then from Elixir: ecto_hosi's tests on them, inside the BEAM.
   rkt-abi:
@@ -377,8 +383,8 @@ jobs:
 
       - name: khana-rkt's store, and the Racket bundle
         run: |
-          cargo build --release --manifest-path khana-rkt/store/Cargo.toml
-          khana-rkt/scripts/bundle-racket.sh ~/pic-racket "$RUNNER_TEMP/ship/racket"
+          cargo build --release --manifest-path legacy/khana-rkt/store/Cargo.toml
+          legacy/khana-rkt/scripts/bundle-racket.sh ~/pic-racket "$RUNNER_TEMP/ship/racket"
 
       - name: libhosi, with khana-rkt
         run: |
@@ -393,9 +399,9 @@ jobs:
           mv "$RUNNER_TEMP/ship" "$RUNNER_TEMP/moved"
           # what the bundles were made from is hidden, so that a path into it would fail here
           mv ~/pic-racket ~/pic-racket.hidden
-          mv khana-rkt/store/target khana-rkt/store/target.hidden
-          mv khana-rkt/khana khana-rkt/khana.hidden
-          trap 'mv ~/pic-racket.hidden ~/pic-racket; mv khana-rkt/store/target.hidden khana-rkt/store/target; mv khana-rkt/khana.hidden khana-rkt/khana' EXIT
+          mv legacy/khana-rkt/store/target legacy/khana-rkt/store/target.hidden
+          mv legacy/khana-rkt/khana legacy/khana-rkt/khana.hidden
+          trap 'mv ~/pic-racket.hidden ~/pic-racket; mv legacy/khana-rkt/store/target.hidden legacy/khana-rkt/store/target; mv legacy/khana-rkt/khana.hidden legacy/khana-rkt/khana' EXIT
           python3 -I hosigraph-abi/test/abi_racket.py "$RUNNER_TEMP/moved/lib/libhosi.so" "$RUNNER_TEMP/moved/racket"
 
       - uses: erlef/setup-beam@v1
@@ -426,6 +432,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/khana-rs
 
       - uses: haskell-actions/setup@v2
         id: setup
@@ -471,6 +479,8 @@ jobs:
         partition: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/khana-rs
 
       - uses: haskell-actions/setup@v2
         id: setup

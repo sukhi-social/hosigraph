@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - "khana-rs/**"
-      - "khana-rkt/**"
+      - "legacy/khana-rkt/**"
       - "src/**"
       - "takka/**"
       - "test/**"
@@ -18,7 +18,7 @@ on:
       - main
     paths:
       - "khana-rs/**"
-      - "khana-rkt/**"
+      - "legacy/khana-rkt/**"
       - "src/**"
       - "takka/**"
       - "test/**"
@@ -71,7 +71,7 @@ jobs:
         env:
           HOSIGRAPH_TEST_ONLY: "[rkt]"
         run: |
-          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/legacy/khana-rkt
           flags=(-f khana-rust --extra-lib-dirs="$LD_LIBRARY_PATH")
           cabal update
           cabal build "${flags[@]}" --enable-tests hosigraph:test:spec
@@ -81,10 +81,10 @@ jobs:
 
       - name: The same answers as khana-rkt
         run: |
-          cargo build --release --manifest-path khana-rkt/store/Cargo.toml
-          (cd khana-rkt && raco make khana/embed.rkt khana/embed-reader.rkt)
+          cargo build --release --manifest-path legacy/khana-rkt/store/Cargo.toml
+          (cd legacy/khana-rkt && raco make khana/embed.rkt khana/embed-reader.rkt)
           python3 -I khana-rs/compare/edge.py > "$RUNNER_TEMP/edge"
-          K=$PWD/khana-rkt/khana
+          K=$PWD/legacy/khana-rkt/khana
           A="racket $PWD/khana-rs/compare/serve-rkt.rkt $K"
           B=$PWD/khana-rs/target/release/rust-khana
           racket khana-rs/compare/compare.rkt "$K" "$RUNNER_TEMP/edge" "$A" "$B"

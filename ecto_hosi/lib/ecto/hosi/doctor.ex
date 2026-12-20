@@ -140,7 +140,7 @@ defmodule Ecto.Hosi.Doctor do
     end
   end
 
-  # what khana-rkt's bundle must hold (khana-rkt/scripts/bundle-racket.sh); whether libhosi has Racket
+  # what khana-rkt's bundle must hold (legacy/khana-rkt/scripts/bundle-racket.sh); whether libhosi has Racket
   # in it is only known when it opens (:backend-missing)
   defp racket(bundle) do
     wanted = ["boot/petite.boot", "boot/scheme.boot", "boot/racket.boot", "collects", "khana-rkt/khana/embed.rkt"]
@@ -154,7 +154,7 @@ defmodule Ecto.Hosi.Doctor do
 
       missing ->
         {:fail, "Racket bundle",
-         "#{inspect(bundle)} has no #{Enum.join(missing, ", ")}: make it with khana-rkt/scripts/bundle-racket.sh"}
+         "#{inspect(bundle)} has no #{Enum.join(missing, ", ")}: make it with legacy/khana-rkt/scripts/bundle-racket.sh"}
     end
   end
 

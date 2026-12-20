@@ -4,9 +4,9 @@
 -- Module      : Hosigraph.Internal.Khana.Racket
 -- Description : A khana kept by khana-rkt (Racket, on redb), inside this process.
 --
--- khana-rkt (@khana-rkt/@ in this repository) is a Datalog engine in Racket that keeps its indexes in a redb
+-- khana-rkt (@legacy/khana-rkt/@ in this repository) is a Datalog engine in Racket that keeps its indexes in a redb
 -- file.  Racket CS is linked into the program (@libracketcs@) and booted once, on a thread of its own
--- (@khana-rkt/embed/khana_host.c@): Racket is called only from the thread that booted it, and that thread waits
+-- (@legacy/khana-rkt/embed/khana_host.c@): Racket is called only from the thread that booted it, and that thread waits
 -- for calls deactivated, so that Racket's other places can collect garbage meanwhile.  A call from any Haskell
 -- thread is handed to it and waited for (a @safe@ foreign call, so the other Haskell threads go on).
 --
@@ -21,7 +21,7 @@
 -- It is built only with the cabal flag @khana-racket@ (which links @libracketcs@); without it, opening one
 -- says so.
 module Hosigraph.Internal.Khana.Racket
-  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, RacketError(..), racketAvailable
+  ( RacketPaths(..), defaultReaders, racketPathsUnder, racketPathsIn, racketPathsHome, racketPathsBundle, RacketError(..), racketAvailable, khanaIsRust
   , startRacket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
@@ -59,6 +59,15 @@ import           Takka.Types
 import           Hosigraph.Internal.Event (HosiError(SchemaRefused))
 import           Hosigraph.Internal.Khana.Dtlv (DtlvOp(..), ednStr, ednKw, ednVal, shapeRows, pulled, wrongType, legacyCoercion)
 
+-- | Whether the in-process khana this was built with is the Rust one (khana-rs, the cabal flag @khana-rust@, on by
+-- default) and not khana-rkt: it needs no paths.
+khanaIsRust :: Bool
+#ifdef KHANA_RUST
+khanaIsRust = True
+#else
+khanaIsRust = False
+#endif
+
 -- | Where Racket's own files are, and khana-rkt's door.
 data RacketPaths = RacketPaths
   { rpBootDir     :: FilePath   -- ^ @petite.boot@, @scheme.boot@, @racket.boot@
@@ -94,7 +103,7 @@ racketPathsHome home khanaRkt = case os of
   "darwin"  -> do
     let versions = home </> "lib" </> "Racket.framework" </> "Versions"
     -- the first version, in name order, that has both its library and its boot files: as
-    -- khana-rkt/scripts/racket-link-lib.sh picks the library, so the boot files are that library's own
+    -- legacy/khana-rkt/scripts/racket-link-lib.sh picks the library, so the boot files are that library's own
     vs <- sort <$> (listDirectory versions `catch` \(_ :: IOException) -> pure [])
     let complete v = do
           lib <- doesFileExist (versions </> v </> "Racket")
@@ -108,7 +117,7 @@ racketPathsHome home khanaRkt = case os of
   _         -> pure (racketPathsIn home khanaRkt)
   where at boot = RacketPaths boot (home </> "collects") (home </> "etc") (khanaRkt </> "khana" </> "embed.rkt") defaultReaders
 
--- | A bundle made by @khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
+-- | A bundle made by @legacy/khana-rkt/scripts/bundle-racket.sh@: Racket's boot files, its collects (compiled) and
 -- khana-rkt (compiled, with its store) in one directory that can be moved anywhere.
 --
 -- > dir/boot/{petite,scheme,racket}.boot   dir/collects/   dir/etc/config.rktd

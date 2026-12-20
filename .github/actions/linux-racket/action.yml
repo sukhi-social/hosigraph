@@ -1,6 +1,6 @@
 # Racket CS on Linux (x64 or arm64), with libracketcs.a and its headers, for khana-rkt and KhanaRacket.
 #
-# Built from its source with -fPIC (khana-rkt/scripts/build-pic-racket.sh), and kept in the cache once built.
+# Built from its source with -fPIC (legacy/khana-rkt/scripts/build-pic-racket.sh), and kept in the cache once built.
 # racket-lang.org's Linux builds have no libracketcs.a (their boot files are inside bin/racket), and Ubuntu's
 # package is 8.10.  A -fPIC library links into a program as well as into a shared library.
 #
@@ -39,12 +39,12 @@ runs:
       id: cache
       with:
         path: ${{ steps.where.outputs.prefix }}
-        key: pic-racket-${{ inputs.version }}-pkgs1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('khana-rkt/scripts/build-pic-racket.sh') }}
+        key: pic-racket-${{ inputs.version }}-pkgs1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('legacy/khana-rkt/scripts/build-pic-racket.sh') }}
     - name: Racket CS ${{ inputs.version }}, built with -fPIC
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        khana-rkt/scripts/build-pic-racket.sh "${{ steps.where.outputs.prefix }}" "${{ inputs.version }}"
+        legacy/khana-rkt/scripts/build-pic-racket.sh "${{ steps.where.outputs.prefix }}" "${{ inputs.version }}"
         # Minimal Racket has no `raco make` and no rackunit, which khana-rkt's build and tests use
         "${{ steps.where.outputs.prefix }}/bin/raco" pkg install --auto --batch --installation --no-docs compiler-lib rackunit-lib
     - shell: bash

@@ -82,7 +82,8 @@ jobs:
       - name: Build libhosi
         run: |
           cabal update
-          cabal build hosigraph-abi:flib:hosi
+          # what is released is built as it was before the Rust khana and the sara rules became the defaults
+          cabal build --constraint="hosigraph -khana-rust" --constraint="hosigraph -sara-rules" hosigraph-abi:flib:hosi
 
       - name: Gather libhosi and what it needs
         run: |

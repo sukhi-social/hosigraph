@@ -56,8 +56,8 @@ The C++ interop in jank is the interesting part for hosigraph: a khana in the sa
 
 ## A khana of hosigraph's own, in Racket
 
-[khana-rkt/](../khana-rkt/README.md) is a Datalog engine written for the khana's daily work. It was inspired by [Datalevin](https://github.com/datalevin/datalevin), a project we love: do take a look at it.
-It is in Racket, which embeds in a C (so a Haskell) process through `libracketcs`; `khana-rkt/embed/` does that from C, 56 to 74 µs a query (two runs).
+[khana-rkt/](../legacy/khana-rkt/README.md) is a Datalog engine written for the khana's daily work. It was inspired by [Datalevin](https://github.com/datalevin/datalevin), a project we love: do take a look at it.
+It is in Racket, which embeds in a C (so a Haskell) process through `libracketcs`; `legacy/khana-rkt/embed/` does that from C, 56 to 74 µs a query (two runs).
 It speaks the Datomic-style query language hosigraph's hosts already write, gives new entities UUIDv7 ids, and carries vocabularies for ActivityPub and Matrix (schema, rules, JSON in).
 It is tuned for the fixed shapes an SNS asks all day (a timeline, the next page, a lookup by IRI).
 It is wired into hosigraph now, as an experimental khana inside the process (`KhanaRacket`; and inside libhosi with `:khana [:racket DIR]`): the guide's "khana-rkt inside the process" says how, and what it does not do yet (`fulltext`). The plan to make it the main khana is [khana-rkt-main.md](khana-rkt-main.md).

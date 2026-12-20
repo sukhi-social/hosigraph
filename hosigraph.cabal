@@ -17,7 +17,9 @@ extra-doc-files:
   CHANGELOG.md
 extra-source-files:
   README.md
-  khana-rkt/embed/khana_host.h
+  legacy/khana-rkt/embed/khana_host.h
+  sara/gen/SaraCarry_sara.h
+  sara/gen/SaraCarry_sara.c
   docs/*.md
   test/fixtures/world-0.1.0/expected.txt
   test/fixtures/world-0.1.0/events/manifest
@@ -39,27 +41,28 @@ common shared
   ghc-options:      -Wall -Wno-name-shadowing -O2
 
 -- khana-rkt (Racket, on redb) as a khana inside the process: links Racket CS (libracketcs) and khana-rkt's
--- host (khana-rkt/embed/khana_host.c).  Off by default.  It wants Racket CS's headers and libracketcs.a
+-- host (legacy/khana-rkt/embed/khana_host.c).  Off by default.  It wants Racket CS's headers and libracketcs.a
 -- (Ubuntu's racket package has them in /usr/include/racket and /usr/lib; on macOS and Windows, racket-lang.org's
 -- Racket, linked dynamically: see below), and khana-rkt's store built
--- (cargo build --release in khana-rkt/store).  See docs/guide.md, "khana-rkt inside the process".
+-- (cargo build --release in legacy/khana-rkt/store).  See docs/guide.md, "khana-rkt inside the process".
 flag khana-racket
   description: Link khana-rkt (Racket CS) as an in-process khana (KhanaRacket)
   default:     False
   manual:      True
 
--- The Rust khana (rust-khana) behind the same four C functions as khana_host.c: KhanaRacket then talks to it,
--- with no Racket in the program.  --extra-lib-dirs names the directory of librust_khana.so.
+-- The Rust khana (khana-rs) behind the same four C functions as khana_host.c: KhanaRacket then talks to it, with
+-- no Racket in the program.  Build it first (cargo build --release --manifest-path khana-rs/Cargo.toml) and give
+-- --extra-lib-dirs the directory of librust_khana.a.  The flag khana-racket takes its place.
 flag khana-rust
-  description: Link the Rust khana in place of khana-rkt (for KhanaRacket)
-  default:     False
+  description: Link the Rust khana (khana-rs, built with cargo) as the in-process khana (KhanaRacket)
+  default:     True
   manual:      True
 
 -- The carry's rule (Hosigraph.Internal.Fold.carryEvents) from sara/hosi/impl/carry.sara instead of Haskell.
--- sara/generate.sh first writes sara/gen/.
+-- sara/gen/SaraCarry* is what sara/generate.sh wrote from it, kept in the repository so that a build needs no sara.
 flag sara-rules
   description: Decide the carry with the sara rules (sara/gen, made by sara/generate.sh)
-  default:     False
+  default:     True
   manual:      True
 
 library
@@ -120,18 +123,20 @@ library
     other-modules:   SaraCarry
     c-sources:       sara/gen/SaraCarry_sara.c
     cc-options:      -std=c2x -O2
-  if flag(khana-rust)
+  if flag(khana-rust) && !flag(khana-racket)
     cpp-options:     -DKHANA_RACKET -DKHANA_RUST
     extra-libraries: rust_khana
+    if os(linux)
+      extra-libraries: gcc_s m dl pthread
   elif flag(khana-racket)
     cpp-options:     -DKHANA_RACKET
-    c-sources:       khana-rkt/embed/khana_host.c
+    c-sources:       legacy/khana-rkt/embed/khana_host.c
     -- Racket CS's headers and libracketcs.a: Ubuntu's package puts them in /usr/include/racket (khana_host.c falls
     -- back to <racket/racketcs.h>) and /usr/lib (on the linker's path).  Another Racket (one built from its source, as
     -- CI uses): --extra-include-dirs=PREFIX/include/racket and --extra-lib-dirs=PREFIX/lib, which win over Ubuntu's.
-    include-dirs:    khana-rkt/embed
+    include-dirs:    legacy/khana-rkt/embed
     if os(darwin) || os(windows)
-      -- racket-lang.org's Racket, linked dynamically as -lracketcs: khana-rkt/scripts/racket-link-lib.sh makes that
+      -- racket-lang.org's Racket, linked dynamically as -lracketcs: legacy/khana-rkt/scripts/racket-link-lib.sh makes that
       -- library in a directory OUT (a copy of the framework's library on macOS, an import library for the DLL on
       -- Windows); --extra-lib-dirs=OUT, and --extra-include-dirs=RACKET_HOME/include.  At run time macOS finds it
       -- through an rpath (--ghc-options=-optl-Wl,-rpath,OUT), Windows on PATH or beside the program.

@@ -30,7 +30,8 @@ fi
 ghc --version; cabal --version; erl -noshell -eval 'io:format("OTP ~s, NIF ~s~n", [erlang:system_info(otp_release), erlang:system_info(nif_version)]), halt().'
 
 cabal update
-cabal build hosigraph-abi:flib:hosi
+# what is released is built as it was before the Rust khana and the sara rules became the defaults
+cabal build --constraint="hosigraph -khana-rust" --constraint="hosigraph -sara-rules" hosigraph-abi:flib:hosi
 
 lib=$(find dist-newstyle -type f -name 'libhosi.so*' | head -n 1)
 echo "library: $lib"
