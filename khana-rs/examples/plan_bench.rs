@@ -72,10 +72,11 @@ fn main() {
         for planner in planners.into_iter().take(if cfg!(feature = "leapfrog") { 6 } else { 5 }) {
             std::env::set_var("RUST_KHANA_PLAN", planner);
             if planner == "learn" {
-                // the two trial runs, one under each planner
+                // the first twenty runs: each planner once, then what `choose` makes of them
                 let before = rust_khana::visited();
-                op(&request);
-                op(&request);
+                for _ in 0..20 {
+                    op(&request);
+                }
                 println!("{label:<24} {:>8} {:>10}", "trials", rust_khana::visited() - before);
             }
             let (before, start) = (rust_khana::visited(), Instant::now());

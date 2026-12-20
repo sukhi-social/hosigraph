@@ -221,23 +221,50 @@ planRank cs := _ -> bound |-> cs -> numberedC 1 -> all |-> all -> roots bound al
   else -> best.3
 };
 
-(* learning: which of the two planners runs a query next, from what each read before.
-   In: (runs so far | times 0 ran | times 1 ran | rows 0 reads | rows 1 reads); 0 is greedy, 1 is best.
-   Greedy first, then best once; after that the one that read less (greedy when equal), and every 64th run the
-   other one again, as the data may have changed. *)
-winner : (Int | Int) => Int;
-winner := _ -> (a | b) |-> { (b < a)? -> 1 ; else -> 0 };
+(* learning: which planner runs a query next, by UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT
+   (Kocsis and Szepesvari 2006) uses at each node of its tree; here the tree is one node, the planners its arms.
+   In: (runs so far | for each planner (times it ran | index entries it reads)).  A planner not yet run goes first,
+   in the order given.  After that the greatest score, in thousandths: the least reads of any planner over this
+   one's (1000 for the least), and half of sqrt(log2 runs / times ran) for what has been tried little. *)
+ilog2 : Int => Int;
+rec ilog2 := _ -> n |-> { (n > 1)? -> 1 + ((n / 2) -> ilog2) ; else -> 0 };
 
-choose : (Int | Int | Int | Int | Int) => Int;
-choose := _ -> (runs | n0 | n1 | r0 | r1) |-> {
-  (n0 = 0)? -> 0 ;
-  else -> {
-    (n1 = 0)? -> 1 ;
-    else -> {
-      ((runs mod 64) = 0)? -> 1 - ((r0 | r1) -> winner) ;
-      else -> (r0 | r1) -> winner
-    }
-  }
+(* the root of n, rounded down, by Newton from a guess that is not below it *)
+root : Int => Int => Int;
+rec root n := _ -> g |-> ((g + (n / g)) / 2) -> h |-> { (h < g)? -> h -> root n ; else -> g };
+
+(* the first planner that has not run, from place i; -1 when all have *)
+untried : Int => (Int | Int)* => Int;
+rec untried i := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = 0)? -> i ; else -> t -> untried (i + 1) } ;
+  Down |-> 0 - 1
+};
+
+least : (Int | Int)* => Int => Int;
+rec least arms := _ -> m |-> arms -> (:)? -> {
+  Up(h | t) |-> { (h.2 < m)? -> h.2 -> least t ; else -> m -> least t } ;
+  Down |-> m
+};
+
+score : Int => Int => (Int | Int) => Int;
+score low log := _ -> (n | reads) |->
+  (250000 * log) / n -> under |->
+  (((low + 1) * 1000) / (reads + 1)) + (under -> root under);
+
+(* (place | score) of the greatest, the first of those that are equal *)
+top : Int => Int => Int => (Int | Int)* => (Int | Int) => (Int | Int);
+rec top low log i arms := _ -> best |-> arms -> (:)? -> {
+  Up(h | t) |-> (h -> score low log) -> s |-> {
+    (s > best.2)? -> (i | s) -> top low log (i + 1) t ;
+    else -> best -> top low log (i + 1) t
+  } ;
+  Down |-> best
+};
+
+choose : (Int | (Int | Int)*) => Int;
+choose := _ -> (runs | arms) |-> (arms -> untried 0) -> first |-> {
+  (first < 0)? -> ((0 | 0 - 1) -> top (1000000000000 -> least arms) (runs -> ilog2) 0 arms) -> best |-> best.1 ;
+  else -> first
 };
 
 export planGreedy, planBest, planRank, choose;

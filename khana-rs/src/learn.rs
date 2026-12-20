@@ -7,14 +7,22 @@ use std::sync::{Mutex, MutexGuard};
 /// More queries than this and everything is forgotten.
 const QUERIES: usize = 1_000;
 
+/// greedy, best, rank, and leapfrog when it is built: the planners in the order they are first tried.
+#[cfg(feature = "leapfrog")]
+pub const LEAPFROG: usize = 3;
+const ARMS: usize = if cfg!(feature = "leapfrog") { 4 } else { 3 };
+
+/// More than this is all the same to the choice (it keeps the arithmetic in an i64).
+const MOST: i64 = 1_000_000_000_000;
+
 #[derive(Default)]
 struct Query {
     runs: i64,
-    ran: [i64; 2],
+    ran: [i64; ARMS],
     /// index entries read, an average that leans to the last runs
-    reads: [i64; 2],
+    reads: [i64; ARMS],
     /// the orders each planner gave, by the shape of what was to be ordered: they are not made again
-    orders: [HashMap<String, Vec<usize>>; 2],
+    orders: [HashMap<String, Vec<usize>>; ARMS],
 }
 
 #[derive(Default)]
@@ -33,8 +41,9 @@ impl Learned {
         }
         let q = all.entry(text.to_string()).or_default();
         q.runs += 1;
-        let arm = crate::sara_plan::choose(q.runs, q.ran, q.reads)?;
-        // the other one is tried again: its orders are made from what the data is now
+        let arms: Vec<(i64, i64)> = q.ran.into_iter().zip(q.reads).collect();
+        let arm = crate::sara_plan::choose(q.runs, &arms)?;
+        // now and then the orders are made again, from what the data is now
         if q.runs % 64 == 0 {
             q.orders = Default::default();
         }
@@ -53,7 +62,7 @@ impl Learned {
 
     pub fn finish(&self, text: &str, arm: usize, reads: u64) {
         if let Some(q) = self.queries().get_mut(text) {
-            let reads = i64::try_from(reads).unwrap_or(i64::MAX / 4).min(i64::MAX / 4);
+            let reads = i64::try_from(reads).unwrap_or(MOST).min(MOST);
             q.reads[arm] = if q.ran[arm] == 0 { reads } else { (q.reads[arm] * 3 + reads) / 4 };
             q.ran[arm] += 1;
         }

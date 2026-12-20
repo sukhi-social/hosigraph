@@ -23,7 +23,7 @@ order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA
 | unset, `greedy` | as without the feature: the cheapest clause that can run, each time |
 | `best` | every order of up to 8 clauses, by estimated rows (more clauses: greedy) |
 | `rank` | IKKBZ: clauses sorted by rank along the tree of shared variables (below) |
-| `learn` | tries `greedy` and `best` on a query and keeps the one that read less (below) |
+| `learn` | tries the planners on a query and mostly uses the one that reads least (below) |
 | `rust` | the Rust greedy planner |
 
 `cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
@@ -40,19 +40,24 @@ read, on 2026-12-20 (made-up data, the last two chosen to show where each planne
 and counting for the estimate costs more time than a small query does (1.5 to 7 ms against 0.3 ms). So `greedy`
 stays the default.
 
-`learn` runs a query greedy the first time and `best` the second, then uses whichever looked at fewer index
-entries (every 64th run the other one again, as the data may have changed; `choose` in plan.sara). The orders are
-remembered, so they are not made again. In the table above it ends at the smaller number every time, after paying
-the larger one once. It is kept in memory only, and by query text: inputs that would want different orders share
-one.
+`learn` runs a query once each under `greedy`, `best`, `rank` and (with its feature) `leapfrog`, and then picks by
+UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT uses at each node of its tree; here the tree is one node
+and the planners are its arms (`choose` in plan.sara). The score is the least reads of any planner over this one's,
+plus half of `sqrt(log2 runs / times run)`: the one that reads least is used nearly always, a close one often, a
+far one now and then. The orders are remembered, and made again every 64th run. It is kept in memory only, and by
+query text: inputs that would want different orders share one. It counts index entries, not time: a seek of
+`leapfrog` takes several times as long as a row of a scan.
+
+In the bench, with both features, it ends at the smallest of the reads on all eight queries, among them 128 where
+greedy reads 20015 and 948 099 where greedy reads 16 840 000. The first runs pay for the trying.
 
 `rank` is IKKBZ (Ibaraki and Kameda 1984; Krishnamurthy, Boral and Zaniolo 1986). Running a then b costs
 `cost a + rows a * cost b`, so of two neighbours the one with the smaller `(rows - 1) / cost` goes first. The
 clauses are laid out as a tree from each root, and each tree is made into one chain in that order. It does not try
 orders one by one, so it has no limit of 8 clauses. Its order is the best one only when the query is tree-shaped
-and the estimates are right; a query it cannot lay out goes to `greedy`. It reads what `best` reads where the
-estimates are the trouble, and takes about as long, as the time goes into counting for them. `learn` does not try
-it.
+and the estimates are right; a query it cannot lay out goes to `greedy`. On the last two rows above it reads
+what `best` reads, as the estimates are the trouble there, and it takes about as long, as the time goes into
+counting for them.
 
 ## Leapfrog Triejoin (a trial)
 
@@ -60,7 +65,7 @@ With the cargo feature `leapfrog`, `RUST_KHANA_PLAN=leapfrog` joins a query one 
 clause at a time (Veldhuizen 2014): each pattern that names the variable gives its values sorted, and they are
 intersected by seeking past one another. It takes patterns with a written attribute, comparisons and collection
 inputs; `not`, `or-join`, a variable attribute and the ordered read for `:limit` go the ordinary way. It is
-written in Rust; only the fallback uses the sara planner.
+written in Rust; the sara planner orders only what falls back and, while learning, decides when it runs.
 
 It needs a third index, `aev` (attribute, entity, value): every write keeps it too, and it is made again from
 `ave` each time a file is opened, as a build without the feature does not keep it.

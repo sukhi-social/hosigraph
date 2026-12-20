@@ -466,10 +466,11 @@ impl Db<'_> {
         if let Some(order) = t.learned.order(t.text, t.arm, &shape) {
             return Ok(order);
         }
-        let order = if t.arm == 1 && clauses.len() <= 8 {
-            self.by_sara(clauses, bound, How::Best)?
-        } else {
-            self.greedy(clauses, bound.clone())?
+        // leapfrog's arm is here only for a query it does not take, which greedy runs
+        let order = match t.arm {
+            1 if clauses.len() <= 8 => self.by_sara(clauses, bound, How::Best)?,
+            2 => self.by_sara(clauses, bound, How::Rank)?,
+            _ => self.greedy(clauses, bound.clone())?,
         };
         t.learned.keep(t.text, t.arm, shape, &order);
         Ok(order)
@@ -1030,6 +1031,16 @@ fn sections(q: &Value) -> Result<BTreeMap<String, Vec<Value>>, String> {
     Ok(out)
 }
 
+/// Whether this run is joined by leapfrog: asked for, or its turn while learning.
+#[cfg(feature = "leapfrog")]
+fn joins(_db: &Db) -> bool {
+    #[cfg(feature = "sara-plan")]
+    if let Some(t) = &_db.trial {
+        return t.arm == crate::learn::LEAPFROG;
+    }
+    std::env::var("RUST_KHANA_PLAN").as_deref() == Ok("leapfrog")
+}
+
 pub fn query(
     schema: &Schema,
     eav: &Eav,
@@ -1143,7 +1154,7 @@ pub fn query(
         };
         #[cfg(feature = "leapfrog")]
         let early = match early {
-            None if std::env::var("RUST_KHANA_PLAN").as_deref() == Ok("leapfrog") => {
+            None if joins(&db) => {
                 let joined = db.leapfrog(aev, &clauses, &mut env, &find)?;
                 if std::env::var_os("RUST_KHANA_TRACE").is_some() {
                     eprintln!("leapfrog: {}", if joined.is_some() { "joined" } else { "not this query" });

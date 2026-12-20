@@ -32,10 +32,15 @@ fn ints(vs: &[i64], out: &mut Vec<i64>) {
     vs.iter().for_each(|&v| int(v, out));
 }
 
-/// Which planner runs a query next (0 greedy, 1 best): plan.sara's `choose`.
-pub fn choose(runs: i64, ran: [i64; 2], reads: [i64; 2]) -> Result<usize, String> {
+/// Which planner runs a query next, from what each has run and read: plan.sara's `choose`.
+pub fn choose(runs: i64, arms: &[(i64, i64)]) -> Result<usize, String> {
     let mut wire = Vec::new();
-    [runs, ran[0], ran[1], reads[0], reads[1]].into_iter().for_each(|v| int(v, &mut wire));
+    int(runs, &mut wire);
+    wire.push(arms.len() as i64);
+    for &(ran, reads) in arms {
+        int(ran, &mut wire);
+        int(reads, &mut wire);
+    }
     let answer = call(SaraPlan_choose, &wire)?;
     answer.get(1).map(|&v| v as usize).ok_or_else(|| "the sara planner: an empty answer".into())
 }
