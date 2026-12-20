@@ -15,6 +15,10 @@ use crate::query;
 
 const EAV: TableDefinition<&[u8], &str> = TableDefinition::new("eav");
 const AVE: TableDefinition<&[u8], &str> = TableDefinition::new("ave");
+/// attribute · 00 · e · value, only for `leapfrog`: made again from `ave` at open, as a build without it does not
+/// keep it
+#[cfg(feature = "leapfrog")]
+const AEV: TableDefinition<&[u8], &str> = TableDefinition::new("aev");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 fn fail<E: std::fmt::Display>(e: E) -> String {
@@ -133,7 +137,7 @@ fn value_bytes(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
-fn eid(e: i64) -> [u8; 8] {
+pub fn eid(e: i64) -> [u8; 8] {
     ((e as u64) ^ (1 << 63)).to_be_bytes()
 }
 
@@ -141,8 +145,24 @@ pub fn trailing_eid(key: &[u8]) -> i64 {
     un_eid(&key[key.len() - 8..])
 }
 
-fn un_eid(b: &[u8]) -> i64 {
+pub fn un_eid(b: &[u8]) -> i64 {
     (u64::from_be_bytes(b.try_into().expect("8 bytes")) ^ (1 << 63)) as i64
+}
+
+/// The bytes a value has in a key.
+#[cfg(feature = "leapfrog")]
+pub fn value_key(v: &Value) -> Result<Vec<u8>, String> {
+    let mut k = Vec::new();
+    value_bytes(v, &mut k)?;
+    Ok(k)
+}
+
+/// The `aev` key of an `ave` key.
+#[cfg(feature = "leapfrog")]
+fn aev_key(ave: &[u8]) -> Result<Vec<u8>, String> {
+    let value = ave.iter().position(|&b| b == 0).ok_or("a broken key")? + 1;
+    let e = ave.len() - 8;
+    Ok([&ave[..value], &ave[e..], &ave[value..e]].concat())
 }
 
 pub fn av_prefix(a: &str, v: &Value) -> Result<Vec<u8>, String> {
@@ -269,6 +289,8 @@ struct Tx<'t> {
     schema: &'t Schema,
     eav: Table<'t, &'static [u8], &'static str>,
     ave: Table<'t, &'static [u8], &'static str>,
+    #[cfg(feature = "leapfrog")]
+    aev: Table<'t, &'static [u8], &'static str>,
     touched: BTreeSet<i64>,
 }
 
@@ -293,6 +315,8 @@ impl Tx<'_> {
         let (eav, ave) = Self::keys(e, a, v)?;
         self.eav.remove(eav.as_slice()).map_err(fail)?;
         self.ave.remove(ave.as_slice()).map_err(fail)?;
+        #[cfg(feature = "leapfrog")]
+        self.aev.remove(aev_key(&ave)?.as_slice()).map_err(fail)?;
         self.touched.insert(e);
         Ok(())
     }
@@ -319,6 +343,8 @@ impl Tx<'_> {
         let (eav, ave) = Self::keys(e, a, v)?;
         self.eav.insert(eav.as_slice(), edn::write(v).as_str()).map_err(fail)?;
         self.ave.insert(ave.as_slice(), edn::write(v).as_str()).map_err(fail)?;
+        #[cfg(feature = "leapfrog")]
+        self.aev.insert(aev_key(&ave)?.as_slice(), edn::write(v).as_str()).map_err(fail)?;
         self.touched.insert(e);
         Ok(())
     }
@@ -396,7 +422,23 @@ impl Store {
             learned: Default::default(),
         };
         store.widen(schema, ids)?;
+        #[cfg(feature = "leapfrog")]
+        store.index_entities()?;
         Ok(store)
+    }
+
+    #[cfg(feature = "leapfrog")]
+    fn index_entities(&self) -> Result<(), String> {
+        let w = self.db.begin_write().map_err(fail)?;
+        {
+            w.delete_table(AEV).map_err(fail)?;
+            let mut aev = w.open_table(AEV).map_err(fail)?;
+            for row in w.open_table(AVE).map_err(fail)?.iter().map_err(fail)? {
+                let (k, v) = row.map_err(fail)?;
+                aev.insert(aev_key(k.value())?.as_slice(), v.value()).map_err(fail)?;
+            }
+        }
+        w.commit().map_err(fail)
     }
 
     /// Another opening of a file that is open: its schema is laid over the one kept.
@@ -457,6 +499,8 @@ impl Store {
                 schema: &schema,
                 eav: w.open_table(EAV).map_err(fail)?,
                 ave: w.open_table(AVE).map_err(fail)?,
+                #[cfg(feature = "leapfrog")]
+                aev: w.open_table(AEV).map_err(fail)?,
                 touched: BTreeSet::new(),
             };
             answer = work(&mut tx)?;
@@ -536,6 +580,8 @@ impl Store {
         let eav = r.open_table(EAV).map_err(fail)?;
         let ave = r.open_table(AVE).map_err(fail)?;
         let schema = self.schema();
+        #[cfg(feature = "leapfrog")]
+        let aev = r.open_table(AEV).map_err(fail)?;
         qs.iter()
             .map(|q| {
                 let [Value::Str(text), inputs] = q.items()? else { return Err("a query is [text inputs]".into()) };
@@ -543,6 +589,8 @@ impl Store {
                     &schema,
                     &eav,
                     &ave,
+                    #[cfg(feature = "leapfrog")]
+                    &aev,
                     text,
                     inputs.items()?,
                     #[cfg(feature = "sara-plan")]

@@ -10,6 +10,8 @@ crate-type = ["rlib", "cdylib"]
 [features]
 # the order of a query's clauses is decided by sara/hosi/impl/plan.sara (run sara/generate.sh first)
 sara-plan = []
+# RUST_KHANA_PLAN=leapfrog, and the (attribute, entity, value) index it needs
+leapfrog = []
 
 [dependencies]
 redb = "=5.0.0"

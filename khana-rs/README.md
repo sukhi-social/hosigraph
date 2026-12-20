@@ -54,6 +54,29 @@ and the estimates are right; a query it cannot lay out goes to `greedy`. It read
 estimates are the trouble, and takes about as long, as the time goes into counting for them. `learn` does not try
 it.
 
+## Leapfrog Triejoin (a trial)
+
+With the cargo feature `leapfrog`, `RUST_KHANA_PLAN=leapfrog` joins a query one variable at a time instead of one
+clause at a time (Veldhuizen 2014): each pattern that names the variable gives its values sorted, and they are
+intersected by seeking past one another. It takes patterns with a written attribute, comparisons and collection
+inputs; `not`, `or-join`, a variable attribute and the ordered read for `:limit` go the ordinary way. It is
+written in Rust; only the fallback uses the sara planner.
+
+It needs a third index, `aev` (attribute, entity, value): every write keeps it too, and it is made again from
+`ave` each time a file is opened, as a build without the feature does not keep it.
+
+Index entries read and time (the same made-up data; a seek counts as one):
+
+| query | greedy | leapfrog |
+|---|---|---|
+| follow triangles, 40 000 edges | 16 840 000, 1.6 s | 948 099, 0.43 s |
+| few members who post a lot, a tag | 20015, 11 ms | 123, 0.2 ms |
+| two tags, one author | 3280, 2.1 ms | 1841, 2.5 ms |
+| late posts of a team | 297, 0.4 ms | 892, 1.3 ms |
+| small joins | 21 to 120 | 42 to 262, up to twice the time |
+
+It is much better on a cycle and where greedy starts from the wrong end, and somewhat worse on small joins.
+
 ## What it does not do
 
 The in-memory `open`; rules; aggregates other than `count`, `count-distinct`, `sum`, `avg`, `min`, `max`;

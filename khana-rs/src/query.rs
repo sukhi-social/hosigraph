@@ -15,6 +15,11 @@ use crate::store::{av_prefix, bound_prefix, holders, values_of, Schema};
 
 pub type Eav = ReadOnlyTable<&'static [u8], &'static str>;
 pub type Ave = ReadOnlyTable<&'static [u8], &'static str>;
+#[cfg(feature = "leapfrog")]
+pub type Aev = ReadOnlyTable<&'static [u8], &'static str>;
+
+#[cfg(feature = "leapfrog")]
+mod leapfrog;
 
 #[derive(Clone)]
 enum Term {
@@ -1029,6 +1034,7 @@ pub fn query(
     schema: &Schema,
     eav: &Eav,
     ave: &Ave,
+    #[cfg(feature = "leapfrog")] aev: &Aev,
     text: &str,
     inputs: &[Value],
     #[cfg(feature = "sara-plan")] learned: &crate::learn::Learned,
@@ -1134,6 +1140,17 @@ pub fn query(
                 db.ordered(&clauses, &mut env, &find, elements[column].slot(), desc, want)?
             }
             _ => None,
+        };
+        #[cfg(feature = "leapfrog")]
+        let early = match early {
+            None if std::env::var("RUST_KHANA_PLAN").as_deref() == Ok("leapfrog") => {
+                let joined = db.leapfrog(aev, &clauses, &mut env, &find)?;
+                if std::env::var_os("RUST_KHANA_TRACE").is_some() {
+                    eprintln!("leapfrog: {}", if joined.is_some() { "joined" } else { "not this query" });
+                }
+                joined
+            }
+            early => early,
         };
         rows = match early {
             Some(rows) => rows,

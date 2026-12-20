@@ -9,7 +9,7 @@ fn main() {
     let path = std::env::temp_dir().join(format!("khana-rs-plan-{}.redb", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let schema = "{:user/name {:db/unique :db.unique/value} :user/team {} :post/author {:db/valueType :db.type/ref}
-                   :post/tag {:db/cardinality :db.cardinality/many} :post/at {:db/valueType :db.type/long}}";
+                   :post/tag {:db/cardinality :db.cardinality/many} :post/at {:db/valueType :db.type/long} :user/follows {:db/cardinality :db.cardinality/many :db/valueType :db.type/ref}}";
     let store = Store::open(path.to_str().unwrap(), schema, "long").unwrap();
     let op = |r: &str| rust_khana::answer(edn::read(r).and_then(|r| rust_khana::op(&store, &r)));
     let mut adds = Vec::new();
@@ -44,6 +44,12 @@ fn main() {
     for p in 0..99u64 {
         adds.push(format!("[:db/add {} :post/tag \"hundred\"]", 20_001 + p * 2));
     }
+    // each of 2000 follows twenty of the others
+    for u in 1..=2_000u64 {
+        for i in 1..=20u64 {
+            adds.push(format!("[:db/add {u} :user/follows {}]", 1 + (u * 31 + i * i * 97) % 2_000));
+        }
+    }
     for chunk in adds.chunks(2_000) {
         assert_eq!(op(&format!("{{:op :transact :ops [{}]}}", chunk.join(" "))), "[:ok nil]");
     }
@@ -55,12 +61,15 @@ fn main() {
         ("two tags, one author", "[:find ?p ?q :where [?p :post/tag \"rare\"] [?p :post/author ?u] [?q :post/author ?u] [?q :post/tag \"rare\"]]"),
         ("few busy users, a tag", "[:find ?p :where [?u :user/team 9] [?p :post/author ?u] [?p :post/tag \"fifty\"]]"),
         ("few quiet users, a tag", "[:find ?p :where [?u :user/team 8] [?p :post/author ?u] [?p :post/tag \"hundred\"]]"),
+        ("follow triangles", "[:find ?a ?b ?c :where [?a :user/follows ?b] [?b :user/follows ?c] [?c :user/follows ?a]]"),
     ];
     println!("{:<24} {:>8} {:>10} {:>9}", "query", "planner", "read", "ms");
     for (label, q) in queries {
         let request = format!("{{:op :query-many :qs [[{} []]]}}", edn::write(&edn::Value::Str(q.into())));
         let mut first = None;
-        for planner in ["rust", "greedy", "best", "rank", "learn"] {
+        // without the feature `leapfrog` that name is just greedy
+        let planners = ["rust", "greedy", "best", "rank", "learn", "leapfrog"];
+        for planner in planners.into_iter().take(if cfg!(feature = "leapfrog") { 6 } else { 5 }) {
             std::env::set_var("RUST_KHANA_PLAN", planner);
             if planner == "learn" {
                 // the two trial runs, one under each planner
