@@ -2,6 +2,7 @@
 
 ## hosigraph (unreleased)
 
+* **A trial flag `sara-rules`** (off by default): the carry is decided by the sara rules (`sara/hosi/impl/carry.sara`, made into Haskell by `sara/generate.sh`). With `khana-rust` too, Haskell does the IO, sara decides and Rust keeps "now".
 * **A trial khana in Rust** (`khana-rs/`), behind the cabal flag `khana-rust`, off by default: `KhanaRacket` talks to it in place of khana-rkt. [What it does not do](khana-rs/README.md#what-it-does-not-do).
 * **The sara rules for one fact, called from Haskell** (`sara/bridge/`, a trial; the library does not use it).
 * **A schema that only adds attributes no longer makes the khana again** (KhanaRacket). The khana is kept when every old attribute is as it was (type, cardinality, uniqueness, tuple, fulltext), none is gone, the new ones are neither tuple nor fulltext, and no event in the log has a new one (also not one written while it was undeclared). Anything else, and every Datalevin khana, is made again as before. Going back to a schema without the new attributes still makes it again.

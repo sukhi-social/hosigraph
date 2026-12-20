@@ -1,0 +1,270 @@
+(* hosi.impl.plan: the order to run the clauses of one level of a query, for khana-rs (cargo feature sara-plan).
+
+   A clause is (need | gateA | gateB | table | uses | isOr).
+     need  : variables that must all be bound before the clause can run
+     gateA, gateB : what its cost depends on: a variable, or -1 (always known) or -2 (never known)
+     table : four entries (greedy | work | fan) for (A, B known) = 00, 01, 10, 11.  greedy is the number the
+             greedy planner compares; work is what one incoming row costs to run it and fan how many rows come
+             out of one, both in thousandths
+     uses  : the variables bound once it has run
+     isOr  : 1 for an or-join, which may run when nothing else can
+   The answer is the places (from 1) in running order.  A shorter list than the input: nothing could run. *)
+
+has? : Int => Int* => Int;
+rec has? x := _ -> (:)? -> { Up(h | t) |-> { (h = x)? -> 1 ; else -> t -> has? x } ; Down |-> 0 };
+
+allIn? : Int* => Int* => Int;
+rec allIn? bound := _ -> (:)? -> {
+  Up(h | t) |-> { ((bound -> has? h) = 1)? -> t -> allIn? bound ; else -> 0 } ;
+  Down |-> 1
+};
+
+append : Int* => Int* => Int*;
+rec append ys := _ -> (:)? -> { Up(h | t) |-> (h | t -> append ys) -> (:) ; Down |-> ys };
+
+known : Int* => Int => Int;
+known bound := _ -> g |-> { (g = (0 - 1))? -> 1 ; (g = (0 - 2))? -> 0 ; else -> bound -> has? g };
+
+nth : Int => (Int | Int | Int)* => (Int | Int | Int);
+rec nth i := _ -> (:)? -> { Up(h | t) |-> { (i = 0)? -> h ; else -> t -> nth (i - 1) } ; Down |-> (0 | 0 | 0) };
+
+entry : Int* => (Int* | Int | Int | (Int | Int | Int)* | Int* | Int) => (Int | Int | Int);
+entry bound := _ -> c |-> c.4 -> nth ((((c.2 -> known bound) * 2) + (c.3 -> known bound)));
+
+(* greedy: the cheapest that can run, the first of equals; if none can, the first or-join *)
+pick : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int) => (Int | Int);
+rec pick bound cs := _ -> best |-> cs -> (:)? -> {
+  Up(h | t) |-> h.2 -> c |-> {
+    ((c.1 -> allIn? bound) = 1)? -> (c -> entry bound).1 -> n |-> {
+      (best.1 = 0)? -> (h.1 | n) -> b |-> b -> pick bound t ;
+      (n < best.2)? -> (h.1 | n) -> b |-> b -> pick bound t ;
+      else -> best -> pick bound t
+    } ;
+    else -> best -> pick bound t
+  } ;
+  Down |-> best
+};
+
+firstOr : (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => Int;
+rec firstOr := _ -> (:)? -> { Up(h | t) |-> { ((h.2).6 = 1)? -> h.1 ; else -> t -> firstOr } ; Down |-> 0 };
+
+without : Int => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*;
+rec without i := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = i)? -> t ; else -> (h | t -> without i) -> (:) } ;
+  Down |-> <>
+};
+
+at : Int => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int* | Int | Int | (Int | Int | Int)* | Int* | Int);
+rec at i := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = i)? -> h.2 ; else -> t -> at i } ;
+  Down |-> (<> | 0 | 0 | <> | <> | 0)
+};
+
+greedyFrom : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => Int*;
+rec greedyFrom bound := _ -> cs |-> cs -> (:)? -> {
+  Up(h | t) |-> (0 | 0) -> pick bound cs -> found |-> {
+    (found.1 = 0)? -> cs -> firstOr ;
+    else -> found.1
+  } -> i |-> {
+    (i = 0)? -> <> ;
+    else -> (i | cs -> without i -> greedyFrom ((cs -> at i).5 -> append bound)) -> (:)
+  } ;
+  Down |-> <>
+};
+
+(* best: every order, leaving one as soon as it has cost as much as the best so far.  cost adds rows-in times
+   work for each clause; rows is how many rows reach the next one, in thousandths *)
+
+(* The best so far is (found | cost | order, last first) *)
+rec tryEach : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*) => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*) => (Int | Int | Int*)
+and search : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*) => (Int | Int | Int*) => (Int | Int | Int*);
+
+tryEach bound all here candidates := _ -> best |-> candidates -> (:)? -> {
+  Up(h | t) |-> h.2 -> c |-> {
+    ((c.1 -> allIn? bound) = 1)? -> c -> entry bound -> e |->
+      (here.2 + ((here.1 * e.2) / 1000)) -> cost |->
+      ((here.1 * e.3) / 1000) -> rows |->
+      (all -> without h.1) -> rest |->
+      (rows | cost | (h.1 | here.3) -> (:)) -> next |-> {
+        (best.1 = 0)? -> best -> search (c.5 -> append bound) rest next -> b |-> b -> tryEach bound all here t ;
+        (cost < best.2)? -> best -> search (c.5 -> append bound) rest next -> b |-> b -> tryEach bound all here t ;
+        else -> best -> tryEach bound all here t
+      } ;
+    else -> best -> tryEach bound all here t
+  } ;
+  Down |-> best
+};
+search bound cs here := _ -> best |-> cs -> (:)? -> {
+  Up(h | t) |-> best -> tryEach bound cs here cs ;
+  Down |-> {
+    (best.1 = 0)? -> (1 | here.2 | here.3) ;
+    (here.2 < best.2)? -> (1 | here.2 | here.3) ;
+    else -> best
+  }
+};
+
+reverseOnto : Int* => Int* => Int*;
+rec reverseOnto acc := _ -> (:)? -> { Up(h | t) |-> t -> reverseOnto ((h | acc) -> (:)) ; Down |-> acc };
+
+numberedC : Int => (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*;
+rec numberedC i := _ -> (:)? -> { Up(h | t) |-> ((i | h) | t -> numberedC (i + 1)) -> (:) ; Down |-> <> };
+
+planGreedy : (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)* => Int* => Int*;
+planGreedy cs := _ -> bound |-> cs -> numberedC 1 -> greedyFrom bound;
+
+(* an order that cannot be finished (only an or-join could go on) is left to greedy *)
+planBest : (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)* => Int* => Int*;
+planBest cs := _ -> bound |-> cs -> numberedC 1 -> all |->
+  (0 | 0 | <>) -> search bound all (1000 | 0 | <>) -> best |-> {
+    (best.1 = 0)? -> all -> greedyFrom bound ;
+    else -> best.3 -> reverseOnto <>
+  };
+
+(* IKKBZ (Ibaraki and Kameda; Krishnamurthy, Boral, Zaniolo).  A run of clauses is (rows | cost | places):
+   rows out for one row in, and the cost of running it, in thousandths.  Running a then b costs
+   cost a + rows a * cost b, so of two neighbours the one with the smaller rank (rows - 1) / cost goes first
+   (adjacent sequence interchange).  The clauses that share a variable are laid out as a tree from a root; each
+   subtree becomes a chain in rank order, a child ranked before its parent being glued to it, and chains are
+   merged by rank.  For a tree-shaped query this is the best left-deep order of the estimates.  Every root is
+   tried.  A query this cannot lay out (a product, a need from two branches) is left to greedy. *)
+compose : (Int | Int | Int*) => (Int | Int | Int*) => (Int | Int | Int*);
+compose b := _ -> a |-> ((a.1 * b.1) / 1000 | a.2 + ((a.1 * b.2) / 1000) | a.3 -> append b.3);
+
+(* does b rank before a *)
+before? : (Int | Int | Int*) => (Int | Int | Int*) => Int;
+before? b := _ -> a |-> { (((b.1 - 1000) * a.2) < ((a.1 - 1000) * b.2))? -> 1 ; else -> 0 };
+
+(* a parent glued to every child of its chain that ranks before it *)
+glue : (Int | Int | Int*)* => (Int | Int | Int*) => (Int | Int | Int*)*;
+rec glue chain := _ -> head |-> chain -> (:)? -> {
+  Up(h | t) |-> { ((head -> before? h) = 1)? -> head -> compose h -> g |-> g -> glue t ; else -> (head | chain) -> (:) } ;
+  Down |-> (head | <>) -> (:)
+};
+
+merge : (Int | Int | Int*)* => (Int | Int | Int*)* => (Int | Int | Int*)*;
+rec merge ys := _ -> xs |-> xs -> (:)? -> {
+  Up(x | xt) |-> ys -> (:)? -> {
+    Up(y | yt) |-> {
+      ((x -> before? y) = 1)? -> (y | xs -> merge yt) -> (:) ;
+      else -> (x | xt -> merge ys) -> (:)
+    } ;
+    Down |-> xs
+  } ;
+  Down |-> ys
+};
+
+shares? : Int* => Int* => Int;
+rec shares? ys := _ -> (:)? -> { Up(h | t) |-> { ((ys -> has? h) = 1)? -> 1 ; else -> t -> shares? ys } ; Down |-> 0 };
+
+(* the clauses that hang under a parent: they share a variable with it and what they need is there *)
+childOf : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)) => Int;
+childOf vars after := _ -> k |-> {
+  ((((k.2).5) -> shares? vars) = 1)? -> (k.2).1 -> allIn? after ;
+  else -> 0
+};
+
+split : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*);
+rec split vars after := _ -> (:)? -> {
+  Up(h | t) |-> t -> split vars after -> r |-> {
+    ((h -> childOf vars after) = 1)? -> ((h | r.1) -> (:) | r.2) ;
+    else -> (r.1 | (h | r.2) -> (:))
+  } ;
+  Down |-> (<> | <>)
+};
+
+(* a clause that costs nothing still costs a little, so that it has a rank *)
+joinOne : Int => Int;
+joinOne := _ -> w |-> { (w > 0)? -> w ; else -> 1 };
+
+element : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)) => (Int | Int | Int*);
+element bound := _ -> k |-> k.2 -> entry bound -> e |-> (e.3 | (e.2 -> joinOne) | (k.1 | <>) -> (:));
+
+(* the merged chain under one parent, and the clauses still not placed.  bound is what was bound before the
+   parent's children: after the parent *)
+rec under : Int* => Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*)
+and each : Int* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*) => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => ((Int | Int | Int*)* | (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))*);
+
+under vars after := _ -> rem |-> rem -> split vars after -> s |-> s.1 -> each after ((<> | s.2));
+
+each after acc := _ -> (:)? -> {
+  Up(k | more) |-> (k.2).5 -> uses |->
+    (acc.2 -> under uses (uses -> append after)) -> sub |->
+    (k -> element after -> head |-> head -> glue sub.1) -> chain |->
+    more -> each after ((acc.1 -> merge chain | sub.2)) ;
+  Down |-> acc
+};
+
+whole : (Int | Int | Int*)* => (Int | Int | Int*) => (Int | Int | Int*);
+rec whole chain := _ -> a |-> chain -> (:)? -> { Up(h | t) |-> a -> compose h -> b |-> b -> whole t ; Down |-> a };
+
+(* (found | cost | places) *)
+roots : Int* => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*) => (Int | (Int* | Int | Int | (Int | Int | Int)* | Int* | Int))* => (Int | Int | Int*);
+rec roots bound all best := _ -> (:)? -> {
+  Up(k | more) |-> (k.2 -> c |-> c.1 -> allIn? bound) -> ok |-> {
+    (ok = 0)? -> more -> roots bound all best ;
+    else -> (k.2).5 -> uses |->
+      (all -> without k.1 -> under uses (uses -> append bound)) -> sub |->
+      (sub.2 -> (:)? -> {
+        Up(x | y) |-> best ;
+        Down |-> (k -> element bound -> head |-> head -> whole sub.1) -> w |-> {
+          (best.1 = 0)? -> (1 | w.2 | w.3) ;
+          else -> { (w.2 < best.2)? -> (1 | w.2 | w.3) ; else -> best }
+        }
+      }) -> next |-> more -> roots bound all next
+  } ;
+  Down |-> best
+};
+
+planRank : (Int* | Int | Int | (Int | Int | Int)* | Int* | Int)* => Int* => Int*;
+planRank cs := _ -> bound |-> cs -> numberedC 1 -> all |-> all -> roots bound all ((0 | 0 | <>)) -> best |-> {
+  (best.1 = 0)? -> all -> greedyFrom bound ;
+  else -> best.3
+};
+
+(* learning: which planner runs a query next, by UCB1 (Auer, Cesa-Bianchi and Fischer 2002), the rule UCT
+   (Kocsis and Szepesvari 2006) uses at each node of its tree; here the tree is one node, the planners its arms.
+   In: (runs so far | for each planner (times it ran | index entries it reads)).  A planner not yet run goes first,
+   in the order given.  After that the greatest score, in thousandths: the least reads of any planner over this
+   one's (1000 for the least), and half of sqrt(log2 runs / times ran) for what has been tried little. *)
+ilog2 : Int => Int;
+rec ilog2 := _ -> n |-> { (n > 1)? -> 1 + ((n / 2) -> ilog2) ; else -> 0 };
+
+(* the root of n, rounded down, by Newton from a guess that is not below it *)
+root : Int => Int => Int;
+rec root n := _ -> g |-> ((g + (n / g)) / 2) -> h |-> { (h < g)? -> h -> root n ; else -> g };
+
+(* the first planner that has not run, from place i; -1 when all have *)
+untried : Int => (Int | Int)* => Int;
+rec untried i := _ -> (:)? -> {
+  Up(h | t) |-> { (h.1 = 0)? -> i ; else -> t -> untried (i + 1) } ;
+  Down |-> 0 - 1
+};
+
+least : (Int | Int)* => Int => Int;
+rec least arms := _ -> m |-> arms -> (:)? -> {
+  Up(h | t) |-> { (h.2 < m)? -> h.2 -> least t ; else -> m -> least t } ;
+  Down |-> m
+};
+
+score : Int => Int => (Int | Int) => Int;
+score low log := _ -> (n | reads) |->
+  (250000 * log) / n -> under |->
+  (((low + 1) * 1000) / (reads + 1)) + (under -> root under);
+
+(* (place | score) of the greatest, the first of those that are equal *)
+top : Int => Int => Int => (Int | Int)* => (Int | Int) => (Int | Int);
+rec top low log i arms := _ -> best |-> arms -> (:)? -> {
+  Up(h | t) |-> (h -> score low log) -> s |-> {
+    (s > best.2)? -> (i | s) -> top low log (i + 1) t ;
+    else -> best -> top low log (i + 1) t
+  } ;
+  Down |-> best
+};
+
+choose : (Int | (Int | Int)*) => Int;
+choose := _ -> (runs | arms) |-> (arms -> untried 0) -> first |-> {
+  (first < 0)? -> ((0 | 0 - 1) -> top (1000000000000 -> least arms) (runs -> ilog2) 0 arms) -> best |-> best.1 ;
+  else -> first
+};
+
+export planGreedy, planBest, planRank, choose;

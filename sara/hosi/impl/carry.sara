@@ -1,0 +1,31 @@
+(* hosi.impl.carry: the carry (繰越) as a rule on Ints, for Hosigraph.Internal.Fold (cabal flag sara-rules).
+
+   In: the events up to the cut, oldest first, each (kind | entity | attribute | value): kind 1 is a create,
+   else a delete; an odd attribute has cardinality many, an even one cardinality one.
+   Out: the places (from 1) of the events that stay: the last Create of each fact that holds at the end.
+   What holds is khana.sara's (Impl/Khana.lean), with the place as the seq. *)
+use hosi.core.summary;
+use hosi.core.tree3;
+use hosi.spec.basic;
+use hosi.impl.khana;
+
+sch : Schema;
+sch := fn [ a |-> { ((a mod 2) = 1)? -> () -> Card.Many ; else -> () -> Card.One } ] -> Schema.Schema;
+
+opOf4 : (Int | Int | Int | Int) => Op;
+opOf4 := _ -> (k | e | a | v) |-> { (k = 1)? -> (e | a | v) -> Op.Create ; else -> (e | a | v) -> Op.Delete };
+
+(* the place of a Create that is the last of a fact that holds *)
+stays : Tree (Int | Int) => (Int | Op) => u'Int +| d'();
+stays st := _ -> (n | o) |-> o -> {
+  Create(e | a | v) |-> (e | a | v) -> holds? sch st -> {
+    Up(k) |-> { (((st -> cellAt k).2) = n)? -> n -> inU ; else -> () -> inD } ;
+    Down |-> () -> inD
+  } ;
+  Delete(e | a | v) |-> () -> inD
+};
+
+carryKeep : (Int | Int | Int | Int)* => Int*;
+carryKeep := _ -> map opOf4 -> numberedFrom 1 -> ops |-> ops -> run lwwS -> st |-> ops -> keep (stays st);
+
+export carryKeep;

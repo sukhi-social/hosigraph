@@ -15,6 +15,10 @@ use crate::query;
 
 const EAV: TableDefinition<&[u8], &str> = TableDefinition::new("eav");
 const AVE: TableDefinition<&[u8], &str> = TableDefinition::new("ave");
+/// attribute · 00 · e · value, only for `leapfrog`: made again from `ave` at open, as a build without it does not
+/// keep it
+#[cfg(feature = "leapfrog")]
+const AEV: TableDefinition<&[u8], &str> = TableDefinition::new("aev");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 fn fail<E: std::fmt::Display>(e: E) -> String {
@@ -133,7 +137,7 @@ fn value_bytes(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
-fn eid(e: i64) -> [u8; 8] {
+pub fn eid(e: i64) -> [u8; 8] {
     ((e as u64) ^ (1 << 63)).to_be_bytes()
 }
 
@@ -141,8 +145,24 @@ pub fn trailing_eid(key: &[u8]) -> i64 {
     un_eid(&key[key.len() - 8..])
 }
 
-fn un_eid(b: &[u8]) -> i64 {
+pub fn un_eid(b: &[u8]) -> i64 {
     (u64::from_be_bytes(b.try_into().expect("8 bytes")) ^ (1 << 63)) as i64
+}
+
+/// The bytes a value has in a key.
+#[cfg(feature = "leapfrog")]
+pub fn value_key(v: &Value) -> Result<Vec<u8>, String> {
+    let mut k = Vec::new();
+    value_bytes(v, &mut k)?;
+    Ok(k)
+}
+
+/// The `aev` key of an `ave` key.
+#[cfg(feature = "leapfrog")]
+fn aev_key(ave: &[u8]) -> Result<Vec<u8>, String> {
+    let value = ave.iter().position(|&b| b == 0).ok_or("a broken key")? + 1;
+    let e = ave.len() - 8;
+    Ok([&ave[..value], &ave[e..], &ave[value..e]].concat())
 }
 
 pub fn av_prefix(a: &str, v: &Value) -> Result<Vec<u8>, String> {
@@ -186,7 +206,7 @@ fn by_datom(x: &Datom, y: &Datom) -> std::cmp::Ordering {
 fn datom(key: &[u8], value: &str) -> Result<Datom, String> {
     let rest = &key[8..];
     let nul = rest.iter().position(|&b| b == 0).ok_or("a broken key")?;
-    Ok((un_eid(&key[..8]), String::from_utf8(rest[..nul].to_vec()).map_err(fail)?, edn::read(value)?))
+    Ok((un_eid(&key[..8]), String::from_utf8(rest[..nul].to_vec()).map_err(fail)?, edn::stored(value)?))
 }
 
 /// The datoms of the entities `lo..=hi`, in (entity, attribute, value) order.
@@ -240,7 +260,46 @@ pub fn values_of(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i64, 
     let to = after(&from);
     let mut out = Vec::new();
     for row in eav.range(from.as_slice()..to.as_slice()).map_err(fail)? {
-        out.push(edn::read(row.map_err(fail)?.1.value())?);
+        out.push(edn::stored(row.map_err(fail)?.1.value())?);
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether the entity has the value, by its one key.
+pub fn has(eav: &impl ReadableTable<&'static [u8], &'static str>, e: i64, a: &str, v: &Value) -> Result<bool, String> {
+    let mut key = eid(e).to_vec();
+    match av_prefix(a, v) {
+        Ok(av) => key.extend(av),
+        // what the index cannot hold, no entity has
+        Err(_) => return Ok(false),
+    }
+    Ok(eav.get(key.as_slice()).map_err(fail)?.is_some())
+}
+
+/// The entity's values of `a` whose keys lie in `from..to`, a range of the `ave` table of `a`.
+pub fn values_in(
+    eav: &impl ReadableTable<&'static [u8], &'static str>,
+    e: i64,
+    a: &str,
+    from: &[u8],
+    to: &[u8],
+) -> Result<Vec<Value>, String> {
+    let mut prefix = eid(e).to_vec();
+    prefix.extend(a.as_bytes());
+    prefix.push(0);
+    let bytes = a.len() + 1;
+    let low = [prefix.as_slice(), from.get(bytes..).unwrap_or_default()].concat();
+    // the end of every value of `a` is past them all and does not start as they do
+    let high = match to.get(..bytes) {
+        Some(start) if start == &prefix[8..] => [prefix.as_slice(), &to[bytes..]].concat(),
+        _ => after(&prefix),
+    };
+    let mut out = Vec::new();
+    if low < high {
+        for row in eav.range(low.as_slice()..high.as_slice()).map_err(fail)? {
+            out.push(edn::stored(row.map_err(fail)?.1.value())?);
+        }
     }
     out.sort();
     Ok(out)
@@ -269,7 +328,11 @@ struct Tx<'t> {
     schema: &'t Schema,
     eav: Table<'t, &'static [u8], &'static str>,
     ave: Table<'t, &'static [u8], &'static str>,
+    #[cfg(feature = "leapfrog")]
+    aev: Table<'t, &'static [u8], &'static str>,
     touched: BTreeSet<i64>,
+    /// datoms added and retracted
+    changes: u64,
 }
 
 impl Tx<'_> {
@@ -293,7 +356,10 @@ impl Tx<'_> {
         let (eav, ave) = Self::keys(e, a, v)?;
         self.eav.remove(eav.as_slice()).map_err(fail)?;
         self.ave.remove(ave.as_slice()).map_err(fail)?;
+        #[cfg(feature = "leapfrog")]
+        self.aev.remove(aev_key(&ave)?.as_slice()).map_err(fail)?;
         self.touched.insert(e);
+        self.changes += 1;
         Ok(())
     }
 
@@ -319,7 +385,10 @@ impl Tx<'_> {
         let (eav, ave) = Self::keys(e, a, v)?;
         self.eav.insert(eav.as_slice(), edn::write(v).as_str()).map_err(fail)?;
         self.ave.insert(ave.as_slice(), edn::write(v).as_str()).map_err(fail)?;
+        #[cfg(feature = "leapfrog")]
+        self.aev.insert(aev_key(&ave)?.as_slice(), edn::write(v).as_str()).map_err(fail)?;
         self.touched.insert(e);
+        self.changes += 1;
         Ok(())
     }
 
@@ -380,15 +449,41 @@ pub struct Store {
     /// The one the file keeps now: every handle on the file writes and reads under it.
     schema: RwLock<Schema>,
     writes: AtomicU32,
+    stats: crate::stats::Stats,
+    #[cfg(feature = "sara-plan")]
+    learned: crate::learn::Learned,
 }
 
 impl Store {
     /// The schema given is laid over the one the file keeps.
     pub fn open(path: &str, schema: &str, ids: &str) -> Result<Store, String> {
         let db = Database::create(path).map_err(fail)?;
-        let store = Store { db, schema: Default::default(), writes: AtomicU32::new(0) };
+        let store = Store {
+            db,
+            schema: Default::default(),
+            writes: AtomicU32::new(0),
+            stats: Default::default(),
+            #[cfg(feature = "sara-plan")]
+            learned: Default::default(),
+        };
         store.widen(schema, ids)?;
+        #[cfg(feature = "leapfrog")]
+        store.index_entities()?;
         Ok(store)
+    }
+
+    #[cfg(feature = "leapfrog")]
+    fn index_entities(&self) -> Result<(), String> {
+        let w = self.db.begin_write().map_err(fail)?;
+        {
+            w.delete_table(AEV).map_err(fail)?;
+            let mut aev = w.open_table(AEV).map_err(fail)?;
+            for row in w.open_table(AVE).map_err(fail)?.iter().map_err(fail)? {
+                let (k, v) = row.map_err(fail)?;
+                aev.insert(aev_key(k.value())?.as_slice(), v.value()).map_err(fail)?;
+            }
+        }
+        w.commit().map_err(fail)
     }
 
     /// Another opening of a file that is open: its schema is laid over the one kept.
@@ -449,10 +544,14 @@ impl Store {
                 schema: &schema,
                 eav: w.open_table(EAV).map_err(fail)?,
                 ave: w.open_table(AVE).map_err(fail)?,
+                #[cfg(feature = "leapfrog")]
+                aev: w.open_table(AEV).map_err(fail)?,
                 touched: BTreeSet::new(),
+                changes: 0,
             };
             answer = work(&mut tx)?;
             tx.tuples()?;
+            self.stats.wrote(tx.changes);
         }
         w.commit().map_err(fail)?;
         Ok(answer)
@@ -528,10 +627,23 @@ impl Store {
         let eav = r.open_table(EAV).map_err(fail)?;
         let ave = r.open_table(AVE).map_err(fail)?;
         let schema = self.schema();
+        #[cfg(feature = "leapfrog")]
+        let aev = r.open_table(AEV).map_err(fail)?;
         qs.iter()
             .map(|q| {
                 let [Value::Str(text), inputs] = q.items()? else { return Err("a query is [text inputs]".into()) };
-                query::query(&schema, &eav, &ave, text, inputs.items()?)
+                query::query(
+                    &schema,
+                    &eav,
+                    &ave,
+                    #[cfg(feature = "leapfrog")]
+                    &aev,
+                    &self.stats,
+                    text,
+                    inputs.items()?,
+                    #[cfg(feature = "sara-plan")]
+                    &self.learned,
+                )
             })
             .collect()
     }
@@ -680,7 +792,7 @@ impl Store {
                 break;
             }
             let (k, v) = entry.map_err(fail)?;
-            let (e, v) = (trailing_eid(k.value()), edn::read(v.value())?);
+            let (e, v) = (trailing_eid(k.value()), edn::stored(v.value())?);
             if cursor.is_some_and(|(at, ce)| v == *at && e >= ce) {
                 continue;
             }

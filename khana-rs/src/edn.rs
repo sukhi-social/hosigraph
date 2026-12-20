@@ -122,6 +122,23 @@ pub fn read(text: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// `read` for the text an index holds, which `write` made: whole numbers and strings with nothing escaped are
+/// most of it, and a scan reads one for every row.
+pub fn stored(text: &str) -> Result<Value, String> {
+    let b = text.as_bytes();
+    if b.first().is_some_and(|c| c.is_ascii_digit() || *c == b'-') {
+        if let Ok(n) = text.parse() {
+            return Ok(Value::Int(n));
+        }
+    }
+    if let [b'"', inside @ .., b'"'] = b {
+        if !inside.iter().any(|&c| c == b'"' || c == b'\\') {
+            return Ok(Value::Str(text[1..text.len() - 1].to_string()));
+        }
+    }
+    read(text)
+}
+
 struct Parser<'a> {
     s: &'a str,
     i: usize,
@@ -323,4 +340,16 @@ pub fn write(v: &Value) -> String {
     let mut out = String::new();
     write_to(v, &mut out);
     out
+}
+
+#[cfg(test)]
+mod stored_tests {
+    #[test]
+    fn stored_reads_as_read_does() {
+        let texts = ["0", "-7", "9223372036854775807", "99999999999999999999", "1.5", "-0.0", "1e9", "\"\"", "\"a b\"",
+            "\"a\\nb\"", "\"q\\\"q\"", "\"é\"", ":k/x", "true", "nil", "[1 \"a\"]", "##NaN", "-", "\""];
+        for t in texts {
+            assert_eq!(super::stored(t), super::read(t), "{t}");
+        }
+    }
 }

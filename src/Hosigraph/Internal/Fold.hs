@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: BlueOak-1.0.0
+{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Hosigraph.Internal.Fold
 -- Description : The khana as a pure fold of the events, oldest first: what spec/Hosigraph/Spec/Khana.lean says, in Haskell.
@@ -50,6 +51,9 @@ import           Data.Word (Word64)
 import           Hosigraph.Internal.Event
 import qualified Hosigraph.Internal.Erase as Erase
 import           Takka.Types
+#ifdef SARA_RULES
+import qualified SaraCarry as Sara
+#endif
 
 -- | One fact of the khana: an entity, an attribute, a value.
 type Fact = (HosiId, Keyword, Value)
@@ -144,17 +148,35 @@ idOnce pk k e = case pk of
 -- keeping one attribute's events whole does not change what the rule does to the others.
 --
 -- The events come in any order; they come out oldest first.
+--
+-- With the cabal flag @sara-rules@ the choice is made by sara/hosi/impl/carry.sara: Haskell numbers what it compares
+-- (sara has Ints), sara says which events stay.  The same tests hold both.
 carryEvents :: Schema -> (Keyword -> Bool) -> Word64 -> [Event] -> [Event]
 carryEvents schema keep cut evs0 = filter stays evs
   where
     evs  = sortOn evSeq evs0
     past = filter (\e -> evSeq e <= cut && not (keep (evAttr e))) evs
+    stays e = evSeq e > cut || keep (evAttr e) || S.member (evSeq e) left
+    left = lastCreates schema past
+
+-- | Of these events (oldest first), the seqs of the last Create of each fact that holds after them.
+lastCreates :: Schema -> [Event] -> S.Set Word64
+#ifdef SARA_RULES
+lastCreates schema past = case Sara.carryKeep (map row past) of
+  Right places -> S.fromList [ n | p <- places, Just n <- [M.lookup p seqAt] ]
+  Left e       -> error ("the sara carry rule: " ++ show e)   -- 'carry' then leaves the month as it was
+  where
+    seqAt  = M.fromList (zip [1 ..] (map evSeq past))
+    attrs  = number (map evAttr past)
+    values = number (map evVal past)
+    number xs = M.fromList (zip (S.toList (S.fromList xs)) [0 :: Integer ..])
+    -- an attribute is odd when it has cardinality many
+    attr a = 2 * (attrs M.! a) + (if manyIn schema a then 1 else 0)
+    row e = ( if evKind e == KCreate then 1 else 2
+            , toInteger (evId e), attr (evAttr e), values M.! evVal e )
+#else
+lastCreates schema past = S.fromList [ n | (f, n) <- M.toList lastCreate, f `S.member` held ]
+  where
     held = forwardFacts schema past
-    -- the seq of the last Create of each fact, up to the cut
-    lastCreate = M.fromList [ (fact e, evSeq e) | e <- past, evKind e == KCreate ]
-    fact e = (evId e, evAttr e, evVal e)
-    stays e
-      | evSeq e > cut        = True
-      | keep (evAttr e)      = True
-      | evKind e == KDelete  = False
-      | otherwise            = fact e `S.member` held && M.lookup (fact e) lastCreate == Just (evSeq e)
+    lastCreate = M.fromList [ ((evId e, evAttr e, evVal e), evSeq e) | e <- past, evKind e == KCreate ]
+#endif
