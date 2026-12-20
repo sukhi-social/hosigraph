@@ -55,6 +55,13 @@ flag khana-rust
   default:     False
   manual:      True
 
+-- The carry's rule (Hosigraph.Internal.Fold.carryEvents) from sara/hosi/impl/carry.sara instead of Haskell.
+-- sara/generate.sh first writes sara/gen/.
+flag sara-rules
+  description: Decide the carry with the sara rules (sara/gen, made by sara/generate.sh)
+  default:     False
+  manual:      True
+
 library
   import:           shared
   hs-source-dirs:   src
@@ -107,6 +114,12 @@ library
     build-depends: Win32 >=2.13 && <2.15
   else
     build-depends: unix >=2.8 && <2.9
+  if flag(sara-rules)
+    cpp-options:     -DSARA_RULES
+    hs-source-dirs:  sara/gen
+    other-modules:   SaraCarry
+    c-sources:       sara/gen/SaraCarry_sara.c
+    cc-options:      -std=c2x -O2
   if flag(khana-rust)
     cpp-options:     -DKHANA_RACKET -DKHANA_RUST
     extra-libraries: rust_khana

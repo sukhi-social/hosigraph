@@ -7,12 +7,20 @@ on:
   pull_request:
     paths:
       - "sara/**"
+      - "khana-rs/**"
+      - "src/**"
+      - "test/**"
+      - "hosigraph.cabal"
       - ".github/workflows/sara.yml"
   push:
     branches:
       - main
     paths:
       - "sara/**"
+      - "khana-rs/**"
+      - "src/**"
+      - "test/**"
+      - "hosigraph.cabal"
       - ".github/workflows/sara.yml"
   workflow_dispatch:
 
@@ -58,3 +66,53 @@ jobs:
           SARA2C: ${{ github.workspace }}/.cotta/_build/default/sara2c/sara2c.exe
           SARALIB_STD: ${{ github.workspace }}/.saralib-std/std
         run: sara/bridge/run.sh
+
+  # The three in one program: Haskell does the IO, sara decides the carry (flag sara-rules), Rust keeps the khana
+  # (flag khana-rust).
+  together:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sara-panna/cotta
+          ref: 21668970b87c2759d00700e67477f7b994fde7a5
+          path: .cotta
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sara-panna/saralib-std
+          ref: ace9b333c7060d7c3df2780fab8f00139e2db70f
+          path: .saralib-std
+
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.3"
+
+      - name: OCaml and dune
+        run: sudo apt-get update && sudo apt-get install -y ocaml ocaml-dune
+
+      - name: sara2c
+        working-directory: .cotta
+        run: dune build sara2c/sara2c.exe
+
+      - name: Generate the sara rules
+        env:
+          SARA2C: ${{ github.workspace }}/.cotta/_build/default/sara2c/sara2c.exe
+          SARALIB_STD: ${{ github.workspace }}/.saralib-std/std
+        run: sara/generate.sh
+
+      - name: Build khana-rs
+        run: cargo build --release --locked --manifest-path khana-rs/Cargo.toml
+
+      - name: The carry's tests and the khana's
+        run: |
+          export LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt
+          flags=(-f sara-rules -f khana-rust --extra-lib-dirs="$LD_LIBRARY_PATH")
+          cabal update
+          cabal build "${flags[@]}" --enable-tests hosigraph:test:spec
+          spec="$(cabal list-bin "${flags[@]}" --enable-tests hosigraph:test:spec)"
+          HOSIGRAPH_TEST_ONLY="carry" "$spec"
+          HOSIGRAPH_TEST_ONLY="[rkt]" "$spec"
