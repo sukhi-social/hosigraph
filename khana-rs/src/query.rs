@@ -285,6 +285,13 @@ fn unify(t: &Term, value: Value, env: &mut Env) -> bool {
     }
 }
 
+static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many index entries the patterns of all queries have looked at (for comparing orders).
+pub fn visited() -> u64 {
+    VISITED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 struct Db<'a> {
     schema: &'a Schema,
     /// what the inputs give a slot, known before the query runs
@@ -379,24 +386,24 @@ impl Db<'_> {
         })
     }
 
-    /// The clauses in the order to run them: the cheapest that can run, each time.
+    /// The clauses in the order to run them.
     fn plan(&self, mut pending: Vec<Clause>, mut bound: BTreeSet<usize>) -> Result<Vec<Clause>, String> {
+        #[cfg(feature = "sara-plan")]
+        let order = match std::env::var("RUST_KHANA_PLAN").as_deref() {
+            Ok("rust") => self.greedy(&pending, bound.clone())?,
+            // every order is tried, so only a few clauses
+            Ok("best") if pending.len() <= 8 => self.by_sara(&pending, &bound, true)?,
+            _ => self.by_sara(&pending, &bound, false)?,
+        };
+        #[cfg(not(feature = "sara-plan"))]
+        let order = self.greedy(&pending, bound.clone())?;
+        if order.len() < pending.len() {
+            return Err("insufficient bindings".into());
+        }
+        let mut taken: Vec<Option<Clause>> = pending.drain(..).map(Some).collect();
         let mut out = Vec::new();
-        while !pending.is_empty() {
-            let mut best: Option<(usize, usize)> = None;
-            for (i, c) in pending.iter().enumerate() {
-                if let Some(n) = self.cost(c, &bound)? {
-                    if best.is_none_or(|(m, _)| n < m) {
-                        best = Some((n, i));
-                    }
-                }
-            }
-            // nothing else can run: an or-join binds its variables itself
-            let i = match best {
-                Some((_, i)) => i,
-                None => pending.iter().position(|c| matches!(c, Clause::Or(..))).ok_or("insufficient bindings")?,
-            };
-            let next = match pending.remove(i) {
+        for i in order {
+            let next = match taken[i].take().ok_or("a clause planned twice")? {
                 Clause::Not(join, body) => Clause::Not(join, self.plan(body, bound.clone())?),
                 Clause::Or(join, branches) => {
                     let branches = branches.into_iter().map(|b| self.plan(b, bound.clone())).collect::<Result<_, _>>()?;
@@ -408,6 +415,135 @@ impl Db<'_> {
             out.push(next);
         }
         Ok(out)
+    }
+
+    /// The cheapest that can run, each time.
+    fn greedy(&self, clauses: &[Clause], mut bound: BTreeSet<usize>) -> Result<Vec<usize>, String> {
+        let mut left: Vec<usize> = (0..clauses.len()).collect();
+        let mut out = Vec::new();
+        while !left.is_empty() {
+            let mut best: Option<(usize, usize)> = None;
+            for (at, &i) in left.iter().enumerate() {
+                if let Some(n) = self.cost(&clauses[i], &bound)? {
+                    if best.is_none_or(|(m, _)| n < m) {
+                        best = Some((n, at));
+                    }
+                }
+            }
+            // nothing else can run: an or-join binds its variables itself
+            let at = match best {
+                Some((_, at)) => at,
+                None => match left.iter().position(|&i| matches!(clauses[i], Clause::Or(..))) {
+                    Some(at) => at,
+                    None => break,
+                },
+            };
+            let i = left.remove(at);
+            uses(std::slice::from_ref(&clauses[i]), &mut bound);
+            out.push(i);
+        }
+        Ok(out)
+    }
+
+    #[cfg(feature = "sara-plan")]
+    fn by_sara(&self, clauses: &[Clause], bound: &BTreeSet<usize>, best: bool) -> Result<Vec<usize>, String> {
+        let nodes = clauses.iter().map(|c| self.node(c, best)).collect::<Result<Vec<_>, _>>()?;
+        let bound: Vec<i64> = bound.iter().map(|&s| s as i64).collect();
+        crate::sara_plan::order(&nodes, &bound, best)
+    }
+
+    /// A clause as numbers: what it needs, and what it costs when its two gates are known or not.
+    #[cfg(feature = "sara-plan")]
+    fn node(&self, c: &Clause, best: bool) -> Result<crate::sara_plan::Node, String> {
+        let gate = |t: &Term| match t {
+            Term::Var(s) => *s as i64,
+            Term::Const(_) => -1,
+            Term::Blank => -2,
+        };
+        let (need, gates): (Vec<i64>, (i64, i64)) = match c {
+            Clause::Compare(_, a, b) => (vec![gate(a), gate(b)].into_iter().filter(|&g| g != -1).collect(), (-1, -1)),
+            Clause::Not(join, _) => (join.iter().map(|&s| s as i64).collect(), (-1, -1)),
+            Clause::Or(join, _) => (join.iter().map(|&s| s as i64).collect(), (-1, -1)),
+            Clause::Among(s, _) => (Vec::new(), (*s as i64, -1)),
+            Clause::Every(e, _, v) => (Vec::new(), (gate(e), gate(v))),
+            Clause::Pattern(e, _, v, _) => (Vec::new(), (gate(e), gate(v))),
+        };
+        let mut table = [(0, 0, 0); 4];
+        for (at, row) in table.iter_mut().enumerate() {
+            let known = [(gates.0, at & 2 != 0), (gates.1, at & 1 != 0)];
+            // a gate that is -1 is known and one that is -2 is not, whatever the row says: those rows are not read
+            let mut sim: BTreeSet<usize> = known.iter().filter(|g| g.0 >= 0 && g.1).map(|g| g.0 as usize).collect();
+            sim.extend(need.iter().filter(|&&s| s >= 0).map(|&s| s as usize));
+            let greedy = self.cost(c, &sim)?.unwrap_or(0) as i64;
+            let (work, fan) = if best { self.estimate(c, known[0].1, known[1].1)? } else { (0, 0) };
+            *row = (greedy, work, fan);
+        }
+        let mut used = BTreeSet::new();
+        uses(std::slice::from_ref(c), &mut used);
+        Ok(crate::sara_plan::Node {
+            need,
+            gates,
+            table,
+            uses: used.into_iter().map(|s| s as i64).collect(),
+            is_or: matches!(c, Clause::Or(..)),
+        })
+    }
+
+    /// For one incoming row: the index entries read, and the rows that come out, both in thousandths.  Rough.
+    #[cfg(feature = "sara-plan")]
+    fn estimate(&self, c: &Clause, e_known: bool, v_known: bool) -> Result<(i64, i64), String> {
+        const WIDE: usize = 20_000;
+        const ONE: i64 = 1_000;
+        let many = |n: usize| n as i64 * ONE;
+        Ok(match c {
+            Clause::Compare(op, ..) => (0, match op.as_str() { "=" => ONE / 10, "not=" => ONE * 9 / 10, _ => ONE * 3 / 10 }),
+            Clause::Not(..) => (ONE, ONE * 9 / 10),
+            Clause::Or(..) => (3 * ONE, ONE),
+            Clause::Among(_, values) if e_known => (ONE, ONE / 2),
+            Clause::Among(_, values) => (many(values.len()), many(values.len())),
+            Clause::Every(..) if e_known => (10 * ONE, 10 * ONE),
+            Clause::Every(..) => (many(10 * WIDE), many(10 * WIDE)),
+            Clause::Pattern(e, a, v, span) => {
+                let e_known = matches!(e, Term::Const(_)) || e_known;
+                let v_const = match v {
+                    Term::Const(v) => Some(v),
+                    _ => None,
+                };
+                let all = || -> Result<usize, String> {
+                    let (from, to) = span.clone().unwrap_or_else(|| whole(a));
+                    count(self.ave, &from, &to, WIDE)
+                };
+                let holding = |vs: &[Value]| self.holding(a, vs, WIDE);
+                let unique = self.schema.get(a).is_some_and(|p| p.unique());
+                match (e_known, v_const) {
+                    (true, Some(v)) => (ONE, holding(std::slice::from_ref(v))? as i64 * ONE / all()?.max(1) as i64),
+                    (true, None) if v_known => (ONE, ONE / 2),
+                    (true, None) => {
+                        let each = if self.schema.get(a).is_some_and(|p| p.many()) { 3 * ONE } else { ONE };
+                        (ONE, each)
+                    }
+                    (false, Some(v)) => {
+                        let n = many(holding(std::slice::from_ref(v))?);
+                        (n, n)
+                    }
+                    (false, None) if v_known => {
+                        let input = match v {
+                            Term::Var(s) => self.known.get(s),
+                            _ => None,
+                        };
+                        let n = match input {
+                            Some(values) => holding(values)? as i64 * ONE / values.len().max(1) as i64,
+                            None => if unique { ONE } else { 50 * ONE },
+                        };
+                        (n, n)
+                    }
+                    (false, None) => {
+                        let n = many(all()?);
+                        (n, n)
+                    }
+                }
+            }
+        })
     }
 
     /// Calls `k` for each way the clauses hold under `env`; stops when `k` answers true.
@@ -666,6 +802,7 @@ impl Db<'_> {
         rest: &[Clause],
         k: &mut dyn FnMut(&mut Env) -> Result<bool, String>,
     ) -> Result<bool, String> {
+        VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match t {
             Term::Var(s) if env[*s].is_none() => {
                 env[*s] = Some(value);

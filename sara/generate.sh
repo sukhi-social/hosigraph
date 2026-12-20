@@ -10,3 +10,5 @@ cp -r "$SARALIB_STD" "$lib/std"
 cp -r "$here/hosi" "$lib/hosi"
 mkdir -p "$here/gen"
 SARALIB="$lib" "$SARA2C" --lib "$lib/hosi/impl/carry.sara" -o "$here/gen/SaraCarry"
+# khana-rs's query planner (cargo feature sara-plan)
+SARALIB="$lib" "$SARA2C" --lib "$lib/hosi/impl/plan.sara" -o "$here/gen/SaraPlan"

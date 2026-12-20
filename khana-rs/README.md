@@ -13,6 +13,30 @@ LD_LIBRARY_PATH=$PWD/khana-rs/target/release HOSIGRAPH_KHANA_RKT=$PWD/khana-rkt 
   "$(cabal list-bin -f khana-rust --extra-lib-dirs=$PWD/khana-rs/target/release hosigraph:test:spec)"
 ```
 
+## The query planner in sara (a trial)
+
+With the cargo feature `sara-plan` (after `sara/generate.sh`; needs a C compiler with C23, gcc 13 or newer) the
+order of a query's clauses is decided by `sara/hosi/impl/plan.sara`. `RUST_KHANA_PLAN` picks:
+
+| value | order |
+|---|---|
+| unset, `greedy` | as without the feature: the cheapest clause that can run, each time |
+| `best` | every order of up to 8 clauses, by estimated rows (more clauses: greedy) |
+| `rust` | the Rust greedy planner |
+
+`cargo run --release --features sara-plan --example plan_bench` runs the same queries under each. Index entries
+read, on 2026-12-20 (made-up data, the last two chosen to show where each planner goes wrong):
+
+| query | greedy | best |
+|---|---|---|
+| five ordinary joins | 41 to 3280 | the same, and slower |
+| few members who post a lot, a tag | 20015 | 150 |
+| few members who post once, a tag | 21 | 300 |
+
+`best` is not better as it stands. Its estimate takes 50 rows for a value bound earlier, whatever the attribute,
+and counting for the estimate costs more time than a small query does (1.5 to 7 ms against 0.3 ms). So `greedy`
+stays the default.
+
 ## What it does not do
 
 The in-memory `open`; rules; aggregates other than `count`, `count-distinct`, `sum`, `avg`, `min`, `max`;

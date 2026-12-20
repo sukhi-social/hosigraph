@@ -4,6 +4,9 @@ pub mod edn;
 mod ffi;
 mod pull;
 mod query;
+#[cfg(feature = "sara-plan")]
+mod sara_plan;
+pub use query::visited;
 pub mod store;
 
 use edn::{kw, Value};
