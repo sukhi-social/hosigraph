@@ -8,6 +8,7 @@
 ;;   {:op :entities :es [7 9]}               -> [[[a v] …] …]       one per id asked, in that order
 ;;   {:op :entity-and-count :e 1}            -> [[[a v] …] n]       and how many datoms there are
 ;;   {:op :count}                            -> n
+;;   {:op :schema-attrs}                     -> [a …]               every attribute the file's schema keeps
 ;;   {:op :datoms}                           -> [[e a v] …]         every datom, in index order
 ;;   {:op :page :lo 7|nil :n 100}            -> [[[e a v] …] next|nil]
 ;;   {:op :highest :a :k :cur [v e]|nil :n 20}            -> [[e a v] …]
@@ -18,6 +19,7 @@
 ;;   {:op :transact :ops [[:db/add e a v] …]}             -> nil      (a write)
 ;;   {:op :retract-ranges :ranges [[lo hi] …] :extra [:db/add …]} -> n  (a write)
 ;;   {:op :copy-to :path "…"}                -> nil   every datom, into a new file (compacted)
+;;   {:op :sync}                             -> nil   make what was written durable now
 ;;
 ;; Keywords that EDN cannot spell (an IRI, say) come in as #hosi/kw "text"
 ;; and go out as (hosi/kw "text"), which every EDN reader reads (no answer
@@ -152,6 +154,7 @@
     [(#:entities) (for/vector ([e (in-vector (arg m "es"))]) (entity-rows d e))]
     [(#:entity-and-count) (vector (entity-rows d (arg m "e")) (db-datom-count d))]
     [(#:count) (db-datom-count d)]
+    [(#:schema-attrs) (for/vector ([a (in-hash-keys (db-schema d))]) a)]
     [(#:datoms) (datom-rows d)]
     [(#:page) (page d (arg m "lo" #f) (max 1 (arg m "n")))]
     [(#:highest) (highest d (arg m "a") (arg m "cur" #f) (max 1 (arg m "n")))]
@@ -178,11 +181,12 @@
                                       (current-continuation-marks))))])
     (transact d ops)))
 
-(define (hosi-write-op? m) (memq (arg m "op" #f) '(#:transact #:retract-ranges #:copy-to)))
+(define (hosi-write-op? m) (memq (arg m "op" #f) '(#:transact #:retract-ranges #:copy-to #:sync)))
 
 ;; (hosi-write d m) -> (values new-db answer)
 (define (hosi-write d m)
   (case (arg m "op")
+    [(#:sync) (db-sync! d) (values d nil)]
     [(#:transact)
      (define ops (vector->list (arg m "ops")))
      (if (null? ops)

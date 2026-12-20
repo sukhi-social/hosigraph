@@ -47,7 +47,7 @@ module Hosigraph.Internal.Events
     -- ** The questions a lookup asks each chunk, with no file of their own
   , Skip(..), ChunkQuestions(..), zoneSkip, askChunk, traceOf
     -- * For whoever folds the events into "now"
-  , lastSeq, eventsAfter, eventsAfterEach, BackStage(..), eventsBackEach, tailBatches, resetTailTo
+  , lastSeq, attrsWritten, eventsAfter, eventsAfterEach, BackStage(..), eventsBackEach, tailBatches, resetTailTo
     -- * Reading newest first, a step at a time, while writes go on
   , BackPlan(..), backPlan, readBackGroup, holdChunks, releaseChunks, chunksHeld
     -- * Checking
@@ -1204,6 +1204,19 @@ traceOf i asked nTail = LookupTrace
 
 -- ---------------------------------------------------------------------------
 -- For whoever folds the events into "now"
+
+-- | Every attribute an event of this world has: from the attribute dictionary in each chunk's header (no body is
+-- read) and from the tail.  It may name more than are still there (erased events stay in the dictionary until the
+-- chunk is rewritten), never fewer.  Call with the lock held.
+attrsWritten :: Events -> IO (S.Set Keyword)
+attrsWritten k = do
+  mf <- readIORef (xManifest k)
+  sealed <- foldM (\ !acc c -> do
+                     cr <- openChunkReader (chunksDir k </> ceName c)
+                     pure $! foldl' (flip S.insert) acc (chunkAttrs cr))
+                  S.empty (mfChunks mf)
+  batches <- tailBatches k
+  pure (foldl' (flip S.insert) sealed [ evAttr e | b <- batches, e <- b ])
 
 -- | The seq of the last event that is part of the world (0 if there is none).
 lastSeq :: Events -> IO Word64

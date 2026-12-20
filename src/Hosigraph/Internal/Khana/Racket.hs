@@ -26,6 +26,7 @@ module Hosigraph.Internal.Khana.Racket
   , Rkt, rktSchema, rktReplay, openRkt, closeRkt
   , rktTransact, rktEntity, rktEntities, rktEntityAndCount, rktDatomCount, rktDatoms, rktDatomPage
   , rktHighest, rktHighestIn, rktLookupValues, rktQueryCells, rktQueryMany, rktRetractRanges, rktCompactTo
+  , rktSchemaAttrs, rktSync
     -- * Text we send (pure; for the tests)
   , rktVal, rktKw, rktSchemaEdn
   ) where
@@ -362,6 +363,21 @@ rktCompactTo r dst = do
   createDirectoryIfMissing True dst
   path <- makeAbsolute (dst </> "khana.redb")
   void (op r ("{:op :copy-to :path " <> ednStr (T.pack path) <> "}"))
+
+-- | The attributes of the schema the file keeps: every one it was ever opened with (khana-rkt lays the schema it is
+-- given over the kept one, and never takes an attribute out).
+rktSchemaAttrs :: Rkt -> IO [Keyword]
+rktSchemaAttrs r = do
+  e <- op r "{:op :schema-attrs}"
+  case e of
+    EVec xs -> forM xs $ \x -> case x of
+      EKw a -> pure (Keyword a)
+      _     -> bad ("an attribute: " ++ T.unpack (renderEdn x))
+    _ -> bad ("attributes: " ++ T.unpack (T.take 200 (renderEdn e)))
+
+-- | Make what was written so far durable (an ordinary write is not, until a later durable one or the close).
+rktSync :: Rkt -> IO ()
+rktSync r = void (op r "{:op :sync}")
 
 -- ---------------------------------------------------------------------------
 -- Reads
