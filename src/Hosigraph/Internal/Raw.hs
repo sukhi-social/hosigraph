@@ -200,6 +200,9 @@ khanaDir h = hDir h </> khanaDirName (hcKhanaBackend (hCfg h))
 freshDir :: Hosi -> FilePath
 freshDir h = khanaDir h ++ ".new"
 
+backfillSuffix :: String
+backfillSuffix = ".backfill"
+
 -- | Where 'verify' builds the khana it compares against.
 verifyDir :: Hosi -> FilePath
 verifyDir h = hDir h </> ("verify-" ++ khanaDirName (hcKhanaBackend (hCfg h)))
@@ -293,6 +296,7 @@ openHosiWithRuntime lent cfg dir schema0 = do
   let owns = case lent of Nothing -> True; Just _ -> False
       letGo = if owns then closeKhanaRuntime rt else pure ()
   (do removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ ".new"))
+      removePathForcibly (dir </> (khanaDirName (hcKhanaBackend cfg) ++ backfillSuffix))
       ref0 <- newIORef (error "khana not opened yet")
       idCache <- newIORef (emptyLru (hcPrimaryIdCacheEntries cfg))
       recovery <- newIORef False
@@ -340,24 +344,52 @@ recoverKhana h lastS = do
       let mustRebuild =
                unfit
             || fs > 0 && not same && isNothing grown   -- it was made under another schema, or from before the mark was kept
+      let tupled a = maybe False (not . null . asTuple) (M.lookup a (hSchema h))
       if mustRebuild
         then rebuildBeside same
-        else do
-          let openWith = openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h)
-              stamp c = setSchemaMark c (hSchema h) >> syncKhana c
-          -- A grown schema is stamped first, with the khana still opened under the old one: the backend keeps a schema
-          -- as soon as it is opened with it.  Stopped in between, the old schema finds a mark that is not its own and
-          -- makes the khana again (an earlier build does too), and the new one finds its mark.
-          forM_ grown $ \as -> do
-            before <- openWith (M.withoutKeys (hSchema h) (S.fromList as))
-            stamp before `finally` closeKhana before
-          conn <- openWith (hSchema h)
-          -- only an empty khana with no events behind it gets here unmarked
-          when (not same && isNothing grown) (stamp conn `onException` closeKhana conn)
-          catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
-          pure conn
+        else case grown of
+          -- A new tuple is made from its parts, which the khana has.  khana-rs can; the others fold the events again.
+          Just as | any tupled as -> if khanaIsRust then carryBeside as fs else rebuildBeside False
+          _ -> do
+            let openWith = openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h)
+                stamp c = setSchemaMark c (hSchema h) >> syncKhana c
+            -- A grown schema is stamped first, with the khana still opened under the old one: the backend keeps a schema
+            -- as soon as it is opened with it.  Stopped in between, the old schema finds a mark that is not its own and
+            -- makes the khana again (an earlier build does too), and the new one finds its mark.
+            forM_ grown $ \as -> do
+              before <- openWith (M.withoutKeys (hSchema h) (S.fromList as))
+              stamp before `finally` closeKhana before
+            conn <- openWith (hSchema h)
+            -- only an empty khana with no events behind it gets here unmarked
+            when (not same && isNothing grown) (stamp conn `onException` closeKhana conn)
+            catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
+            pure conn
   where
     ev = hEvents h
+    -- Copy the old khana, make the new tuples in the copy, and put a packed copy of that in the old one's place.  The
+    -- old khana is only read, so being stopped anywhere leaves it as it was.  If any of it fails, the events are folded.
+    carryBeside as fs = do
+      let openAt dir = openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) dir
+          work = khanaDir h ++ backfillSuffix
+          fresh = freshDir h
+          clear = removePathForcibly work >> removePathForcibly fresh
+      carried <- try $ flip finally (removePathForcibly work) $ do
+        clear
+        old <- openAt (khanaDir h) (M.withoutKeys (hSchema h) (S.fromList as))
+        khanaCompactTo old work `finally` closeKhana old
+        new <- openAt work (hSchema h)
+        (do khanaBackfillTuples new
+            setSchemaMark new (hSchema h)
+            khanaCompactTo new fresh) `finally` closeKhana new
+        placeFreshKhana h fresh
+      case carried of
+        Left (e :: SomeException)
+          | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+          | otherwise -> rebuildBeside False
+        Right () -> do
+          conn <- openAt (khanaDir h) (hSchema h)
+          catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
+          pure conn
     -- Fold a new khana from the events beside the old one, and put it in the old one's place when it is whole.
     -- @same@: the old khana says it was made under this very schema.  Then a logged batch the new khana refuses is one
     -- nobody was told was written (a crash between the log and the fold), and it is cut.  Otherwise the /schema/ may be what

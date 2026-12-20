@@ -594,6 +594,23 @@ impl Store {
         })
     }
 
+    /// Make the tuples of the next `n` entities from `lo` on out of their parts: for a tuple the schema has and the
+    /// file does not.  Answers where to go on from, `None` when there is nothing left.
+    pub fn backfill_tuples(&self, lo: i64, n: usize) -> Result<Option<i64>, String> {
+        self.write(|tx| {
+            for row in tx.eav.range(eid(lo).as_slice()..).map_err(fail)? {
+                let e = un_eid(&row.map_err(fail)?.0.value()[..8]);
+                if !tx.touched.contains(&e) {
+                    if tx.touched.len() == n {
+                        return Ok(Some(e));
+                    }
+                    tx.touched.insert(e);
+                }
+            }
+            Ok(None)
+        })
+    }
+
     /// `[[a v] …]` for each entity asked, in that order.
     pub fn entities(&self, es: &[Value]) -> Result<Vec<Value>, String> {
         let r = self.db.begin_read().map_err(fail)?;

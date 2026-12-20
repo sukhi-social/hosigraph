@@ -36,6 +36,11 @@ pub fn op(store: &Store, m: &Value) -> Result<Value, String> {
             let extra = m.get("extra").filter(|v| **v != Value::Nil);
             Ok(Value::Int(store.retract_ranges(arg("ranges")?.items()?, extra)? as i64))
         }
+        "backfill-tuples" => {
+            let lo = m.get("lo").filter(|v| **v != Value::Nil).map(Value::int).transpose()?.unwrap_or(0);
+            let next = store.backfill_tuples(lo, arg("n")?.int()?.max(1) as usize)?;
+            Ok(next.map_or(Value::Nil, Value::Int))
+        }
         "entity" => Ok(store.entities(std::slice::from_ref(arg("e")?))?.remove(0)),
         "entities" => Ok(Value::Vector(store.entities(arg("es")?.items()?)?)),
         "entity-and-count" => store.entity_and_count(arg("e")?),

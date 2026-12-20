@@ -2706,12 +2706,13 @@ additiveTests be =
         -- a history that deleted everything it made still has events, so its khana is kept like any other
         assert (wasKept && null problems && same))
 
-  , ("additive schema: the khana is made again for a changed type, cardinality or uniqueness, an added tuple, a removed attribute", withTmp $ \dir -> do
+  , ("additive schema: the khana is made again for a changed type, cardinality or uniqueness, a removed attribute (and an added tuple under khana-rkt)", withTmp $ \dir -> do
       let cases = [ ("type", M.insert "p/a" (attr TString) old, M.insert "p/a" (attr TAny) old)
                   , ("cardinality", old, M.insert "p/a" (many (attr TString)) new)
                   , ("unique", old, M.insert "p/a" (identity (attr TString)) new)
-                  , ("tuple", old, M.insert "p/a+n" (tuple ["p/a", "p/n"]) new)
                   , ("removed", M.insert "p/gone" (attr TLong) old, new) ]
+               -- khana-rs makes a new tuple in a copy of the khana (below); khana-rkt folds the events again
+               ++ [ ("tuple", old, M.insert "p/a+n" (tuple ["p/a", "p/n"]) new) | not khanaIsRust ]
       forM_ cases $ \(name, from, to) -> do
         let d = dir </> name
         _ <- history d from [("p/a", VStr "x"), ("p/n", VInt 1)] True
@@ -2755,13 +2756,57 @@ additiveTests be =
           checkEq "kept" stays =<< kept d
           checkEq "agrees" [] =<< verify h)
 
+  , ("additive schema: an added tuple is made from the khana's own facts, in a copy, not from the events (khana-rs)", withTmp $ \dir -> when khanaIsRust $ do
+      _ <- history dir old [("p/a", VStr "x"), ("p/n", VInt 1)] True
+      -- a fact only the khana has: a fold of the events would not bring it back
+      rt <- newKhanaRuntime be
+      (do k <- openKhana rt be (dir </> "khana-rkt") old
+          (applyFacts 1 k [(metaEntity, "t/carried", VInt 1)] >> syncKhana k) `finally` closeKhana k) `finally` closeKhanaRuntime rt
+      let carried = any ("t/carried" `isInfixOf`)
+      with dir tupled $ \h -> do
+        ds <- allDatoms h
+        check "carried over" (carried ds)
+        check "the tuple was made" (any ("p/a+n" `isInfixOf`) ds)
+        checkEq "agrees with a fresh fold" [] =<< verify h
+        rebuildKhana h
+        fresh <- allDatoms h
+        checkEq "the same facts as a fresh fold" (filter (not . isInfixOf "t/carried") ds) fresh
+      there <- doesDirectoryExist (dir </> "khana-rkt.backfill")
+      check "the work copy is gone" (not there))
+
+  , ("additive schema: random histories with a tuple added give the same khana as a fresh fold", prop 40 $
+      forAll history' $ \(steps, sealAt) -> monadicIO $ do
+        (problems, same) <- run $ withTmp $ \dir -> do
+          with dir old $ \h -> do
+            es <- newIORef []
+            forM_ (zip [0 :: Int ..] steps) $ \(i, (which, a, v)) -> do
+              known <- readIORef es
+              if null known || which == 0 then do
+                w <- write h [Create (Tmp 1) a (Lit v)]
+                writeIORef es (wrTemps w M.! 1 : known)
+              else do
+                let e = known !! (which `mod` length known)
+                [ent] <- getEntities h [e]
+                case M.lookup a ent of
+                  Just (o : _) | even which -> void (write h [Delete (Id e) a (Lit o)])
+                  _                         -> void (write h [Create (Id e) a (Lit v)])
+              when (i == sealAt) (void (seal h))
+          with dir tupled $ \h -> do
+            problems <- verify h
+            ds <- allDatoms h
+            rebuildKhana h
+            ds' <- allDatoms h
+            pure (problems, ds == ds')
+        assert (null problems && same))
+
   , ("additive schema: what is taken as only adding", do
       let m = Just (schemaMark old)
           ks = Just (M.keys old)
       checkEq "added" (Just ["p/new", "p/other"]) (addsOnly ks m new)
       checkEq "a new unique attribute with no events is an addition" (Just ["p/u"]) (addsOnly ks m (M.insert "p/u" (identity (attr TString)) old))
       checkEq "nothing added" Nothing (addsOnly ks m old)
-      checkEq "a new tuple" Nothing (addsOnly ks m (M.insert "p/t" (tuple ["p/a", "p/n"]) old))
+      checkEq "a new tuple" (Just ["p/t"]) (addsOnly ks m (M.insert "p/t" (tuple ["p/a", "p/n"]) old))
+      checkEq "a new unique tuple" Nothing (addsOnly ks m (M.insert "p/t" (identity (tuple ["p/a", "p/n"])) old))
       checkEq "a new fulltext" Nothing (addsOnly ks m (M.insert "p/f" (fulltext (attr TString)) old))
       checkEq "an old one made unique" Nothing (addsOnly ks m (M.insert "p/n" (uniqueValue (attr TLong)) new))
       checkEq "an old one of another type" Nothing (addsOnly ks m (M.insert "p/n" (attr TString) new))
@@ -2772,6 +2817,7 @@ additiveTests be =
   where
     old = M.fromList [("p/a", attr TString), ("p/n", attr TLong)]
     new = M.insert "p/new" (attr TLong) (M.insert "p/other" (many (attr TString)) old)
+    tupled = M.insert "p/a+n" (tuple ["p/a", "p/n"]) old
     with :: FilePath -> Schema -> (Hosi -> IO a) -> IO a
     with d s = bracket (openHosiWith (backendCfg be) d s) closeHosi
     history d s kvs sealed = with d s $ \h -> do
