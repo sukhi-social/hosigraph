@@ -1,0 +1,35 @@
+(* hosi.impl.cell: 事実ひとつ分の規則を、整数だけで書いたもの(Lean にはない。Khana と Registry の中身)。
+
+   sara2c --lib は Int だけを受け渡せるので、Haskell から呼べる形はここにまとめる。
+   保存(どの鍵にどの数があるか)は呼ぶ側が持ち、ここは判断だけをする。
+   Cell は (stamp | createSeq)。組は渡せないので、片方ずつ扱う。 *)
+
+(* seq n の create と delete の stamp *)
+createStamp : Int => Int;
+createStamp := _ -> (_ * 2) + 1;
+
+deleteStamp : Int => Int;
+deleteStamp := _ -> _ * 2;
+
+(* Cell を合わせる(成分ごとに大きいほう) *)
+joinPart : Int => Int => Int;
+joinPart a := _ -> b |-> { (a > b)? -> a ; else -> b };
+
+(* 多値の属性の事実が成り立つか(1 / 0): 最後のイベントが create *)
+holdsMany : Int => Int;
+holdsMany := _ -> stamp |-> { ((stamp mod 2) = 1)? -> 1 ; else -> 0 };
+
+(* 1 値の属性: さらに、createSeq が同じ (e | a) でいちばん新しい(newest は、その最大) *)
+holdsOne : Int => Int => Int => Int;
+holdsOne stamp seq := _ -> newest |-> {
+  ((stamp mod 2) = 1)? -> { (newest > seq)? -> 0 ; else -> 1 } ;
+  else -> 0
+};
+
+(* 公開 ID を名乗った二つ (seq | 実体) のうち、左を残すか(1 / 0): seq の小さいほう、同じなら実体の小さいほう *)
+keepsLeft : Int => Int => Int => Int => Int;
+keepsLeft xSeq xEid ySeq := _ -> yEid |-> {
+  (xSeq < ySeq)? -> 1 ;
+  (xSeq = ySeq)? -> { (yEid < xEid)? -> 0 ; else -> 1 } ;
+  else -> 0
+};
