@@ -1,5 +1,9 @@
 # Changelog
 
+## hosigraph (unreleased)
+
+* **A schema that only adds attributes no longer makes the khana again** (KhanaRacket). The khana is kept when every old attribute is as it was (type, cardinality, uniqueness, tuple, fulltext), none is gone, the new ones are neither tuple nor fulltext, and no event in the log has a new one (also not one written while it was undeclared). Anything else, and every Datalevin khana, is made again as before. Going back to a schema without the new attributes still makes it again.
+
 ## ecto_hosi 0.3.4 (2026-12-18)
 
 `ecto_hosi` and `khana-rkt` change; `hosigraph`, `hosigraph-abi` and `hosigraph-ex` stay 0.3.0. Tag `ecto-hosi-v0.3.4`.

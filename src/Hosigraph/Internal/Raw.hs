@@ -311,18 +311,28 @@ recoverKhana h lastS = do
   r <- try (peekKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h))
   case r of
     Left (_ :: SomeException) -> rebuildBeside False      -- it cannot be opened: which schema it was made under is not known
-    Right (fs, gen, mark) -> do
+    Right (fs, gen, mark, kept) -> do
       mgen <- E.eraseGeneration ev
       let same = mark == Just (schemaMarkIn (hRuntime h) (hSchema h))
-          mustRebuild =
+          unfit =
                fs > lastS || gen /= mgen    -- the khana saw a write the events never kept, or has not followed an erase (or is ahead of one)
             || fs == 0 && lastS > 0         -- it holds nothing, and there are events (it was lost)
-            || fs > 0 && not same           -- it was made under another schema, or from before the mark was kept
+      -- A schema that only adds attributes the log has no event of folds every event as before: that khana is kept.
+      added <- case addsOnly kept mark (hSchema h) of
+        Just as | not unfit, fs > 0, not same -> do
+          written <- E.withEventsLock ev (E.attrsWritten ev)
+          pure (not (any (`S.member` written) as))
+        _ -> pure False
+      let mustRebuild =
+               unfit
+            || fs > 0 && not same && not added   -- it was made under another schema, or from before the mark was kept
       if mustRebuild
         then rebuildBeside same
         else do
           conn <- openKhana (hRuntime h) (hcKhanaBackend (hCfg h)) (khanaDir h) (hSchema h)
-          unless same (setSchemaMark conn (hSchema h))   -- only an empty khana with no events behind it gets here unmarked
+          -- only an empty khana with no events behind it gets here unmarked, or one whose schema only grew.  The mark is
+          -- made durable at once: the grown schema already is, and a khana whose two disagree is made again.
+          unless same ((setSchemaMark conn (hSchema h) >> syncKhana conn) `onException` closeKhana conn)
           catchUp (forReplay (hcLegacyReplay (hCfg h)) conn) fs `onException` closeKhana conn
           pure conn
   where

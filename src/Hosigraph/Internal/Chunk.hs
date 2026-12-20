@@ -58,7 +58,7 @@
 module Hosigraph.Internal.Chunk
   ( ChunkInfo(..), writeChunk, writeChunkVersion, writeColdChunk, chunkDataFile, chunkMphfFile, chunkFilterFile
   , ChunkSource(..), localSource
-  , ChunkReader, crInfo, crDir, readerBytes, openChunkReader, openChunkReaderWith, readChunkEvents
+  , ChunkReader, crInfo, crDir, chunkAttrs, readerBytes, openChunkReader, openChunkReaderWith, readChunkEvents
   , readChunkFilter, readChunkFilterWith, filterMayHave
   , Probe(..), lookupInChunk
   , hashChunkFiles
@@ -66,7 +66,7 @@ module Hosigraph.Internal.Chunk
 
 import           Control.Exception (throwIO)
 import           Control.Monad
-import           Data.Array (Array, bounds, listArray, rangeSize, (!))
+import           Data.Array (Array, bounds, elems, listArray, rangeSize, (!))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import           Data.List (sortOn)
@@ -314,6 +314,10 @@ data ChunkReader = ChunkReader
   , crBlocks    :: Array Int (Int, HosiId, HosiId)   -- ^ per block, from the footer: where it starts, its first and its last entity id
   , crIndex     :: Maybe (Mphf, B.ByteString)        -- ^ the MPHF and its slot table (n * 12 bytes); none when the source has no @mphf.idx@
   }
+
+-- | The attributes of the chunk's events (the header's dictionary).
+chunkAttrs :: ChunkReader -> [Keyword]
+chunkAttrs = elems . crAttrs
 
 -- | About how much memory an open reader holds: the slot table (12 bytes per id), the block table
 -- (32 bytes per block) and the header (the attribute names and the value dictionary, which is as big
