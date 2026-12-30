@@ -15,6 +15,9 @@ cabal build all
 HOSIGRAPH_TEST_ONLY='[rkt]' cabal test hosigraph:test:spec
 ```
 
+`KHANA_CACHE_MB` in the environment sets redb's page cache for each file opened, in MiB, as with khana-rkt. Unset, it
+is redb's own 1 GiB, so a process grows with its file up to that.
+
 ## The query planner in sara (a trial)
 
 With the cargo feature `sara-plan` (after `sara/generate.sh`; needs a C compiler with C23, gcc 13 or newer) the

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::RwLock;
 
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, Table, TableDefinition};
+use redb::{Builder, Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, Table, TableDefinition};
 
 use crate::edn::{self, Value};
 use crate::query;
@@ -444,6 +444,20 @@ impl Tx<'_> {
 /// pages the earlier ones freed.
 const SYNC_EVERY: u32 = 1_000;
 
+/// The bytes of KHANA_CACHE_MB, redb's page cache of each file opened (redb's own default is 1 GiB), as khana-rkt
+/// reads it.  None (keep the default) when it is not set or is not a number of MiB that fits.
+fn cache_bytes(mb: Option<String>) -> Option<usize> {
+    mb?.trim().parse::<usize>().ok()?.checked_mul(1 << 20)
+}
+
+fn create(path: &str) -> Result<Database, String> {
+    let mut b = Builder::new();
+    if let Some(bytes) = cache_bytes(std::env::var("KHANA_CACHE_MB").ok()) {
+        b.set_cache_size(bytes);
+    }
+    b.create(path).map_err(fail)
+}
+
 pub struct Store {
     db: Database,
     /// The one the file keeps now: every handle on the file writes and reads under it.
@@ -457,7 +471,7 @@ pub struct Store {
 impl Store {
     /// The schema given is laid over the one the file keeps.
     pub fn open(path: &str, schema: &str, ids: &str) -> Result<Store, String> {
-        let db = Database::create(path).map_err(fail)?;
+        let db = create(path)?;
         let store = Store {
             db,
             schema: Default::default(),
@@ -821,7 +835,7 @@ impl Store {
     /// Every datom into a new file, in one durable commit.
     pub fn copy_to(&self, path: &str) -> Result<(), String> {
         let r = self.db.begin_read().map_err(fail)?;
-        let copy = Database::create(path).map_err(fail)?;
+        let copy = create(path)?;
         let w = copy.begin_write().map_err(fail)?;
         {
             let mut to = w.open_table(EAV).map_err(fail)?;
@@ -846,4 +860,18 @@ impl Store {
 
 fn row((e, a, v): Datom) -> Value {
     Value::Vector(vec![Value::Int(e), Value::Kw(a), v])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_bytes;
+
+    #[test]
+    fn cache_size_is_read_in_mib() {
+        assert_eq!(cache_bytes(Some("64".into())), Some(64 << 20));
+        assert_eq!(cache_bytes(Some(" 0 ".into())), Some(0));
+        assert_eq!(cache_bytes(Some("lots".into())), None);
+        assert_eq!(cache_bytes(Some(usize::MAX.to_string())), None);
+        assert_eq!(cache_bytes(None), None);
+    }
 }
